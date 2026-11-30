@@ -2106,6 +2106,24 @@ exec sleep 600
         });
     }
 
+    /// A run started in Agent mode reports what it changed even when the toggle goes off before
+    /// it ends: its sandbox let it write either way.
+    #[gpui::test]
+    async fn an_editar_run_reports_its_changes_after_agent_mode_goes_off(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let stub = stub_run(cx, |file, _| {
+            format!("printf 'TEXT\\n' > '{}'", file.display())
+        })
+        .await;
+        stub.panel.update(cx, |panel, _| panel.agent_mode = false);
+        until(cx, "the turn ends", |cx| !stub.panel.read(cx).running).await;
+
+        stub.panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.proposals.len(), 1, "{:?}", panel.status);
+        });
+    }
+
     /// A request the policy leaves to the user is shown in the panel and answered there; the
     /// turn waits for it rather than for ever.
     #[gpui::test]
