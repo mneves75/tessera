@@ -7,9 +7,10 @@
   [docs/SECURITY.md](docs/SECURITY.md).
 - New crates: `agentnotes`, `agent_panel`, `run_workspace`, `notes_core`, `tessera_features`;
   `safe_save` gains its Linux backend and returns `Saved` with `unsynced`.
-- Gates: the Linux packages on omarchy and the macOS packages on the Mac, each with clippy
-  `-D warnings`, rustfmt and `--locked` tests; each review fix landed red first on a `wip/*-red`
-  branch.
+- Each fix from the R6–R11 verification landed red first on a `wip/an-*-red` branch: the
+  re-import exclusion on Desfazer, the agent's reach on `PATH`, Tessera's unoffered changes, and
+  the trash by name. The gate results and the verification lines are in the release report.
+- Known gaps against R6, R9 and R11 are listed under 0.7.0 in [CHANGELOG.md](CHANGELOG.md).
 - U10 (retire `pi_rpc`) is parked: pi has no permission gate for commands (residual 3).
 
 ## 0.6.0 — speed, security audit run 2, live verification (2026-11-29)

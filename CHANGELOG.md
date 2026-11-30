@@ -35,14 +35,27 @@ search and formats do not change.
     the entry's pinned hosts.
   - In Agents Notes an agent's changes come back as a changeset: links and HTML it added are
     flagged, Aplicar writes them, and Desfazer undoes them. Notes can be kept from agents.
-  - Tessera's AI panel runs the same agents beside pi. Edits to open documents come back as
-    proposals; new files, deletions and edits past the 64 that may wait are named, not offered.
+  - Tessera's AI panel offers Codex and Gemini over ACP beside pi, found on `PATH` (no registry
+    install there), each reaching only its npm package or its executable. Edits to open documents
+    come back as proposals; new files, deletions and edits past the 64 that may wait are named,
+    not offered.
 - **`safe_save`** has a Linux backend (`openat2`, `RENAME_EXCHANGE`). Every publishing save
   returns `Saved`, whose `unsynced` carries a folder `fsync` error that came after the rename.
 - **`notes_core`**: vault scan, index, search, wikilinks, pins, the secret scanner, the vault lock
   and the importer.
-- The security model, its proofs and 31 known residuals are in
+- The security model, its proofs and 33 known residuals are in
   [docs/SECURITY.md](docs/SECURITY.md).
+
+Known gaps against the plan's requirements (`docs/specs/agentnotes/plan.md`, R6–R11):
+
+- **R6:** Claude is withheld on macOS in both apps, and Tessera offers no Claude and no registry
+  install. pi runs over `pi_rpc`, not ACP (R10 keeps it there until `pi-acp` has a command gate).
+- **R9:** the OS sandbox allows running programs and network access whether or not the user
+  approved a call; approval binds only the calls the adapter asks about (residuals 1 and 19).
+  Agents are withheld by a fixed list, not by each machine's canary results (residual 32).
+- **R11:** the import report counts skipped notes by reason without naming them (residual 33),
+  and the trash is recognized by its English and Portuguese names only (residual 31).
+- Signed-in agent flows and a live Apple Notes import were not run as tests.
 
 ## 0.6.0 — 2026-11-29
 

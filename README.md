@@ -51,8 +51,8 @@ shortcuts, macros and sessions, and edits, searches and converts encodings as No
   files, and Shortcuts exposes 8 sandboxed text-transform intents plus 3 local-authenticated
   foreground document intents. File › Rescued Documents recovers discarded untitled text. The AI
   panel asks pi, and an opt-in agent mode lets pi read and propose edits to open documents
-  ([ADR 0021](docs/adr/0021-agent-cli-and-agent-mode.md)). The same panel runs Codex and Gemini
-  over ACP in an OS sandbox, and their edits come back as proposals
+  ([ADR 0021](docs/adr/0021-agent-cli-and-agent-mode.md)). The same panel runs Codex or Gemini,
+  found on `PATH`, over ACP in an OS sandbox, and their edits come back as proposals
   ([ADR 0022](docs/adr/0022-acp-agents.md)).
 - Tessera keeps editing and search local. Asking pi or an agent, opening a link or launching a
   command can contact an external service.
