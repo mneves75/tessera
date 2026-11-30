@@ -823,9 +823,11 @@ mod tests {
         fs::write(root.join("aberta.md"), "nada").expect("note");
         fs::create_dir(root.join("i")).expect("i/");
         fs::write(root.join("i/Foto.png"), "bytes").expect("attachment");
-        // A volume that ignores case opens "i/foto.png" as "i/Foto.png". A second name of the
-        // same file stands in for that alias here, where the volume heeds case.
-        fs::hard_link(root.join("i/Foto.png"), root.join("i/foto.png")).expect("alias");
+        // A volume that ignores case opens "i/foto.png" as "i/Foto.png". Where the volume heeds
+        // case, a second name of the same file stands in for that alias.
+        if fs::symlink_metadata(root.join("i/foto.png")).is_err() {
+            fs::hard_link(root.join("i/Foto.png"), root.join("i/foto.png")).expect("alias");
+        }
         let found = walk(root).expect("walk");
         let set = ExcludeSet::new([rel("Segredo.md")]);
         let exclude = Excluded {
