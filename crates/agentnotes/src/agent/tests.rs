@@ -735,3 +735,72 @@ fn an_excluded_note_aplicar_trashed_stays_out_after_a_reimport_and_desfazer() {
     );
     assert!(!next.snapshot_dir().join("Diario novo.md").exists());
 }
+
+/// AN-04 / AN-07: an excluded note replaced in place by Aplicar (stripping its attachment link),
+/// re-imported under a new title, and restored by Desfazer: the next snapshot omits the restored
+/// note, the renamed copy, and the exclusive attachment once restored.
+#[test]
+fn an_excluded_note_aplicar_replaced_stays_out_after_a_reimport_and_desfazer() {
+    let vault_dir = tempfile::tempdir().expect("vault");
+    let data_dir = tempfile::tempdir().expect("data");
+    let vault = std::fs::canonicalize(vault_dir.path()).expect("vault path");
+    std::fs::create_dir_all(vault.join("i")).expect("mkdir i");
+    std::fs::write(vault.join("i/anexo-privado.png"), b"PNG").expect("write attachment");
+    let notes = notes_core::Vault::open(&vault).expect("open vault");
+    let mut note = notes_core::RawAppleNote {
+        id: "diario-repl-1".to_owned(),
+        title: "Diario".to_owned(),
+        folder: String::new(),
+        body_html: "<p>Particular ![foto](i/anexo-privado.png)</p>".to_owned(),
+        created_ms: 1_700_000_000_000,
+        modified_ms: 1_700_000_123_000,
+        locked: false,
+        unreadable: false,
+        trashed: false,
+    };
+    let import = |note: &notes_core::RawAppleNote| {
+        notes_core::import_notes(
+            &notes,
+            std::slice::from_ref(note),
+            notes_core::ImportOptions::default(),
+        )
+        .expect("import")
+    };
+    import(&note);
+    let scope = run_workspace::Scope::Vault;
+    let mut run = super::take_snapshot(data_dir.path(), "corrida-r1", &vault, &scope, Vec::new())
+        .expect("snapshot");
+
+    let mut list = notes_core::PathList::agent_exclude_checked(&vault).expect("list");
+    list.set("Diario.md", true);
+    list.save(&vault).expect("exclude note");
+
+    // Agent replaces Diario.md in place, removing the attachment reference.
+    std::fs::write(run.snapshot_dir().join("Diario.md"), "Texto editado sem anexo\n")
+        .expect("agent edit");
+    let changeset = run.changeset().expect("changeset");
+    let mut report = run
+        .apply(&changeset, &vault, &std::collections::BTreeSet::new())
+        .expect("Aplicar");
+    assert_eq!(
+        std::fs::read_to_string(vault.join("Diario.md")).expect("read replaced"),
+        "Texto editado sem anexo\n"
+    );
+
+    // Re-import under a new title while the note is excluded, then undo the replacement.
+    note.title = "Diario renomeado".to_owned();
+    note.modified_ms += 1_000;
+    import(&note);
+    run.undo(&mut report.undo).expect("Desfazer");
+    assert!(
+        std::fs::read_to_string(vault.join("Diario.md"))
+            .expect("read restored")
+            .contains("anexo-privado.png")
+    );
+
+    let next = super::take_snapshot(data_dir.path(), "corrida-r2", &vault, &scope, Vec::new())
+        .expect("snapshot");
+    assert!(!next.snapshot_dir().join("Diario.md").exists());
+    assert!(!next.snapshot_dir().join("Diario renomeado.md").exists());
+    assert!(!next.snapshot_dir().join("i/anexo-privado.png").exists());
+}
