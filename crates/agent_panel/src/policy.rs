@@ -85,16 +85,12 @@ pub fn inside(snapshot: &Path, paths: &[PathBuf]) -> bool {
 /// (`FileChangeReporter.permission`); gemini-cli 0.71.1 sends no `rawInput` at all
 /// (`packages/cli/src/acp/acpSession.ts`). Theirs always ask.
 struct Schema {
-    /// The keys that name the call's target; one must be there unless `from_cwd`.
+    /// The keys that name the call's target; one must be there. A search without one runs
+    /// from the agent's working folder, which the session starts in the snapshot
+    /// (`AgentRun::start` opens it on `PathList::new(&[snapshot])`, sent as `session/new`'s
+    /// `cwd`), but the policy cannot see the folder the tool resolves against when the call
+    /// comes, so such a search asks.
     paths: &'static [&'static str],
-    /// Whether a call naming none of `paths` runs from the agent's working folder, which is
-    /// the snapshot: `AgentRun::start` opens the session on `PathList::new(&[snapshot])`,
-    /// which agent_servers sends as `session/new`'s `cwd`, and each app's project has the
-    /// snapshot as its only worktree, which agent_servers starts the process in. Relative
-    /// paths are taken from the snapshot on the same ground.
-    from_cwd: bool,
-    /// Keys the call must carry, besides its target.
-    needs: &'static [&'static str],
     globs: &'static [&'static str],
     other: &'static [&'static str],
 }
@@ -105,18 +101,13 @@ impl Schema {
             // `Read` (FileReadInput).
             ToolKind::Read => Some(Self {
                 paths: &["file_path"],
-                from_cwd: false,
-                needs: &[],
                 globs: &[],
                 other: &["offset", "limit", "pages", "allow_large"],
             }),
             // `Glob` (GlobInput) and `Grep` (GrepInput; `file_path` as Grep's path is read by
-            // `src/tool-calls/reporters/search.ts`). Both search their `path`, else the
-            // working folder, and both require a `pattern`.
+            // `src/tool-calls/reporters/search.ts`).
             ToolKind::Search => Some(Self {
                 paths: &["path", "file_path"],
-                from_cwd: true,
-                needs: &["pattern"],
                 globs: &["pattern", "glob"],
                 other: &[
                     "output_mode",
@@ -136,8 +127,6 @@ impl Schema {
             // `Edit` (FileEditInput) and `Write` (FileWriteInput).
             ToolKind::Edit => Some(Self {
                 paths: &["file_path"],
-                from_cwd: false,
-                needs: &[],
                 globs: &[],
                 other: &["old_string", "new_string", "replace_all", "content"],
             }),
@@ -161,12 +150,11 @@ fn plain_glob(glob: &str) -> bool {
 pub const MAX_INPUT_PATHS: usize = 256;
 
 /// Whether a tool call may run unasked as far as its targets go: its kind has a [`Schema`],
-/// its `raw_input` is an object with only that schema's keys and with every key it needs, a
-/// path key is there or the kind runs from the snapshot (`from_cwd`), every path key holds a
-/// string (not starting with `~`; with the locations, fewer than [`MAX_INPUT_PATHS`]), every
-/// glob key a [`plain_glob`] (Grep's regex `pattern` too), and those paths and every ACP
-/// location lie inside `snapshot`. Locations only back the input up: they never stand in for
-/// a target the input leaves out.
+/// its `raw_input` is an object with only that schema's keys, at least one path key is there,
+/// every path key holds a string (not starting with `~`; with the locations, fewer than
+/// [`MAX_INPUT_PATHS`]), every glob key a [`plain_glob`] (Grep's regex `pattern` too), and
+/// those paths and every ACP location lie inside `snapshot`. Locations only back the input
+/// up: they never stand in for a target the input leaves out.
 pub fn verified(
     snapshot: &Path,
     kind: ToolKind,
@@ -201,16 +189,7 @@ pub fn verified(
             return false;
         }
     }
-    if !schema.needs.iter().all(|key| fields.contains_key(*key)) {
-        return false;
-    }
-    if !named {
-        if !schema.from_cwd {
-            return false;
-        }
-        paths.push(snapshot.to_path_buf());
-    }
-    inside(snapshot, &paths)
+    named && inside(snapshot, &paths)
 }
 
 /// `path` with its deepest existing ancestor's symlinks resolved; `None` if it has a `..`

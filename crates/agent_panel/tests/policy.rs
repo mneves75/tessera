@@ -66,10 +66,11 @@ fn an_input_that_names_no_target_asks_whatever_its_locations() {
     }
 }
 
-/// A search with no `path` runs from the agent's working folder, which the run starts in the
-/// snapshot: it is allowed with no location at all, and a location outside still asks.
+/// A search with no `path` runs from the agent's working folder. The session starts it in
+/// the snapshot, but the policy cannot see the folder the tool resolves against, so it asks,
+/// whatever its locations.
 #[test]
-fn a_search_with_only_a_pattern_runs_from_the_snapshot() {
+fn a_search_with_only_a_pattern_asks() {
     let (_tmp, snap, note) = snapshot();
     let search = |locations: &[PathBuf]| {
         judge(
@@ -80,10 +81,8 @@ fn a_search_with_only_a_pattern_runs_from_the_snapshot() {
             Some(&json!({"pattern": "x"})),
         )
     };
-    assert_eq!(search(&[]), Decision::Allow);
-    assert_eq!(search(&[note]), Decision::Allow);
-    let outside = snap.parent().expect("fixture").join("segredo");
-    assert_eq!(search(&[outside]), Decision::AskUser);
+    assert_eq!(search(&[note]), Decision::AskUser);
+    assert_eq!(search(&[]), Decision::AskUser);
 }
 
 /// A target is a string: an array, empty or not, or a null does not name it.

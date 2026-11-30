@@ -208,6 +208,12 @@ fn any_other_input_shape_asks() {
     ask(
         Mode::Perguntar,
         ToolKind::Search,
+        &[],
+        json!({"pattern": "x"}),
+    );
+    ask(
+        Mode::Perguntar,
+        ToolKind::Search,
         &here,
         json!({"pattern": "/etc/*", "path": snap}),
     );
