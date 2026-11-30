@@ -90,6 +90,9 @@ Nothing changes how Tessera looks.
     shortcut key reach the debug log only as byte counts (`7b91c655`). The bug ledger has no open
     candidate left.
 - **Saving:**
+  - When a file is replaced on disk during a save and the swap cannot be cleanly undone, the
+    message names where the other file is kept and no longer claims the document was not saved
+    (finding S4).
   - A save never reports a failure once the new bytes are published, so the old bytes are no
     longer lost when a late `fstat` fails.
   - The folder is fsynced after the rename. This narrows, but does not close, the window in which

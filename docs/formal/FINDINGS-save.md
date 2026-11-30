@@ -165,3 +165,22 @@ came back scoped-clean.
 - **snapshot:**
   - quit, `busy`/`quitting` and rescue `Batch`; all of these are in `tools/verify_lifecycle_model.py`
   - the launch reader, which appears only as invariants
+
+### S4: a failed undo of a swap reported "not saved" with the new bytes at the name (message only)
+
+**How it happens:** the swap publishes the new bytes and takes out an entry that is not the bound
+file (another program replaced it). The undo swap then fails, for example because the name was
+removed in between. `swap_staged` keeps the taken-out entry in the stage and returns
+`FileChangedOnDiskKeptAside`, while the name may hold the new bytes.
+
+**Result:** no file is lost. The other program's file is in the stage that the error names
+(`NoRacerLoss`), and the model already gives this path `result = "errKept"` with
+`docName = "new"`, which `ErrLeavesDoc` (plain `err` only) deliberately does not cover. But the
+variant's doc said nothing was written to the path, and its message said the document "was not
+saved". Found by Codex (gpt-6.2-sol) reviewing a peer branch, 2026-11-30.
+
+**Fix:** the doc and the message no longer claim either outcome. The message names the kept file
+and asks the user to check the document before saving again. Outcomes, callers and the model are
+unchanged.
+
+**Status: fixed** in 0.6.0 (message and doc).

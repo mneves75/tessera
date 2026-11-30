@@ -2219,8 +2219,8 @@ fn the_error_messages_are_the_archived_ones() {
                 path: path.clone(),
                 kept_at: PathBuf::from("/tmp/.tessera-X/doc"),
             },
-            "“/tmp/doc.txt” was replaced on disk twice while it was being saved. It was not saved, \
-             and the file found at its place is kept at “/tmp/.tessera-X/doc”.",
+            "“/tmp/doc.txt” changed on disk while it was being saved. The file found at its place \
+             is kept at “/tmp/.tessera-X/doc”. Check “/tmp/doc.txt” before saving again.",
         ),
     ];
     for (error, message) in cases {
