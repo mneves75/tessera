@@ -1109,18 +1109,14 @@ class Sweep:
 
 
 def charset_fixture(codec: str) -> bytes:
-    """ASCII around high bytes that `codec` decodes strictly; never valid UTF-8."""
-    try:  # a double-byte codec (Big5, GBK, Korean) reads B0 A1 as one character, whatever its alias
-        multi = len(b"\xb0\xa1".decode(codec)) == 1
-    except UnicodeDecodeError:
-        multi = False
-    if multi:
-        for cand in (b"x\xb0\xa1y\xc4\xe3z\n", b"x\xb1\xa1y\n"):
-            try:
-                cand.decode(codec)
+    """ASCII around high bytes that `codec` decodes strictly; never valid UTF-8. A multibyte codec
+    gets a fixture holding at least one two-byte character, whatever its alias."""
+    for cand in (b"x\xb0\xa1y\xc4\xe3z\n", b"x\xb1\xa1y\n", b"x\x82\xa0y\n"):
+        try:
+            if len(cand.decode(codec)) < len(cand):
                 return cand
-            except UnicodeDecodeError:
-                continue
+        except UnicodeDecodeError:
+            continue
     picks = []
     for b in range(0xC0, 0xFF):
         try:
