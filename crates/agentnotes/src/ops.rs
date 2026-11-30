@@ -169,7 +169,7 @@ fn in_vault(vault: &Path, path: &Path) -> Result<String, String> {
         .map_err(|_| "A nota está fora do cofre.".to_owned())
 }
 
-/// A trashed note as the exclusion list names it. Its folder is the vault's Trash, which
+/// A trashed note's place, relative to the vault. Its folder is the vault's Trash, which
 /// `safe_save` names by its resolved path, so only its name is taken from it.
 fn in_trash(trashed: &Trashed) -> Result<String, String> {
     let name = trashed
@@ -223,8 +223,8 @@ fn move_bound(fs: &NotesFs, from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// Moves the note at `path` into the vault's Trash folder; returns the exclusion list as saved.
-/// No snapshot takes the Trash, but [`restore`] puts a note back at the vault's top, so an
-/// excluded note's place in the Trash is excluded too, and its old place stays excluded for undo.
+/// No snapshot takes the Trash, and the list names nothing there: an excluded note's old place
+/// stays excluded, for undo, and [`restore`] excludes every note it puts back at the top.
 pub fn trash(fs: &NotesFs, vault: &Path, path: &Path) -> Result<(Trashed, PathList), String> {
     let folder = vault.join(TRASH);
     match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
@@ -233,21 +233,10 @@ pub fn trash(fs: &NotesFs, vault: &Path, path: &Path) -> Result<(Trashed, PathLi
         Err(error) => return Err(format!("Não foi possível criar a pasta Trash ({error}).")),
     }
     let binding = fs.binding_for(path).map_err(|error| message(&error))?;
-    let mut moving = begin_move(vault, &in_vault(vault, path)?)?;
+    let moving = begin_move(vault, &in_vault(vault, path)?)?;
     let trashed =
         safe_save::trash_bound_into(path, &binding, &folder).map_err(|error| message(&error))?;
     fs.rebind(Some(path), path, FileBinding::Unknown);
-    // Its name in the Trash is known only now; until the list covers it, it goes back.
-    if let Err(refused) = in_trash(&trashed).and_then(|at| cover(&mut moving, &at)) {
-        return Err(match safe_save::restore_trashed(&trashed, path) {
-            Ok(()) => refused,
-            Err(code) => format!(
-                "A nota foi para o Lixo, mas a exclusão dos agentes não a acompanhou nem ela \
-                 pôde voltar ({}). {refused}",
-                std::io::Error::from_raw_os_error(code)
-            ),
-        });
-    }
     Ok((trashed, moving.keep()))
 }
 
@@ -327,7 +316,9 @@ pub fn trashed_notes(vault: &Path) -> Result<Vec<PathBuf>, String> {
 
 /// Moves `trashed` (a note in the vault's Trash) back to the vault's top folder under its own
 /// name, refusing a taken name. The Trash keeps no record of the old folder, so a note restored
-/// after its undo is gone lands at the top; undo still puts it back where it was.
+/// after its undo is gone lands at the top; undo still puts it back where it was. Nor does it
+/// keep one of the note's exclusion (a run's Aplicar trashes without one), so the note's new
+/// place is excluded, under the vault's lock, before it moves.
 pub fn restore(fs: &NotesFs, vault: &Path, trashed: &Path) -> Result<Moved, String> {
     let folder = vault.join(TRASH);
     if trashed.parent() != Some(folder.as_path()) {
@@ -337,8 +328,21 @@ pub fn restore(fs: &NotesFs, vault: &Path, trashed: &Path) -> Result<Moved, Stri
         .file_name()
         .ok_or_else(|| "A nota do Lixo não tem nome.".to_owned())?;
     let to = vault.join(name);
-    let excluded = move_note(fs, vault, trashed, &to)?;
-    Ok(Moved { to, excluded })
+    let mut moving = begin_move(vault, &in_vault(vault, trashed)?)?;
+    // A taken name is refused before it is listed, which would exclude the note there.
+    match to.symlink_metadata() {
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Ok(_) => return Err(taken(&to)),
+        Err(error) => return Err(format!("A nota não pôde ser restaurada ({error}).")),
+    }
+    moving
+        .exclude(&in_vault(vault, &to)?)
+        .map_err(|error| not_moved(&error))?;
+    move_bound(fs, trashed, &to)?;
+    Ok(Moved {
+        to,
+        excluded: finish(moving),
+    })
 }
 
 #[cfg(test)]
@@ -495,16 +499,25 @@ mod tests {
             std::fs::read_to_string(vault.join(&name)).expect("kept"),
             "outra"
         );
+        let listed = |vault: &Path| {
+            PathList::agent_exclude_checked(vault)
+                .expect("list")
+                .contains(&name.to_string_lossy())
+        };
+        assert!(!listed(&vault), "the note holding the name was excluded");
         std::fs::remove_file(vault.join(&name)).expect("free the name");
 
         let back = restore(&fs, &vault, &trashed.at).expect("restore").to;
         assert_eq!(back, vault.join(&name));
+        assert!(listed(&vault), "a restored note comes back excluded");
         assert_eq!(std::fs::read_to_string(&back).expect("restored"), "ida");
         assert_eq!(trashed_notes(&vault), Ok(Vec::new()));
     }
 
     /// An excluded note moves only under the vault's lock, its exclusion along: while another
     /// holds the lock nothing moves, and when the list cannot take the new place the note stays.
+    /// The Trash takes no entry: the old place stays listed, which covers undo, and a restore to
+    /// the vault's top lists its new place whatever the note's history.
     #[gpui::test]
     fn an_excluded_note_moves_only_with_its_exclusion(cx: &mut gpui::TestAppContext) {
         use std::os::unix::fs::PermissionsExt as _;
@@ -531,22 +544,31 @@ mod tests {
         };
         mode(0o500);
         let renamed = rename(&fs, &vault, &note, "Aberta");
-        let trashed = trash(&fs, &vault, &note);
         mode(0o700);
         assert!(renamed.is_err(), "{renamed:?}");
-        assert!(trashed.is_err(), "{trashed:?}");
         assert!(note.exists(), "the note stays where its exclusion is");
         assert!(!vault.join("Pasta/Aberta.md").exists());
 
         let (trashed, excluded) = trash(&fs, &vault, &note).expect("trash");
-        let name = trashed.at.file_name().expect("name").to_string_lossy();
-        let at = format!("{TRASH}/{name}");
-        assert!(excluded.contains(&at), "its place in the Trash is excluded");
-        assert!(excluded.contains("Pasta/Segredo.md"), "its old place too");
-        let back = restore(&fs, &vault, &vault.join(&at)).expect("restore");
+        let in_trash = |list: &PathList| list.paths().any(|path| path.starts_with("Trash/"));
+        assert!(!in_trash(&excluded), "the Trash took an exclusion entry");
+        assert!(
+            excluded.contains("Pasta/Segredo.md"),
+            "its old place stays excluded"
+        );
+        let undone = Undo::Trashed {
+            path: note.clone(),
+            trashed,
+        };
+        let (open, excluded) = undo(&fs, &vault, undone).expect("undo");
+        assert_eq!(open.as_deref(), Some(note.as_path()));
         let on_disk = PathList::agent_exclude_checked(&vault).expect("list");
-        assert!(on_disk.contains("Segredo.md") && !on_disk.contains(&at));
-        assert_eq!(back.excluded, on_disk);
+        assert!(
+            on_disk.contains("Pasta/Segredo.md"),
+            "undo brought it back unexcluded"
+        );
+        assert!(!in_trash(&on_disk));
+        assert_eq!(excluded, on_disk);
     }
 
     /// A snapshot leaves out every note under an excluded folder. A note leaving the folder
@@ -574,34 +596,83 @@ mod tests {
     }
 
     /// What a move carries an exclusion for (`PathList::covers`, in notes_core) and what a
-    /// snapshot leaves out (`ExcludeSet`, in run_workspace) are one rule written twice, the
-    /// crates sharing no code: they must agree.
+    /// snapshot leaves out (in run_workspace) are one rule written twice, the crates sharing no
+    /// code: on one real tree, with a nested excluded folder and an alias, they must agree.
     #[test]
     fn a_move_and_a_snapshot_agree_on_what_is_excluded() {
-        use run_workspace::{ExcludeSet, RelPath};
+        use run_workspace::{ExcludeSet, RelPath, RunWorkspace, Scope};
 
         let dir = tempfile::tempdir().expect("dir");
-        let mut list = PathList::agent_exclude_checked(dir.path()).expect("list");
-        for path in ["Pasta", "Outra/Nota.md"] {
+        let runs = tempfile::tempdir().expect("runs");
+        let vault = dir.path().canonicalize().expect("real");
+        std::fs::create_dir_all(vault.join("Arquivo/Fundo/Sub")).expect("folders");
+        for note in [
+            "Arquivo/Fundo/Sub/Neta.md",
+            "Arquivo/Fora.md",
+            "Segredo.md",
+            "Livre.md",
+        ] {
+            std::fs::write(vault.join(note), note).expect("note");
+        }
+        std::fs::hard_link(vault.join("Segredo.md"), vault.join("Copia.md")).expect("alias");
+        let mut list = PathList::agent_exclude_checked(&vault).expect("list");
+        for path in ["Arquivo/Fundo", "Segredo.md"] {
             list.set(path, true);
         }
         let rel = |path: &str| RelPath::new(path).expect("path");
         let set = ExcludeSet::new(list.paths().map(rel));
-        for path in [
-            "Pasta",
-            "Pasta/a.md",
-            "Pasta/Sub/b.md",
-            "Pastas/a.md",
-            "Outra",
-            "Outra/Nota.md",
-            "Outra/Nota.md.bak",
-            "a.md",
+        let (_, report) =
+            RunWorkspace::from_vault(runs.path(), "parity", &vault, &Scope::Vault, &set)
+                .expect("snapshot");
+        for (path, excluded) in [
+            ("Arquivo/Fundo/Sub/Neta.md", true),
+            ("Arquivo/Fora.md", false),
+            ("Segredo.md", true),
+            ("Copia.md", true),
+            ("Livre.md", false),
         ] {
             assert_eq!(
-                list.covers(dir.path(), path),
-                set.contains(&rel(path)),
-                "{path}"
+                report.excluded.contains(&rel(path)),
+                excluded,
+                "snapshot: {path}"
+            );
+            assert_eq!(
+                list.covers(&vault, path).expect("lookup"),
+                excluded,
+                "move: {path}"
             );
         }
+    }
+
+    /// A snapshot refuses an exclusion entry it cannot look up (other than one naming nothing),
+    /// since it cannot tell what that entry leaves out. A move must refuse it too, not treat
+    /// the note as not excluded.
+    #[gpui::test]
+    fn an_exclusion_that_cannot_be_looked_up_refuses_a_move(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("dir");
+        let vault = dir.path().canonicalize().expect("real");
+        let fs = fs(cx);
+        std::fs::create_dir(vault.join("Fechada")).expect("folder");
+        std::fs::write(vault.join("Fechada/x.md"), "x").expect("note");
+        let note = vault.join("Nota.md");
+        std::fs::write(&note, "nota").expect("note");
+        let mut list = PathList::agent_exclude_checked(&vault).expect("list");
+        list.set("Fechada/x.md", true);
+        list.save(&vault).expect("save");
+
+        let closed = vault.join("Fechada");
+        let mode = |bits| {
+            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(bits)).expect("mode")
+        };
+        mode(0o000);
+        let renamed = rename(&fs, &vault, &note, "Outra");
+        mode(0o700);
+        assert!(
+            renamed.is_err(),
+            "the move went on without knowing what the list excludes"
+        );
+        assert!(note.exists());
     }
 }

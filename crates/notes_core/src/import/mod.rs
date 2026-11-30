@@ -488,7 +488,7 @@ pub fn import_notes(
                 } else {
                     agent_exclude.set(&rel_path, true);
                 }
-            } else if agent_exclude.covers(root, &prev.rel_path) {
+            } else if agent_exclude.covers(root, &prev.rel_path)? {
                 // In an excluded folder, or listed under another spelling: the new place is
                 // listed as such, and what covered the old one stays.
                 agent_exclude.set(&rel_path, true);
@@ -2284,8 +2284,13 @@ mod tests {
             ImportOptions::default(),
         );
         assert!(
-            result.is_err(),
-            "the note was published by a rename that could replace a file"
+            matches!(
+                &result,
+                Err(ImportError::Note { reason, .. })
+                    if reason == "o volume não permite criar o arquivo sem arriscar substituir outro"
+            ),
+            "not the create-only refusal: {:?}",
+            result.as_ref().map(|_| ())
         );
         assert!(!dir.path().join("Nova.md").exists());
     }
