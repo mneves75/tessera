@@ -28,3 +28,16 @@ Blocked by: 02, 04, 05, 06
    - `.scratch/security-gate` and `.scratch/upstream` stay.
    - Then `cargo clean` of the main checkout's `target/`, then `devtrim` preview and apply.
 5. Notify through MausBot. The final report lists everything excluded or unverified.
+
+## Deviations
+
+- **Tests below the complexity bar.** AGENTS.md asks for new tests only where cognitive
+  complexity is above 5 or a regex is involved. The release integration review added three
+  tests whose guarded code scores lower (`cccc --no-cache --min 0`):
+  - `Launch::spawn` scores 2 and `Run::stop` scores 3 (`plugins.rs`). They are guarded by
+    `a_stop_does_not_wait_for_a_start_in_progress` and `a_plugin_started_after_its_stop_is_killed`.
+  - The Run dialog's `file:` arm is guarded by `a_file_url_passes_the_file_link_check`
+    (`checked_document` scores 2).
+
+  Each guards a trust boundary or a cross-thread ordering that a review found broken. Only a
+  test catches a regression there, so they are kept.

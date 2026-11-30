@@ -294,3 +294,14 @@ A/A noise band (`lag-aa-5-base.json` and `bench-aa-5-installed.json`, 5 interlea
 Instruction counts (`instructions_m_per_event`, `instructions_to_idle_m`) stay within 0.0–2.2 % even while concurrent builds run on the machine, whereas wall-clock medians vary up to 17–22 %. A change is kept only when its primary instruction/CPU or dispatch median clears both the baseline range and the A/A band above.
 
 Raw JSON: `/Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/v060-evidence/harness/` (`bench-empty-3-installed-aa.json`, `bench-aa-5-installed.json`, `lag-sensitivity-3000us.json`, `lag-aa-5-base.json`).
+
+## Round 2 results (0.6.0)
+
+Measured as retired instructions in the headless bench; the rows and their commits are in
+`docs/specs/release-0.6.0/issues/02-hillclimb.md`.
+
+- A mid-document edit and restyle of a 50 MiB C file: 11.17 M → 0.60 M instructions (−94.6 %).
+- One word-completion call: 2777 M → 271 M instructions (−90.2 %), same results.
+- Brace matching no longer moves the gap to the end of the document on every keystroke.
+- C2–C4 were not attempted; C5 (styling without a full Lexilla mirror) is deferred as a design
+  change.

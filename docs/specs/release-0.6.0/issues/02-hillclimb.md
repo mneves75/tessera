@@ -61,4 +61,18 @@ from ticket 01, no guard regresses beyond the band, and the scoped tests pass.
 
 ## Results
 
-(filled in per climb; the final numbers also go to `docs/specs/perf-hillclimb/spec.md`)
+Raw rows: `v060-evidence/hillclimb/decision.tsv`. Every number below is a retired-instruction
+count from the headless bench (`crates/lexilla` and `autocomplete` drivers), which the A/A band
+shows holds within 0.0–2.2 % under load; wall time is quoted only as context.
+
+| Climb | Attempt | Commit | Change | Before | After | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| C1 | A + A' | `2e057dd3`, `2644ebc2` | Lexilla's mirror uses Scintilla's `SplitVector` and `Partitioning`; brace match reads bytes without moving the gap | 11.17 M instr per mid-document edit and restyle, 50 MiB C file | 0.60 M | keep, −94.6 % |
+| C1 | B, B2, B3 | `7454e38b`, `39cc36da` | Word completion: `memchr2` word jumps, a word already met is skipped before it is allocated, a 256-entry stop table | 2777 M instr per completion call | 271 M, same 60 results | keep, −90.2 % |
+| C1 | C | `004736a0` | Completion copies the rope into one preallocated `String` | — | — | kept on review (Codex: correct, 0.9); not yet measured end to end |
+| C2–C4 | — | — | — | — | — | not attempted in this round |
+| C5 | — | — | — | — | — | deferred: styling without a full mirror is a design change |
+
+C1's typing target (p95 input-to-present ≤ 16.7 ms, −30 % instructions per key) is judged by
+`lag.py` on `large-type`, which needs an unlocked screen. Until that run, only the headless
+instruction counts above are measured, and the target is not claimed as met.

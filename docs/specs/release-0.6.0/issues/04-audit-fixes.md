@@ -46,6 +46,8 @@ Round 2, `4e2f47bb..0afdca37`, "patch is incorrect", three findings:
 | P3 `file://localhost/…` opens | no change: RFC 8089 §2 names `localhost` this machine, a document's link reads it the same way (`links.rs`, `FILE://localhost` test), and `checked_document` still runs; pinned in `15de80be` |
 | P3 the Shift JIS fixture fell back to single bytes | fixed `fe1efbb6`: every multibyte codec gets a fixture holding a two-byte character (`E3 7A` for Shift JIS) |
 
+Round 3, `0afdca37..0761e6bc`: "patch is correct" (0.93), no findings.
+
 Residuals:
 
 - Disable deletes the plugin's copy under `folder::store_lock()` on the UI thread
