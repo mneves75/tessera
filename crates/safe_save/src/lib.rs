@@ -1970,20 +1970,6 @@ fn swap_staged<'f>(
     }
     // The bytes are published: from here on nothing fails the save, or the stage would remove
     // the old file and `BackupCommit::restore` the backup holding its bytes (finding S1).
-    // A FAT volume renumbers a renamed file, so the published file is read again; the staged
-    // file's stat stands in when it cannot be, and a next save then refuses as a change.
-    let published = seams
-        .at(Step::Written)
-        .ok()
-        .and_then(|()| sys::fstat(staged.raw()).ok())
-        .unwrap_or(written_info);
-    let binding = FileBinding::File {
-        folder: folder.identity,
-        file: NodeIdentity::of(&published),
-        name: folder.name.clone(),
-        permissions: FilePermissions::of(&published),
-        revision: FileRevision::of(&written_info),
-    };
     // A rename is durable only once the directories it changed are synced: the folder, and the
     // staging directory it came from, each one tried. From here the file is in place and the
     // original is gone, so a failure is `Saved::unsynced`, never a failed save. A file system that
@@ -2006,6 +1992,20 @@ fn swap_staged<'f>(
             }
         }
     }
+    // A FAT volume renumbers a renamed file, so the published file is read again; the staged
+    // file's stat stands in when it cannot be, and a next save then refuses as a change.
+    let published = seams
+        .at(Step::Written)
+        .ok()
+        .and_then(|()| sys::fstat(staged.raw()).ok())
+        .unwrap_or(written_info);
+    let binding = FileBinding::File {
+        folder: folder.identity,
+        file: NodeIdentity::of(&published),
+        name: folder.name.clone(),
+        permissions: FilePermissions::of(&published),
+        revision: FileRevision::of(&written_info),
+    };
     let saved = Saved {
         binding,
         unsynced: unsynced.map(strerror),
