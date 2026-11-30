@@ -17,6 +17,7 @@ Nothing changes how Tessera looks.
     - XML tag matching is linear.
     - Find in Files keeps only the lines with hits.
     - Run looks up a bare program name on `PATH`, never in the document folder.
+    - A `file:` URL typed in Run passes the same check as a document's file link.
   - **Plugins and Lexilla:**
     - LexFortran's continuation scan stops at the document end.
     - The plugin Seatbelt profile names the `/usr` subfolders it needs instead of `/usr` (which
@@ -25,6 +26,7 @@ Nothing changes how Tessera looks.
     - Queued reply bytes are capped at 64 MiB.
     - Host calls yield to the UI every 8 ms.
     - Quit stops every plugin's process group within one shared grace period.
+    - Stopping a plugin that is still starting no longer waits for the start.
   - **AI panel, links and previews:**
     - AI proposals show invisible format characters.
     - Agent tools copy only the document they name.
@@ -47,7 +49,8 @@ Nothing changes how Tessera looks.
     string off the main thread. Path Completion lists folders on a background task, limited to
     4,096 entries and 250 ms.
   - **Text Filters:** a single nonblocking poll loop drives the pipes, with input bounded per
-    pass. Leftover jobs are killed, and stderr past 64 KiB is drained.
+    pass. Leftover jobs are killed until the shell has exited and is alone in its group, and
+    stderr past 64 KiB is drained.
 - **Performance** (`docs/specs/perf-hillclimb/spec.md`, round 2; measured as instruction counts):
   - Each edit-and-restyle in the middle of a 50 MiB C file costs 0.60 M instructions instead of
     11.17 M (−94.6 %). Lexilla's mirror now uses Scintilla's own gap buffer and line partitions.

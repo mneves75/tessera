@@ -33,7 +33,7 @@ Round 1, `572deb31..4e2f47bb`, "patch is incorrect", eight findings:
 | Finding | Outcome |
 | --- | --- |
 | P2 `commands/run.rs`: a `file:` URL in the Run dialog skipped `checked_document` | fixed `a406acc8`; `a_file_url_passes_the_file_link_check` was red: `Opened("FILE:///Applications/Tessera.app")` |
-| P2 `plugins.rs`: `Launch::spawn` held the launch mutex across `Plugin::start`, so Quit, Disable, Restart and Rescan waited on the UI thread | fixed `ee2a5329`: the start runs with the lock released, and a stop that arrived meanwhile kills the new plugin; `a_stop_does_not_wait_for_a_start_in_progress` was red: `Err(Timeout)` |
+| P2 `plugins.rs`: `Launch::spawn` held the launch mutex across `Plugin::start`, so Quit, Disable, Restart and Rescan waited on the UI thread | fixed `ee2a5329`: the start runs with the lock released, and a stop that arrived meanwhile kills the new plugin; `a_stop_does_not_wait_for_a_start_in_progress` was red: `Err(Timeout)`; `a_plugin_started_after_its_stop_is_killed` runs a real start through the late cancel, red without its kill: `Ended(Some(0))` |
 | P3 `links.rs`: a URL over 2 KiB on a line over 64 KiB loses its underline once its scheme scrolls out of the window | accepted; recorded in audit ticket 05's residuals |
 | P2 `tessera_tools.rs`: one killpg before a text filter's reap can miss a child forked mid-signal | fixed `5996497a` and `4c0e66ad`: SIGKILL repeats until the shell has exited (an unreaped exit, `WNOWAIT`) and is alone in its group, for at most 500 ms; existing `a_filter_leaves_no_member_in_its_process_group` |
 | P2/P3 `tools/sweep/sweep.py`: any Exit status passed, `docs()` ignored the listing status, cp950/gbk fixtures were ASCII, a run id could be reused | fixed `03ab310c` and `fe1efbb6` |

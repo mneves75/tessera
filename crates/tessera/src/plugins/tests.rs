@@ -1804,6 +1804,57 @@ fn a_stop_does_not_wait_for_a_start_in_progress() {
     assert_eq!(answer, Ok(true), "the stop returned while the start ran");
 }
 
+/// A stop that lands while `Plugin::start` runs finds the launch cancelled once the start
+/// returns: the plugin it started is killed, never left running unowned.
+#[test]
+fn a_plugin_started_after_its_stop_is_killed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let home = tmp.path().canonicalize().expect("real").join("home");
+    let dir = home.join("plugins").join("p");
+    let config_dir = home.join("plugins").join("Config");
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::create_dir_all(&config_dir).expect("dir");
+    let executable = dir.join("run");
+    std::fs::write(&executable, "#!/bin/sh\nwhile read l; do :; done\n").expect("script");
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let config = plugin_rpc::Config {
+        executable,
+        dir,
+        config_dir,
+        home,
+        path: None,
+        sandbox: plugin_rpc::SANDBOX_EXEC.into(),
+        hold_max: plugin_rpc::HOLD_MAX,
+    };
+    let launch = Arc::new(Mutex::new(Launch::Pending));
+    let (entered, began) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (exited, exit) = std::sync::mpsc::channel();
+    let starting = {
+        let launch = launch.clone();
+        std::thread::spawn(move || {
+            Launch::spawn(&launch, || {
+                entered.send(()).ok();
+                released.recv().ok();
+                Plugin::start(&config, |_, _, _| {}, move |end| {
+                    exited.send(end).ok();
+                })
+            })
+            .map(drop)
+        })
+    };
+    began.recv().expect("the start began");
+    assert!(Run::Starting(launch).stop().is_none());
+    release.send(()).ok();
+    let result = starting.join().expect("the start finished");
+    assert!(matches!(result, Err(plugin_rpc::Error::Closed)), "{result:?}");
+    assert_eq!(
+        exit.recv_timeout(Duration::from_secs(10)),
+        Ok(plugin_rpc::Exit::Killed("it was stopped while it started".into()))
+    );
+}
+
 #[gpui::test]
 async fn quit_gives_running_plugins_one_shared_grace(cx: &mut TestAppContext) {
     use std::io::Write as _;
