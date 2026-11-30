@@ -49,7 +49,9 @@ power-editor features (`docs/specs/bbedit-features/spec.md`) without altering an
 or generated command table. 0.6.0 fixes every record of security audit run 2
 (`docs/specs/audit-0.6.0/`), cuts per-edit work on large files (round 2 of
 `docs/specs/perf-hillclimb/spec.md`), adds the lag probe and the live menu sweep
-(`tools/sweep/`), and removes the archived Swift build. The full build proof runs
+(`tools/sweep/`), and removes the archived Swift build. 0.7.0 adds Agents Notes and sandboxed
+ACP agents in both apps (`docs/specs/agentnotes/plan.md`, units U1–U20; U10 is parked, so
+`pi_rpc` stays). The full build proof runs
 `./init.sh --app --formal --advisories` at the release commit with the pinned compiler
 (`tools/pinned_toolchain.zsh`). Live app verification and the security gate are separate release
 checks.

@@ -4,6 +4,46 @@ Notable changes to Tessera. Versions follow [Semantic Versioning](https://semver
 version is below 1.0, a minor release may change behavior. Milestones are those of
 [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
 
+## 0.7.0 — 2026-11-30
+
+Agents Notes, a second app in the workspace, and ACP agents in both apps
+(`docs/specs/agentnotes/plan.md`, [ADR 0022](docs/adr/0022-acp-agents.md)). Tessera's editing,
+search and formats do not change.
+
+- **Agents Notes** (`crates/agentnotes`, macOS and Linux): a Markdown notes app on Tessera's
+  engine with MiaoYan's library, editor and preview. Its interface is in pt-BR.
+  - A vault is a folder of Markdown files. The library lists, searches, pins, renames and trashes
+    notes, with undo. Notes save a second after the last keystroke, through `safe_save`, and each
+    save keeps a version. A note changed on disk while edited keeps both versions.
+  - The preview renders math (vendored MathJax 4.1.3 in a QuickJS sandbox), alerts, footnotes,
+    wikilinks and task lists. Notes export to HTML (no network), PDF and PNG, and present as
+    slides with a presenter view.
+  - Tessera's Document Map, outline, clipboard history, text tools and Boost find come through the
+    new `tessera_features` crate.
+  - Apple Notes import on macOS writes Markdown with an idempotent map, skips the account's
+    Recently Deleted folder, keeps notes that look like they hold a secret from agents, and
+    reports counts and hashes only.
+  - Ajustes, Histórico de versões, the Lixo, `agentnotes://` routes and an `agentnotes` command line.
+  - `crates/agentnotes/bundle.sh [--install]` builds `Agents Notes.app`.
+- **ACP agents** (`agent_panel`, `run_workspace`, vendored `agent_servers` as patch 11): Claude,
+  Codex and Gemini install from the ACP registry on request and run on the user's own login. Claude is
+  withheld on macOS until it can sign in outside the Keychain, and pi stays on `pi_rpc` in
+  Tessera because it has no permission gate for commands.
+  - Every agent runs under `sandbox-exec` (macOS) or `bwrap` (Linux), where a run's snapshot is
+    the only user data it can read. The client refuses terminals and file access, the
+    environment is an allowlist, every tool call asks, and installs reach only the registry and
+    the entry's pinned hosts.
+  - In Agents Notes an agent's changes come back as a changeset: links and HTML it added are
+    flagged, Aplicar writes them, and Desfazer undoes them. Notes can be kept from agents.
+  - Tessera's AI panel runs the same agents beside pi. Edits to open documents come back as
+    proposals; new files, deletions and edits past the 64 that may wait are named, not offered.
+- **`safe_save`** has a Linux backend (`openat2`, `RENAME_EXCHANGE`). Every publishing save
+  returns `Saved`, whose `unsynced` carries a folder `fsync` error that came after the rename.
+- **`notes_core`**: vault scan, index, search, wikilinks, pins, the secret scanner, the vault lock
+  and the importer.
+- The security model, its proofs and 31 known residuals are in
+  [docs/SECURITY.md](docs/SECURITY.md).
+
 ## 0.6.0 — 2026-11-29
 
 Speed, a second security audit, and live verification (`docs/specs/release-0.6.0/spec.md`).

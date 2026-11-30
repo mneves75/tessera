@@ -17,10 +17,12 @@ Only the latest release gets security fixes.
 
 - In scope: Tessera's own code, the crates `crates/tessera` (the app), `crates/npp_core`,
   `crates/safe_save` (the save writer and the settings door), `crates/pi_rpc`,
-  `crates/plugin_rpc` and `crates/tessera_cli`, the example plugins in `examples/plugins/`, the
-  scripts in `tools/`, and `build.sh` and `init.sh`.
+  `crates/plugin_rpc` and `crates/tessera_cli`, Agents Notes (`crates/agentnotes`) and the crates
+  it shares with Tessera (`crates/agent_panel`, `crates/run_workspace`, `crates/notes_core` and
+  `crates/tessera_features`), the example plugins in `examples/plugins/`, the scripts in
+  `tools/`, and `build.sh`, `init.sh` and `crates/agentnotes/bundle.sh`.
 - Third-party code is reported upstream, and Tessera ships a fix by moving the pin or the vendored
-  copy: Zed's crates at tag `v1.28.1` as git dependencies, nine of them vendored with patches
+  copy: Zed's crates at tag `v1.28.1` as git dependencies, ten of them vendored with patches
   under `vendor/zed/` ([docs/spec/portability-ledger.csv](docs/spec/portability-ledger.csv));
   Notepad++'s Lexilla 5.5.5 (`crates/lexilla/upstream`), its Boost regex code
   (`crates/npp_regex/upstream`) and its uchardet (`crates/uchardet/upstream`), with the Scintilla
@@ -37,7 +39,9 @@ Only the latest release gets security fixes.
   VIEW-EXT-1 "Limits" in `docs/spec/03-editing.md`, and the residual risks recorded in
   [ADR 0018](docs/adr/0018-vendored-project-save-identity.md),
   [ADR 0020](docs/adr/0020-out-of-process-plugins.md) ("Residual risks") and
-  [ADR 0021](docs/adr/0021-agent-cli-and-agent-mode.md) ("Accepted after Codex's final M9 pass").
+  [ADR 0021](docs/adr/0021-agent-cli-and-agent-mode.md) ("Accepted after Codex's final M9 pass"),
+  and the ACP agents' and Agents Notes' boundaries and residuals in
+  [docs/SECURITY.md](docs/SECURITY.md).
 - Data at rest and in transit: [docs/security/data-at-rest.md](docs/security/data-at-rest.md).
 - The Swift build (0.2.x; `archive/swift/`, removed in 0.6.0; see tag `v0.5.0`) gets no security fixes: only the latest
   release does.

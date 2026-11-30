@@ -7,7 +7,7 @@ crates (v1.28.1), with Notepad++'s menu bar and behavior on top, and AI requests
 [pi](https://pi.dev). It reads and writes Notepad++'s settings, themes, user-defined languages,
 shortcuts, macros and sessions, and edits, searches and converts encodings as Notepad++ does.
 
-## What it does today (0.6.0)
+## What it does today (0.7.0)
 
 - **Commands:** 478 of Notepad++'s 480 main-menu commands are performed (58 by a Zed action, 420
   by Tessera code that follows Notepad++'s source). `View › View Current File in › IE` is adapted
@@ -51,9 +51,25 @@ shortcuts, macros and sessions, and edits, searches and converts encodings as No
   files, and Shortcuts exposes 8 sandboxed text-transform intents plus 3 local-authenticated
   foreground document intents. File › Rescued Documents recovers discarded untitled text. The AI
   panel asks pi, and an opt-in agent mode lets pi read and propose edits to open documents
-  ([ADR 0021](docs/adr/0021-agent-cli-and-agent-mode.md)).
-- Tessera keeps editing and search local. Asking pi, opening a link or launching a command can
-  contact an external service.
+  ([ADR 0021](docs/adr/0021-agent-cli-and-agent-mode.md)). The same panel runs Codex and Gemini
+  over ACP in an OS sandbox, and their edits come back as proposals
+  ([ADR 0022](docs/adr/0022-acp-agents.md)).
+- Tessera keeps editing and search local. Asking pi or an agent, opening a link or launching a
+  command can contact an external service.
+
+## Agents Notes
+
+`crates/agentnotes` is a second app in this workspace, for macOS and Linux: a Markdown notes app
+on Tessera's engine with MiaoYan's library, editor and preview, Tessera's search and text tools,
+an Apple Notes import, and ACP agents that read a snapshot of the vault inside an OS sandbox and
+propose changes the user applies or undoes. Its rules are in
+[crates/agentnotes/AGENTS.md](crates/agentnotes/AGENTS.md) and its security model in
+[docs/SECURITY.md](docs/SECURITY.md).
+
+```bash
+crates/agentnotes/bundle.sh [--install]          # macOS: Agents Notes.app; --install replaces ~/Applications/Agents Notes.app
+rustup run 1.98.1 cargo build --locked --release -p agentnotes   # Linux: target/release/agentnotes
+```
 
 The [changelog](CHANGELOG.md) lists the changes and the known gaps; the
 [roadmap](docs/spec/15-roadmap.md) lists the milestones.
@@ -101,6 +117,6 @@ your login shell's `PATH`.
   `archive/swift/` and removed in 0.6.0; see tag `v0.5.0`.
 
 Notepad++ is © Don Ho and contributors, GPL-3. Zed is © Zed Industries; `Cargo.lock` lists 123
-Zed crates (114 from the v1.28.1 tag and 9 vendored copies), each GPL-3.0-or-later or Apache-2.0
+Zed crates (119 from the v1.28.1 tag and 10 vendored copies), each GPL-3.0-or-later or Apache-2.0
 (two declare it only by a `LICENSE-GPL` file). pi is © Earendil Works and runs as a separate
 program.

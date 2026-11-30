@@ -6,7 +6,9 @@ behavior. Since 0.3.0 it is a Rust app built on Zed's editor and workspace crate
 through pi ([ADR 0011](docs/adr/0011-rust-on-zed.md), [ADR 0012](docs/adr/0012-pi-over-rpc.md));
 0.5.0 adds opt-in BBEdit-inspired macOS power tools under `Tools › Tessera`; 0.6.0 is a speed
 and security-audit round with a lag probe (`perf-probe` feature) and a live menu sweep
-(`tools/sweep/`).
+(`tools/sweep/`); 0.7.0 adds Agents Notes (`crates/agentnotes`, macOS and Linux, with its own
+[AGENTS.md](crates/agentnotes/AGENTS.md)) and sandboxed ACP agents in both apps
+([ADR 0022](docs/adr/0022-acp-agents.md), [docs/SECURITY.md](docs/SECURITY.md)).
 The Swift build (0.2.x) was archived in `archive/swift/` and removed in 0.6.0; see tag `v0.5.0`.
 The product name never contains "Notepad++" (a trademark).
 

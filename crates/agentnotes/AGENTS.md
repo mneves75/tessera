@@ -5,6 +5,18 @@ Tessera's search, text tools and panels, and ACP agents. It runs on macOS and Li
 `AGENTS.md` still applies; this file overrides it where the two differ. The plan, map and tickets
 live in `docs/specs/agentnotes/`.
 
+## Commands
+
+`agentnotes` is a binary crate: test it with `cargo test -p agentnotes <filter>`, never `--lib`.
+Run every test with `--locked`; an unlocked run can rewrite `Cargo.lock`.
+
+```bash
+C="-p agentnotes -p tessera_features -p safe_save -p npp_core -p npp_regex -p run_workspace -p notes_core -p agent_panel"
+rustup run 1.98.1 cargo test --locked $C                                # the Linux packages
+rustup run 1.98.1 cargo clippy --locked $C --all-targets -- -D warnings
+crates/agentnotes/bundle.sh [--install]                                 # macOS: Agents Notes.app
+```
+
 ## Rules
 
 - **MiaoYan is the behavior reference.** A behavior that follows MiaoYan cites its source

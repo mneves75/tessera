@@ -1,5 +1,17 @@
 # Progress — Tessera on Rust and Zed
 
+## 0.7.0 — Agents Notes and ACP agents (2026-11-30)
+
+- Plan, map and tickets: [docs/specs/agentnotes/](docs/specs/agentnotes/plan.md); decision in
+  [ADR 0022](docs/adr/0022-acp-agents.md); boundaries, proofs and residuals in
+  [docs/SECURITY.md](docs/SECURITY.md).
+- New crates: `agentnotes`, `agent_panel`, `run_workspace`, `notes_core`, `tessera_features`;
+  `safe_save` gains its Linux backend and returns `Saved` with `unsynced`.
+- Gates: the Linux packages on omarchy and the macOS packages on the Mac, each with clippy
+  `-D warnings`, rustfmt and `--locked` tests; each review fix landed red first on a `wip/*-red`
+  branch.
+- U10 (retire `pi_rpc`) is parked: pi has no permission gate for commands (residual 3).
+
 ## 0.6.0 — speed, security audit run 2, live verification (2026-11-29)
 
 - Plan and tickets: [docs/specs/release-0.6.0/spec.md](docs/specs/release-0.6.0/spec.md).
