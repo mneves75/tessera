@@ -1721,8 +1721,10 @@ fn editor_label_and_view(editor: &Entity<Editor>, cx: &App) -> (String, String) 
 
 /// Kills the filter's whole process group, then reaps its shell. Called only while the shell is
 /// unreaped, so its PID, the group's ID, cannot have passed to another process. A child the group
-/// is still forking can miss one signal, so it is sent again while a member other than the shell
-/// remains, for at most [`FILTER_GROUP_DRAIN`], as a plugin's group is (`plugin_rpc::spawn`).
+/// is still forking can miss one signal, so it is sent again until the shell has exited and no
+/// other member remains, for at most [`FILTER_GROUP_DRAIN`], as a plugin's group is
+/// (`plugin_rpc::spawn`). A shell still alive may be inside fork(2), whose child the member
+/// snapshot does not show yet; an exited one forks nothing more.
 fn kill_process_group(
     child: &mut std::process::Child,
 ) -> std::io::Result<std::process::ExitStatus> {
@@ -1736,7 +1738,9 @@ fn kill_process_group(
             unsafe {
                 libc::killpg(pid, libc::SIGKILL);
             }
-            if plugin_rpc::only_leader_remains(child.id()) || Instant::now() >= deadline {
+            let drained = matches!(shell_exited(child), Ok(true))
+                && plugin_rpc::only_leader_remains(child.id());
+            if drained || Instant::now() >= deadline {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
