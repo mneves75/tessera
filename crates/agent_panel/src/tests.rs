@@ -1230,6 +1230,41 @@ fn binds(argv: &[OsString], flag: &str) -> Vec<(OsString, OsString)> {
 }
 
 #[test]
+fn linux_binds_nodes_whole_folder_only_in_a_known_node_layout() {
+    let f = fixture(AgentId::Codex, false);
+    let binds_for = |node_dir: &Path| {
+        fs::create_dir_all(node_dir.join("bin")).expect("fixture");
+        let mut f = fixture(AgentId::Codex, false);
+        f.spec.node_dir = node_dir.to_path_buf();
+        binds(&linux_argv(&f.spec).expect("argv"), "--ro-bind")
+    };
+    // `~/.local/bin/node`, as the prefix agentnotes passes and the bin folder Tessera does.
+    let local = f.spec.home.join(".local");
+    for node_dir in [local.clone(), local.join("bin")] {
+        let binds = binds_for(&node_dir);
+        let node = os(&local.join("bin/node"));
+        assert!(
+            binds.iter().all(|(s, _)| *s != os(&node_dir)),
+            "{node_dir:?}: the whole folder is bound"
+        );
+        assert!(
+            binds.contains(&(node.clone(), node)),
+            "{node_dir:?}: Node itself is not bound"
+        );
+    }
+    for prefix in [".nvm/versions/node/v22.1.0", "mise/installs/node/22.1.0"] {
+        let prefix = f.root.join(prefix);
+        for node_dir in [prefix.clone(), prefix.join("bin")] {
+            let dir = os(&node_dir);
+            assert!(
+                binds_for(&node_dir).contains(&(dir.clone(), dir)),
+                "{node_dir:?}: Node's own folder is not bound"
+            );
+        }
+    }
+}
+
+#[test]
 fn linux_perguntar_snapshot_is_read_only() {
     let f = fixture(AgentId::Claude, false);
     let argv = linux_argv(&f.spec).expect("argv");
