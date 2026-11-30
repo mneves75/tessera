@@ -652,16 +652,17 @@ fn imported_dollar_signs_preview_as_text() {
     );
 }
 
-/// An excluded note in the Trash stays listed under its place there, so it stays excluded once
-/// restored. Nothing under the Trash enters a snapshot, so that entry must not stop one.
+/// The Trash keeps no exclusion entries, and one in the list is no path a snapshot takes: it
+/// stops the snapshot, never drops out of the exclusions.
 #[test]
-fn a_trashed_note_in_the_exclusions_does_not_stop_a_snapshot() {
+fn a_trash_entry_in_the_exclusions_stops_a_snapshot() {
     let dir = tempfile::tempdir().expect("dir");
     let mut list = notes_core::PathList::agent_exclude_checked(dir.path()).expect("list");
     list.set("Trash/Segredo.md", true);
     list.set("Pasta", true);
     list.save(dir.path()).expect("save");
-    let exclude = super::excluded(dir.path(), vec!["Trash/Outro.md".to_owned()])
-        .expect("the snapshot's exclusions");
-    assert!(exclude.contains(&RelPath::new("Pasta/a.md").expect("path")));
+    assert!(
+        super::excluded(dir.path(), Vec::new()).is_err(),
+        "a Trash entry dropped out of the exclusions"
+    );
 }

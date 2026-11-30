@@ -505,6 +505,8 @@ mod tests {
 
     /// An excluded note moves only under the vault's lock, its exclusion along: while another
     /// holds the lock nothing moves, and when the list cannot take the new place the note stays.
+    /// The Trash takes no entry: the old place stays listed, which covers undo, and a restore to
+    /// the vault's top lists its new place whatever the note's history.
     #[gpui::test]
     fn an_excluded_note_moves_only_with_its_exclusion(cx: &mut gpui::TestAppContext) {
         use std::os::unix::fs::PermissionsExt as _;
@@ -531,22 +533,25 @@ mod tests {
         };
         mode(0o500);
         let renamed = rename(&fs, &vault, &note, "Aberta");
-        let trashed = trash(&fs, &vault, &note);
         mode(0o700);
         assert!(renamed.is_err(), "{renamed:?}");
-        assert!(trashed.is_err(), "{trashed:?}");
         assert!(note.exists(), "the note stays where its exclusion is");
         assert!(!vault.join("Pasta/Aberta.md").exists());
 
         let (trashed, excluded) = trash(&fs, &vault, &note).expect("trash");
-        let name = trashed.at.file_name().expect("name").to_string_lossy();
-        let at = format!("{TRASH}/{name}");
-        assert!(excluded.contains(&at), "its place in the Trash is excluded");
-        assert!(excluded.contains("Pasta/Segredo.md"), "its old place too");
-        let back = restore(&fs, &vault, &vault.join(&at)).expect("restore");
+        let in_trash = |list: &PathList| list.paths().any(|path| path.starts_with("Trash/"));
+        assert!(!in_trash(&excluded), "the Trash took an exclusion entry");
+        assert!(excluded.contains("Pasta/Segredo.md"), "its old place stays excluded");
+        let undone = Undo::Trashed {
+            path: note.clone(),
+            trashed,
+        };
+        let (open, excluded) = undo(&fs, &vault, undone).expect("undo");
+        assert_eq!(open.as_deref(), Some(note.as_path()));
         let on_disk = PathList::agent_exclude_checked(&vault).expect("list");
-        assert!(on_disk.contains("Segredo.md") && !on_disk.contains(&at));
-        assert_eq!(back.excluded, on_disk);
+        assert!(on_disk.contains("Pasta/Segredo.md"), "undo brought it back unexcluded");
+        assert!(!in_trash(&on_disk));
+        assert_eq!(excluded, on_disk);
     }
 
     /// A snapshot leaves out every note under an excluded folder. A note leaving the folder
@@ -574,34 +579,69 @@ mod tests {
     }
 
     /// What a move carries an exclusion for (`PathList::covers`, in notes_core) and what a
-    /// snapshot leaves out (`ExcludeSet`, in run_workspace) are one rule written twice, the
-    /// crates sharing no code: they must agree.
+    /// snapshot leaves out (in run_workspace) are one rule written twice, the crates sharing no
+    /// code: on one real tree, with a nested excluded folder and an alias, they must agree.
     #[test]
     fn a_move_and_a_snapshot_agree_on_what_is_excluded() {
-        use run_workspace::{ExcludeSet, RelPath};
+        use run_workspace::{ExcludeSet, RelPath, RunWorkspace, Scope};
 
         let dir = tempfile::tempdir().expect("dir");
-        let mut list = PathList::agent_exclude_checked(dir.path()).expect("list");
-        for path in ["Pasta", "Outra/Nota.md"] {
+        let runs = tempfile::tempdir().expect("runs");
+        let vault = dir.path().canonicalize().expect("real");
+        std::fs::create_dir_all(vault.join("Arquivo/Fundo/Sub")).expect("folders");
+        for note in ["Arquivo/Fundo/Sub/Neta.md", "Arquivo/Fora.md", "Segredo.md", "Livre.md"] {
+            std::fs::write(vault.join(note), note).expect("note");
+        }
+        std::fs::hard_link(vault.join("Segredo.md"), vault.join("Copia.md")).expect("alias");
+        let mut list = PathList::agent_exclude_checked(&vault).expect("list");
+        for path in ["Arquivo/Fundo", "Segredo.md"] {
             list.set(path, true);
         }
         let rel = |path: &str| RelPath::new(path).expect("path");
         let set = ExcludeSet::new(list.paths().map(rel));
-        for path in [
-            "Pasta",
-            "Pasta/a.md",
-            "Pasta/Sub/b.md",
-            "Pastas/a.md",
-            "Outra",
-            "Outra/Nota.md",
-            "Outra/Nota.md.bak",
-            "a.md",
+        let (_, report) = RunWorkspace::from_vault(runs.path(), "parity", &vault, &Scope::Vault, &set)
+            .expect("snapshot");
+        for (path, excluded) in [
+            ("Arquivo/Fundo/Sub/Neta.md", true),
+            ("Arquivo/Fora.md", false),
+            ("Segredo.md", true),
+            ("Copia.md", true),
+            ("Livre.md", false),
         ] {
-            assert_eq!(
-                list.covers(dir.path(), path),
-                set.contains(&rel(path)),
-                "{path}"
-            );
+            assert_eq!(report.excluded.contains(&rel(path)), excluded, "snapshot: {path}");
+            assert_eq!(list.covers(&vault, path), excluded, "move: {path}");
         }
+    }
+
+    /// A snapshot refuses an exclusion entry it cannot look up (other than one naming nothing),
+    /// since it cannot tell what that entry leaves out. A move must refuse it too, not treat
+    /// the note as not excluded.
+    #[gpui::test]
+    fn an_exclusion_that_cannot_be_looked_up_refuses_a_move(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("dir");
+        let vault = dir.path().canonicalize().expect("real");
+        let fs = fs(cx);
+        std::fs::create_dir(vault.join("Fechada")).expect("folder");
+        std::fs::write(vault.join("Fechada/x.md"), "x").expect("note");
+        let note = vault.join("Nota.md");
+        std::fs::write(&note, "nota").expect("note");
+        let mut list = PathList::agent_exclude_checked(&vault).expect("list");
+        list.set("Fechada/x.md", true);
+        list.save(&vault).expect("save");
+
+        let closed = vault.join("Fechada");
+        let mode = |bits| {
+            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(bits)).expect("mode")
+        };
+        mode(0o000);
+        let renamed = rename(&fs, &vault, &note, "Outra");
+        mode(0o700);
+        assert!(
+            renamed.is_err(),
+            "the move went on without knowing what the list excludes"
+        );
+        assert!(note.exists());
     }
 }

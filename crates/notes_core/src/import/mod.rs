@@ -2284,8 +2284,13 @@ mod tests {
             ImportOptions::default(),
         );
         assert!(
-            result.is_err(),
-            "the note was published by a rename that could replace a file"
+            matches!(
+                &result,
+                Err(ImportError::Note { reason, .. })
+                    if reason == "o volume não permite criar o arquivo sem arriscar substituir outro"
+            ),
+            "not the create-only refusal: {:?}",
+            result.as_ref().map(|_| ())
         );
         assert!(!dir.path().join("Nova.md").exists());
     }

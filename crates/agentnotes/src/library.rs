@@ -1260,4 +1260,58 @@ mod tests {
         drop(lock);
         assert!(!PathList::agent_exclude(&vault).contains("Segredo.md"));
     }
+
+    /// Aplicar's deletion moves a note to the Trash with the raw primitive, keeping no record of
+    /// its exclusion, and the Trash keeps no record of its folder. A note restored from the Lixo
+    /// to the vault's top must come back excluded, whatever its history, and a snapshot must
+    /// leave it out.
+    #[gpui::test]
+    async fn a_note_aplicar_trashed_comes_back_from_the_lixo_excluded(cx: &mut TestAppContext) {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().canonicalize().expect("real path");
+        let (data, vault, runs) = (root.join("data"), root.join("vault"), root.join("runs"));
+        for folder in [&data, &vault, &runs] {
+            std::fs::create_dir_all(folder).expect("folder");
+        }
+        std::fs::create_dir(vault.join("Pasta")).expect("folder");
+        let note = vault.join("Pasta/Segredo.md");
+        std::fs::write(&note, "segredo\n").expect("note");
+        std::fs::write(vault.join("Fica.md"), "fica\n").expect("note");
+        let mut list = PathList::agent_exclude_checked(&vault).expect("list");
+        list.set("Pasta/Segredo.md", true);
+        list.save(&vault).expect("save");
+        let trash = vault.join("Trash");
+        std::fs::create_dir(&trash).expect("trash");
+        let binding = safe_save::FileBinding::destination(&note).expect("binding");
+        safe_save::trash_bound_into(&note, &binding, &trash).expect("Aplicar's deletion");
+
+        let (library, mut cx) = library_of(cx, &data, &vault).await;
+        library.update(&mut cx, |library, cx| library.toggle_trash(cx));
+        library.update_in(&mut cx, |library, window, cx| {
+            library.open_row(0, window, cx)
+        });
+        let back = vault.join("Segredo.md");
+        assert!(settle(&mut cx, 500, |_| back.exists()), "restored");
+        settle(&mut cx, 20, |_| false);
+        assert!(
+            PathList::agent_exclude_checked(&vault)
+                .expect("list")
+                .contains("Segredo.md"),
+            "the note came back from the Lixo within agents' reach"
+        );
+
+        let listed = library.read_with(&cx, |library, _| library.excluded());
+        let exclude = ExcludeSet::new(
+            PathList::agent_exclude_checked(&vault)
+                .expect("list")
+                .paths()
+                .map(str::to_owned)
+                .chain(listed)
+                .map(|path| RelPath::new(&path).expect("relative")),
+        );
+        let (run, _) = RunWorkspace::from_vault(&runs, "b6", &vault, &Scope::Vault, &exclude)
+            .expect("snapshot");
+        assert!(!run.snapshot_dir().join("Segredo.md").exists());
+        assert!(run.snapshot_dir().join("Fica.md").exists());
+    }
 }
