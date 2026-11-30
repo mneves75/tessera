@@ -82,7 +82,7 @@ pub enum RunEvent {
 pub struct AgentRun {
     thread: Entity<AcpThread>,
     mode: Mode,
-    /// Reads, searches and edits are allowed unasked only inside it.
+    /// The folder the agent works in.
     snapshot: PathBuf,
     asking: Vec<PermissionRequestId>,
     _events: Subscription,
@@ -333,19 +333,12 @@ impl AgentRun {
         // An action choice runs the tool whatever is picked, and a generic request has no
         // tool call to judge: neither is answered, both are cancelled.
         let decision = match (request.legacy_kind(), request.legacy_tool_call_id()) {
-            (Some(AuthorizationKind::PermissionGrant), Some(call)) => {
-                let call = thread.tool_call(call).map(|(_, call)| call);
-                let paths: Vec<PathBuf> = call
-                    .map(|call| call.locations.iter().map(|l| l.path.clone()).collect())
-                    .unwrap_or_default();
-                policy::judge(
-                    self.mode,
-                    call.and_then(|call| tool_kind(call.kind())),
-                    &self.snapshot,
-                    &paths,
-                    call.and_then(|call| call.raw_input.as_ref()),
-                )
-            }
+            (Some(AuthorizationKind::PermissionGrant), Some(call)) => policy::decide(
+                self.mode,
+                thread
+                    .tool_call(call)
+                    .and_then(|(_, call)| tool_kind(call.kind())),
+            ),
             _ => Decision::Deny,
         };
         Some(decision)

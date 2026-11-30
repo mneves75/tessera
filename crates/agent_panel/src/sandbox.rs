@@ -422,6 +422,15 @@ fn is_proxy_url_var(name: &str) -> bool {
 /// scheme does not count (`user:pass@proxy:1080` would parse with the scheme `user`), nor
 /// does one that is no URL at all. The value is kept as it is, never rewritten.
 fn is_plain_proxy(value: &str) -> bool {
+    // As written, past the scheme, only an authority and an optional `/`: the parser folds
+    // `/tok/..` to `/` and reads a backslash as `/`, so its path alone would let text through.
+    let Some((_, rest)) = value.split_once("://") else {
+        return false;
+    };
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if authority.contains(['/', '\\', '?', '#', '@']) {
+        return false;
+    }
     http_client::Url::parse(value).is_ok_and(|url| {
         matches!(
             url.scheme(),

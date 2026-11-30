@@ -547,11 +547,7 @@ exec sleep 600
 async fn a_hidden_location_changed_after_it_was_shown_is_shown_before_permitir_counts(
     cx: &mut TestAppContext,
 ) {
-    setup(cx);
-    let fixture = fixture(true);
-    let tmp = fixture.run.spec.run_tmp.clone();
-    let snapshot = fixture.run.spec.snapshot.clone();
-    let paths = |ninth: &str| -> Value {
+    let paths = |snapshot: &Path, ninth: &str| -> Value {
         (0..10)
             .map(|i| {
                 let name = if i == 8 {
@@ -563,6 +559,47 @@ async fn a_hidden_location_changed_after_it_was_shown_is_shown_before_permitir_c
             })
             .collect()
     };
+    a_click_on_a_stale_drawing_does_not_answer(
+        cx,
+        |snapshot| paths(snapshot, "n8.md"),
+        |snapshot| paths(snapshot, "trocado.md"),
+        (8, 2),
+    )
+    .await;
+}
+
+/// A call whose only location moves to another line while its prompt is up: the prompt shows
+/// no line, so the drawing stays the same, and still a click on it does not allow the call.
+#[gpui::test]
+async fn a_location_whose_line_changed_after_it_was_shown_is_shown_before_permitir_counts(
+    cx: &mut TestAppContext,
+) {
+    let at = |snapshot: &Path, line: u32| -> Value {
+        serde_json::json!([{"path": snapshot.join("n0.md"), "line": line}])
+    };
+    a_click_on_a_stale_drawing_does_not_answer(
+        cx,
+        |snapshot| at(snapshot, 1),
+        |snapshot| at(snapshot, 40),
+        (1, 0),
+    )
+    .await;
+}
+
+/// Puts up a prompt for a call at `first`, changes its locations to `changed` and clicks the
+/// "Permitir uma vez" drawn before with no frame between, then checks that the click answers
+/// nothing, that the drawing showed `shown` (paths drawn, paths not drawn) before and after,
+/// and that a click once the changed call is drawn answers it.
+async fn a_click_on_a_stale_drawing_does_not_answer(
+    cx: &mut TestAppContext,
+    first: impl Fn(&Path) -> Value,
+    changed: impl Fn(&Path) -> Value,
+    shown: (usize, usize),
+) {
+    setup(cx);
+    let fixture = fixture(true);
+    let tmp = fixture.run.spec.run_tmp.clone();
+    let snapshot = fixture.run.spec.snapshot.clone();
     let options = [ALLOW_ONCE, ALLOW_ALWAYS, REJECT_ONCE].join(",");
     let script = format!(
         r#"{}respond '{{"sessionId":"s1"}}'
@@ -576,7 +613,7 @@ respond '{{"stopReason":"end_turn"}}'
 exec sleep 600
 "#,
         handshake(),
-        locations = paths("n8.md"),
+        locations = first(&snapshot),
         tmp = tmp.display(),
     );
     let start = stub_starter(cx, &fixture.run, script, Mode::Editar, START_DEADLINE).await;
@@ -591,7 +628,7 @@ exec sleep 600
     let before = cx
         .update(|_, cx| permission.read(cx).prompt(cx))
         .expect("prompt");
-    assert_eq!((before.locations.len(), before.more_locations), (8, 2));
+    assert_eq!((before.locations.len(), before.more_locations), shown);
 
     // The update and the click land with no frame between them, as in the test above.
     let allow = cx
@@ -601,7 +638,7 @@ exec sleep 600
     let update: acp_v1::SessionUpdate = serde_json::from_value(serde_json::json!({
         "sessionUpdate": "tool_call_update",
         "toolCallId": "t1",
-        "locations": paths("trocado.md"),
+        "locations": changed(&snapshot),
     }))
     .expect("update");
     cx.update(|window, cx| {
@@ -633,7 +670,7 @@ exec sleep 600
     let after = cx.update(|_, cx| permission.read(cx).prompt(cx));
     assert!(
         after.is_some(),
-        "a click on what was drawn before does not answer for the changed ninth path"
+        "a click on what was drawn before does not answer for the changed call"
     );
     let after = after.expect("prompt");
     assert_eq!(

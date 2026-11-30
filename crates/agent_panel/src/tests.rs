@@ -4,8 +4,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use crate::policy::{
-    Decision, MAX_INPUT_PATHS, Mode, OptionKind, PermOption, ToolKind, decide, inside, judge,
-    pick_option, verified,
+    Decision, Mode, OptionKind, PermOption, ToolKind, decide, inside, pick_option,
 };
 use crate::sandbox::{
     AGENT_CONFIGS, AgentHome, AgentId, DENY_WRITES, HomeLock, SandboxError, SandboxSpec, StatePath,
@@ -14,30 +13,27 @@ use crate::sandbox::{
 
 // ---- policy ----
 
+/// Every call asks but a mode switch, and a change in Perguntar, which are refused: a read,
+/// search or edit inside the snapshot included.
 #[test]
 fn decide_covers_every_kind_in_both_modes() {
-    use Decision::{Allow, AskUser, Deny};
-    // (kind, Perguntar verified, Editar verified, Perguntar not, Editar not)
-    let rows: [(Option<ToolKind>, [Decision; 4]); 11] = [
-        (Some(ToolKind::Read), [Allow, Allow, AskUser, AskUser]),
-        (Some(ToolKind::Search), [Allow, Allow, AskUser, AskUser]),
-        (Some(ToolKind::Think), [AskUser; 4]),
-        (Some(ToolKind::Edit), [Deny, Allow, Deny, AskUser]),
-        (Some(ToolKind::Delete), [Deny, AskUser, Deny, AskUser]),
-        (Some(ToolKind::Move), [Deny, AskUser, Deny, AskUser]),
-        (Some(ToolKind::Execute), [AskUser; 4]),
-        (Some(ToolKind::Fetch), [AskUser; 4]),
-        (Some(ToolKind::Other), [AskUser; 4]),
-        (None, [AskUser; 4]),
-        (Some(ToolKind::SwitchMode), [Deny; 4]),
+    use Decision::{AskUser, Deny};
+    // (kind, Perguntar, Editar)
+    let rows: [(Option<ToolKind>, [Decision; 2]); 11] = [
+        (Some(ToolKind::Read), [AskUser, AskUser]),
+        (Some(ToolKind::Search), [AskUser, AskUser]),
+        (Some(ToolKind::Think), [AskUser, AskUser]),
+        (Some(ToolKind::Edit), [Deny, AskUser]),
+        (Some(ToolKind::Delete), [Deny, AskUser]),
+        (Some(ToolKind::Move), [Deny, AskUser]),
+        (Some(ToolKind::Execute), [AskUser, AskUser]),
+        (Some(ToolKind::Fetch), [AskUser, AskUser]),
+        (Some(ToolKind::Other), [AskUser, AskUser]),
+        (None, [AskUser, AskUser]),
+        (Some(ToolKind::SwitchMode), [Deny, Deny]),
     ];
     for (kind, want) in rows {
-        let got = [
-            decide(Mode::Perguntar, kind, true),
-            decide(Mode::Editar, kind, true),
-            decide(Mode::Perguntar, kind, false),
-            decide(Mode::Editar, kind, false),
-        ];
+        let got = [decide(Mode::Perguntar, kind), decide(Mode::Editar, kind)];
         assert_eq!(got, want, "{kind:?}");
     }
 }
@@ -63,290 +59,6 @@ fn a_dangling_link_or_an_unreadable_lookup_is_not_inside() {
     assert!(
         inside(&snap, &[snap.join("nova/pasta/b.md")]),
         "new folders"
-    );
-}
-
-/// A snapshot holding `a.md`, beside a file outside it.
-fn judged() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
-    let tmp = tempfile::tempdir().expect("fixture");
-    let root = fs::canonicalize(tmp.path()).expect("fixture");
-    let snap = root.join("snap");
-    fs::create_dir_all(&snap).expect("fixture");
-    fs::write(snap.join("a.md"), "").expect("fixture");
-    fs::write(root.join("segredo"), "").expect("fixture");
-    let note = snap.join("a.md");
-    let outside = root.join("segredo");
-    (tmp, snap, note, outside)
-}
-
-#[test]
-fn a_tool_call_without_raw_input_asks() {
-    let (_tmp, snap, note, _) = judged();
-    let here = [note];
-    assert_eq!(
-        judge(Mode::Perguntar, Some(ToolKind::Read), &snap, &here, None),
-        Decision::AskUser
-    );
-    assert_eq!(
-        judge(Mode::Editar, Some(ToolKind::Edit), &snap, &here, None),
-        Decision::AskUser
-    );
-}
-
-#[test]
-fn a_think_call_asks() {
-    let (_tmp, snap, ..) = judged();
-    let input = serde_json::json!({"thought": "x"});
-    for mode in [Mode::Perguntar, Mode::Editar] {
-        assert_eq!(
-            judge(mode, Some(ToolKind::Think), &snap, &[], Some(&input)),
-            Decision::AskUser
-        );
-    }
-}
-
-#[test]
-fn an_input_key_outside_the_kinds_schema_asks() {
-    let (_tmp, snap, note, _) = judged();
-    let input = serde_json::json!({"file_path": note, "destination": "x"});
-    assert_eq!(
-        judge(
-            Mode::Perguntar,
-            Some(ToolKind::Read),
-            &snap,
-            std::slice::from_ref(&note),
-            Some(&input)
-        ),
-        Decision::AskUser
-    );
-}
-
-#[test]
-fn a_path_key_outside_the_snapshot_asks() {
-    let (_tmp, snap, note, outside) = judged();
-    let input = serde_json::json!({"file_path": outside});
-    assert_eq!(
-        judge(
-            Mode::Perguntar,
-            Some(ToolKind::Read),
-            &snap,
-            &[note],
-            Some(&input)
-        ),
-        Decision::AskUser
-    );
-}
-
-#[test]
-fn a_known_read_inside_the_snapshot_is_allowed() {
-    let (_tmp, snap, note, _) = judged();
-    let input = serde_json::json!({"file_path": note, "offset": 1, "limit": 10});
-    assert_eq!(
-        judge(
-            Mode::Perguntar,
-            Some(ToolKind::Read),
-            &snap,
-            std::slice::from_ref(&note),
-            Some(&input)
-        ),
-        Decision::Allow
-    );
-}
-
-#[test]
-fn a_known_edit_inside_the_snapshot_is_allowed_in_editar() {
-    let (_tmp, snap, note, _) = judged();
-    let input = serde_json::json!({"file_path": note, "old_string": "x", "new_string": "y"});
-    assert_eq!(
-        judge(
-            Mode::Editar,
-            Some(ToolKind::Edit),
-            &snap,
-            std::slice::from_ref(&note),
-            Some(&input)
-        ),
-        Decision::Allow
-    );
-    assert_eq!(
-        judge(
-            Mode::Perguntar,
-            Some(ToolKind::Edit),
-            &snap,
-            std::slice::from_ref(&note),
-            Some(&input)
-        ),
-        Decision::Deny
-    );
-}
-
-#[test]
-fn any_other_input_shape_asks() {
-    let (_tmp, snap, note, _) = judged();
-    let here = [note.clone()];
-    use serde_json::json;
-    let ask = |mode, kind, locations: &[PathBuf], input: serde_json::Value| {
-        assert_eq!(
-            judge(mode, Some(kind), &snap, locations, Some(&input)),
-            Decision::AskUser,
-            "{kind:?} {input}"
-        );
-    };
-    ask(Mode::Perguntar, ToolKind::Read, &here, json!(["a.md"]));
-    ask(Mode::Perguntar, ToolKind::Read, &here, json!("a.md"));
-    ask(
-        Mode::Perguntar,
-        ToolKind::Read,
-        &here,
-        json!({"file_path": 7}),
-    );
-    ask(
-        Mode::Perguntar,
-        ToolKind::Read,
-        &here,
-        json!({"file_path": "~/a.md"}),
-    );
-    ask(
-        Mode::Perguntar,
-        ToolKind::Search,
-        &[],
-        json!({"pattern": "x"}),
-    );
-    ask(
-        Mode::Perguntar,
-        ToolKind::Search,
-        &here,
-        json!({"pattern": "/etc/*", "path": snap}),
-    );
-    ask(
-        Mode::Perguntar,
-        ToolKind::Search,
-        &here,
-        json!({"pattern": "../*", "path": snap}),
-    );
-    ask(
-        Mode::Editar,
-        ToolKind::Delete,
-        &here,
-        json!({"file_path": note}),
-    );
-    ask(
-        Mode::Editar,
-        ToolKind::Move,
-        &here,
-        json!({"file_path": note}),
-    );
-    ask(
-        Mode::Editar,
-        ToolKind::Other,
-        &here,
-        json!({"file_path": note}),
-    );
-    ask(
-        Mode::Editar,
-        ToolKind::Fetch,
-        &here,
-        json!({"url": "https://x.test"}),
-    );
-    ask(
-        Mode::Editar,
-        ToolKind::Execute,
-        &here,
-        json!({"command": "ls"}),
-    );
-    assert_eq!(
-        judge(
-            Mode::Editar,
-            None,
-            &snap,
-            &here,
-            Some(&json!({"file_path": note}))
-        ),
-        Decision::AskUser
-    );
-}
-
-#[test]
-fn a_glob_that_braces_escapes_or_climbs_can_hide_asks() {
-    let (_tmp, snap, note, _) = judged();
-    let here = [note];
-    for glob in [
-        "{..,x}/*",
-        "a/{..}/b",
-        "\\.\\./x",
-        "a/..*/b",
-        "x..y",
-        "[.][.]/x",
-        "*.{md,txt}",
-        "~x",
-        "/x",
-        "a\u{0}",
-    ] {
-        let input = serde_json::json!({"pattern": glob, "path": snap});
-        assert!(
-            !verified(&snap, ToolKind::Search, &here, Some(&input)),
-            "{glob:?}"
-        );
-    }
-    for glob in ["*.md", "notas/**/a b-c_1.?d"] {
-        let input = serde_json::json!({"pattern": glob, "path": snap});
-        assert!(
-            verified(&snap, ToolKind::Search, &here, Some(&input)),
-            "{glob:?}"
-        );
-    }
-}
-
-#[test]
-fn every_path_an_input_names_must_resolve_inside() {
-    let tmp = tempfile::tempdir().expect("fixture");
-    let root = fs::canonicalize(tmp.path()).expect("fixture");
-    let snap = root.join("snap");
-    fs::create_dir_all(snap.join("Pasta X")).expect("fixture");
-    fs::write(snap.join("a.md"), "").expect("fixture");
-    fs::write(root.join("segredo"), "").expect("fixture");
-    symlink(&root, snap.join("Pasta X/atalho")).expect("fixture");
-    let here = [snap.join("a.md")];
-    let outside = root.join("segredo").display().to_string();
-    let at = |rel: &str| snap.join(rel).display().to_string();
-    let read = |input: serde_json::Value| verified(&snap, ToolKind::Read, &here, Some(&input));
-    use serde_json::json;
-    for path in [
-        json!(outside),
-        json!(["a.md", outside]),
-        json!("~/.ssh/id_ed25519"),
-        json!("../segredo"),
-        json!("/etc/hosts"),
-        json!(format!("/{}", "x".repeat(2000))),
-        json!(at("Pasta X/../../fora.md")),
-        json!(at("Pasta X/atalho/segredo")),
-        json!(at("a.md\u{0}")),
-        json!(vec!["a.md"; MAX_INPUT_PATHS]),
-        json!(["a.md", 1]),
-        json!({"name": "a.md"}),
-        json!(null),
-        json!(["a.md"]),
-    ] {
-        assert!(!read(json!({ "file_path": path.clone() })), "{path}");
-    }
-    for path in [json!(at("a.md")), json!(at("Pasta X/nova nota.md"))] {
-        assert!(read(json!({ "file_path": path.clone() })), "{path}");
-    }
-    // Text that is no path key is not a path, whatever it says.
-    let note = at("a.md");
-    let edit = json!({"file_path": note, "old_string": "/etc/hosts", "new_string": "../x\n~"});
-    assert!(verified(&snap, ToolKind::Edit, &here, Some(&edit)));
-    assert!(
-        !verified(&snap, ToolKind::Read, &[], Some(&json!({}))),
-        "no path"
-    );
-    assert!(
-        !verified(
-            &snap,
-            ToolKind::Read,
-            &[root.join("segredo")],
-            Some(&json!({}))
-        ),
-        "a location outside"
     );
 }
 
@@ -1652,33 +1364,6 @@ fn blank_lines_cannot_push_a_command_out_of_view() {
         command_text(&serde_json::json!({"command": "a\tb\rc\u{00A0}d\u{202E}e"})),
         "a\\tb\\rc\\u{00A0}d\\u{202E}e"
     );
-}
-
-/// A brace glob names `/etc/hosts` beside `a.md`, and one string can hold two paths split by
-/// a space or a line break: none is known to stay inside the snapshot, so each asks.
-#[test]
-fn an_absolute_path_in_a_brace_glob_or_after_a_break_asks() {
-    let (_tmp, snap, note, _) = judged();
-    for input in [
-        serde_json::json!({"path": "a.md", "pattern": "{a.md,/etc/hosts}"}),
-        serde_json::json!({"path": "a.md", "paths": "a.md /etc/hosts"}),
-        serde_json::json!({"path": "a.md", "paths": "a.md\n/etc/hosts"}),
-        serde_json::json!({"path": "a.md", "pattern": "a.md /etc/hosts"}),
-        serde_json::json!({"path": "a.md", "pattern": "a.md\n/etc/hosts"}),
-        serde_json::json!({"path": "a.md", "glob": "*.md ~/x"}),
-    ] {
-        assert_eq!(
-            judge(
-                Mode::Perguntar,
-                Some(ToolKind::Search),
-                &snap,
-                std::slice::from_ref(&note),
-                Some(&input)
-            ),
-            Decision::AskUser,
-            "{input}"
-        );
-    }
 }
 
 #[test]

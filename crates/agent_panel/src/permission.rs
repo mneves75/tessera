@@ -32,10 +32,13 @@ pub struct Prompt {
     /// input as JSON, so no argument hides beside the command; all of it, never cut. `None`
     /// when the agent sent no input, which the prompt says.
     pub input: Option<Input>,
-    /// Every path and the raw input of the call, as the agent sent them: "Permitir uma vez"
+    /// Every location (path and line) and the raw input of the call, as the agent sent them: "Permitir uma vez"
     /// answers only while the call is all of this still, the parts not shown included.
-    call: Option<(Vec<PathBuf>, Option<serde_json::Value>)>,
+    call: Option<Call>,
 }
+
+/// Every location (path and line) and the raw input of a call.
+type Call = (Vec<(PathBuf, Option<u32>)>, Option<serde_json::Value>);
 
 /// A tool call's input as the prompt shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,7 +202,10 @@ impl PermissionView {
                 .map(Input::new),
             call: call.map(|call| {
                 (
-                    call.locations.iter().map(|l| l.path.clone()).collect(),
+                    call.locations
+                        .iter()
+                        .map(|l| (l.path.clone(), l.line))
+                        .collect(),
                     call.raw_input.clone(),
                 )
             }),
