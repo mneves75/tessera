@@ -3962,6 +3962,33 @@ fn save_with_backup(
     )
 }
 
+/// A backup whose folder cannot be synced after its rename makes the whole save unsynced, even
+/// when the document's own folders sync: the backup is the only other copy of the old bytes.
+#[test]
+fn a_backup_folder_that_fails_to_sync_makes_the_save_unsynced() {
+    let directory = temp();
+    let document = write(directory.path(), "doc.txt", "old\n");
+    let saved = save_with_backup(
+        &document,
+        "new\n",
+        &BackupDestination::Sibling {
+            name: OsString::from("doc.txt.bak"),
+        },
+        &mut |_| Ok(()),
+        &mut |step| {
+            if step == Step::FolderSyncing {
+                Err(libc::EIO)
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .expect("the save is in place");
+    assert_eq!(read(&document), "new\n");
+    assert_eq!(read(&directory.path().join("doc.txt.bak")), "old\n");
+    assert_eq!(saved.unsynced, Some(strerror(libc::EIO)));
+}
+
 /// Once the rename has published the new bytes, nothing after it may fail the save (an errno at
 /// `Written` stands in for the published file's `fstat`): an error there would remove the old file
 /// from the staging directory and, with a backup, put the prior backup back over the only other
