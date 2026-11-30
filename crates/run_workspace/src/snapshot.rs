@@ -370,9 +370,9 @@ fn file_at(vault: &Path, rel: &str) -> Option<NodeId> {
         .map(|entry| NodeId::of(&entry))
 }
 
-/// A link destination as a path in the vault, percent-decoded and in NFC, less its `#fragment`
-/// and `?query`; `None` for a URL (a scheme or `//host`), a bare anchor, or bytes that are not
-/// UTF-8.
+/// A link destination as a path in the vault, percent-decoded as the preview decodes it (only
+/// `%` and two hex digits; bytes that are not UTF-8 become U+FFFD) and in NFC, less its
+/// `#fragment` and `?query`; `None` for a URL (a scheme or `//host`) or a bare anchor.
 fn local_path(destination: &str) -> Option<String> {
     let path = destination.split(['#', '?']).next().unwrap_or_default();
     let before_slash = path.split('/').next().unwrap_or_default();
@@ -385,6 +385,7 @@ fn local_path(destination: &str) -> Option<String> {
     while at < bytes.len() {
         let hex = bytes
             .get(at + 1..at + 3)
+            .filter(|pair| pair.iter().all(u8::is_ascii_hexdigit))
             .and_then(|pair| std::str::from_utf8(pair).ok())
             .and_then(|pair| u8::from_str_radix(pair, 16).ok());
         match (bytes[at], hex) {
@@ -398,9 +399,7 @@ fn local_path(destination: &str) -> Option<String> {
             }
         }
     }
-    String::from_utf8(decoded)
-        .ok()
-        .map(|path| path.nfc().collect())
+    Some(String::from_utf8_lossy(&decoded).nfc().collect())
 }
 
 /// `destination` from the folder `base`, `.` and `..` applied; `None` when it climbs out of the
