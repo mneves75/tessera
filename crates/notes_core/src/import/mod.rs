@@ -481,16 +481,11 @@ pub fn import_notes(
         if let Some(prev) = prev
             && prev.rel_path != rel_path
         {
-            // The old copy stays on disk with what it held, so it stays excluded while it is there.
-            if agent_exclude.contains(&prev.rel_path) {
-                if is_missing(&root.join(&prev.rel_path)) {
-                    agent_exclude.rename(&prev.rel_path, &rel_path);
-                } else {
-                    agent_exclude.set(&rel_path, true);
-                }
-            } else if agent_exclude.covers(root, &prev.rel_path)? {
-                // In an excluded folder, or listed under another spelling: the new place is
-                // listed as such, and what covered the old one stays.
+            // The new place is listed and what excluded the old one stays, even when the old
+            // copy is gone: a Desfazer can put it back there, and only that entry keeps it out.
+            if agent_exclude.contains(&prev.rel_path)
+                || agent_exclude.covers(root, &prev.rel_path)?
+            {
                 agent_exclude.set(&rel_path, true);
             }
         }

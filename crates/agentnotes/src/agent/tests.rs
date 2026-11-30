@@ -666,3 +666,70 @@ fn a_trash_entry_in_the_exclusions_stops_a_snapshot() {
         "a Trash entry dropped out of the exclusions"
     );
 }
+
+/// A note excluded while a run holds it, trashed by Aplicar, re-imported under a new title while
+/// it is away and put back by Desfazer: its old place is still listed, so no later snapshot
+/// takes it. Aplicar's Desfazer keeps no record of the exclusion; the old place's entry is it.
+#[test]
+fn an_excluded_note_aplicar_trashed_stays_out_after_a_reimport_and_desfazer() {
+    let vault_dir = tempfile::tempdir().expect("vault");
+    let data_dir = tempfile::tempdir().expect("data");
+    let vault = std::fs::canonicalize(vault_dir.path()).expect("vault path");
+    let notes = notes_core::Vault::open(&vault).expect("open vault");
+    let mut note = notes_core::RawAppleNote {
+        id: "diario-1".to_owned(),
+        title: "Diario".to_owned(),
+        folder: String::new(),
+        body_html: "<p>Particular</p>".to_owned(),
+        created_ms: 1_700_000_000_000,
+        modified_ms: 1_700_000_123_000,
+        locked: false,
+        unreadable: false,
+    };
+    let import = |note: &notes_core::RawAppleNote| {
+        notes_core::import_notes(
+            &notes,
+            std::slice::from_ref(note),
+            notes_core::ImportOptions::default(),
+        )
+        .expect("import")
+    };
+    import(&note);
+    let scope = run_workspace::Scope::Vault;
+    let mut run = super::take_snapshot(data_dir.path(), "corrida-1", &vault, &scope, Vec::new())
+        .expect("snapshot");
+
+    let mut list = notes_core::PathList::agent_exclude_checked(&vault).expect("list");
+    list.set("Diario.md", true);
+    list.save(&vault).expect("the user excludes the note");
+    std::fs::remove_file(run.snapshot_dir().join("Diario.md")).expect("the agent deletes it");
+    let changeset = run.changeset().expect("changeset");
+    let mut report = run
+        .apply(&changeset, &vault, &std::collections::BTreeSet::new())
+        .expect("Aplicar");
+    assert!(
+        !vault.join("Diario.md").exists(),
+        "Aplicar trashed the note"
+    );
+
+    note.title = "Diario novo".to_owned();
+    note.modified_ms += 1_000;
+    import(&note);
+    run.undo(&mut report.undo).expect("Desfazer");
+    assert!(
+        vault.join("Diario.md").exists(),
+        "Desfazer put the note back"
+    );
+
+    let next = super::take_snapshot(data_dir.path(), "corrida-2", &vault, &scope, Vec::new())
+        .expect("snapshot");
+    assert!(
+        !next.snapshot_dir().join("Diario.md").exists(),
+        "the note came back eligible: {:?}",
+        notes_core::PathList::agent_exclude_checked(&vault)
+            .expect("list")
+            .paths()
+            .collect::<Vec<_>>()
+    );
+    assert!(!next.snapshot_dir().join("Diario novo.md").exists());
+}
