@@ -188,6 +188,10 @@ Residuals after round 3:
 - A refused path request shows nothing; a lookup thread stuck in the file system lives until the
   call returns (at most 4).
 - `Lookups.latest` keeps one entry per editor ever used.
+- On a line over 64 KiB, a URL longer than the 2 KiB margin loses its underline once its scheme
+  scrolls out of the scanned window (release integration review, 2026-11-29, P3, accepted).
+  Notepad++ scans the whole visible line (`Notepad_plus.cpp:3716-3718`); the window is Tessera's
+  bound on that scan, and a wider margin only moves the edge.
 
 Commands (pinned toolchain 1.98.1, kache bypassed, `CARGO_TARGET_DIR` on the internal disk):
 
