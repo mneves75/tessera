@@ -262,7 +262,7 @@ pub(crate) struct SnapshotDoc {
 pub(crate) fn snapshot_open_documents(
     data_dir: &Path,
     run_id: &str,
-    open: &[(OpenDocument, Entity<Buffer>)],
+    open: &[(String, Entity<Buffer>)],
     cx: &App,
 ) -> Result<(RunWorkspace, Vec<SnapshotDoc>), run_workspace::Error> {
     struct CapturedDoc {
@@ -274,22 +274,23 @@ pub(crate) fn snapshot_open_documents(
     }
     let mut rw_docs = Vec::with_capacity(open.len());
     let mut meta: Vec<CapturedDoc> = Vec::with_capacity(open.len());
-    for (doc, buffer) in open {
+    for (name, buffer) in open {
         let buf = buffer.read(cx);
         let path = buf
             .file()
             .and_then(|f| f.as_local())
             .map(|f| f.abs_path(cx));
         let based_on = buf.snapshot();
+        let text = based_on.text();
         rw_docs.push(Document {
             path: path.clone(),
-            title: doc.name.clone(),
-            text: doc.text.clone(),
+            title: name.clone(),
+            text: text.clone(),
         });
         meta.push(CapturedDoc {
             path,
-            name: doc.name.clone(),
-            original: doc.text.clone(),
+            name: name.clone(),
+            original: text,
             buffer: buffer.downgrade(),
             based_on,
         });
