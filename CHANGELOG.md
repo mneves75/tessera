@@ -82,6 +82,13 @@ Nothing changes how Tessera looks.
     `npp_regex`, `tessera_cli`, `safe_save` and `pi_rpc`.
   - `docs/formal/bug-ledger.csv` (`tools/bug_ledger.py`) lists every fix commit with the test
     that guards it.
+  - `docs/formal/check.sh` runs everystate only when the binary's sha256 matches the published
+    0.4.1 macOS build, checked before it first runs. A binary that merely reports version 0.4.1 is
+    refused, and so is npm's `.bin` launcher: `EVERYSTATE` must name the native binary, which
+    `init.sh` sets.
+  - A `plugin_rpc` test checks that a plugin's stderr, a record that is not JSON and a rejected
+    shortcut key reach the debug log only as byte counts (`7b91c655`). The bug ledger has no open
+    candidate left.
 - **Saving:**
   - A save never reports a failure once the new bytes are published, so the old bytes are no
     longer lost when a late `fstat` fails.
