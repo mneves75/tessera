@@ -1110,12 +1110,23 @@ mod tests {
             run("file:///root/notes.txt"),
             Outcome::Opened("/root/notes.txt".into())
         );
+        // RFC 8089 §2: `localhost` names this machine, as a document's link reads it.
+        assert_eq!(
+            run("file://localhost/root/notes.txt"),
+            Outcome::Opened("/root/notes.txt".into())
+        );
         // A file URL that names no local path is refused, never handed over as a URL.
         assert_eq!(
             run("file://server/share/x.app"),
             Outcome::Refused("file://server/share/x.app".into(), crate::links::UNVERIFIED)
         );
-        assert_eq!(*host.opened.borrow(), [("/root/notes.txt".into(), true)]);
+        assert_eq!(
+            *host.opened.borrow(),
+            [
+                ("/root/notes.txt".into(), true),
+                ("/root/notes.txt".into(), true)
+            ]
+        );
     }
 
     #[gpui::test]
