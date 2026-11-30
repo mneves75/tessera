@@ -307,6 +307,7 @@ fn every_path_an_input_names_must_resolve_inside() {
     symlink(&root, snap.join("Pasta X/atalho")).expect("fixture");
     let here = [snap.join("a.md")];
     let outside = root.join("segredo").display().to_string();
+    let at = |rel: &str| snap.join(rel).display().to_string();
     let read = |input: serde_json::Value| verified(&snap, ToolKind::Read, &here, Some(&input));
     use serde_json::json;
     for path in [
@@ -316,9 +317,9 @@ fn every_path_an_input_names_must_resolve_inside() {
         json!("../segredo"),
         json!("/etc/hosts"),
         json!(format!("/{}", "x".repeat(2000))),
-        json!("Pasta X/../../fora.md"),
-        json!("Pasta X/atalho/segredo"),
-        json!("a.md\u{0}"),
+        json!(at("Pasta X/../../fora.md")),
+        json!(at("Pasta X/atalho/segredo")),
+        json!(at("a.md\u{0}")),
         json!(vec!["a.md"; MAX_INPUT_PATHS]),
         json!(["a.md", 1]),
         json!({"name": "a.md"}),
@@ -327,11 +328,12 @@ fn every_path_an_input_names_must_resolve_inside() {
     ] {
         assert!(!read(json!({ "file_path": path.clone() })), "{path}");
     }
-    for path in [json!("a.md"), json!("Pasta X/nova nota.md")] {
+    for path in [json!(at("a.md")), json!(at("Pasta X/nova nota.md"))] {
         assert!(read(json!({ "file_path": path.clone() })), "{path}");
     }
     // Text that is no path key is not a path, whatever it says.
-    let edit = json!({"file_path": "a.md", "old_string": "/etc/hosts", "new_string": "../x\n~"});
+    let note = at("a.md");
+    let edit = json!({"file_path": note, "old_string": "/etc/hosts", "new_string": "../x\n~"});
     assert!(verified(&snap, ToolKind::Edit, &here, Some(&edit)));
     assert!(
         !verified(&snap, ToolKind::Read, &[], Some(&json!({}))),

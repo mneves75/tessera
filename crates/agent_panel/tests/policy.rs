@@ -23,7 +23,7 @@ fn snapshot() -> (tempfile::TempDir, PathBuf, PathBuf) {
 #[test]
 fn an_input_that_names_no_target_asks_whatever_its_locations() {
     let (_tmp, snap, note) = snapshot();
-    let here = [note];
+    let here = [note.clone()];
     for (mode, kind) in [
         (Mode::Perguntar, ToolKind::Read),
         (Mode::Editar, ToolKind::Edit),
@@ -40,12 +40,12 @@ fn an_input_that_names_no_target_asks_whatever_its_locations() {
         (
             Mode::Perguntar,
             ToolKind::Read,
-            json!({"file_path": "a.md"}),
+            json!({"file_path": note}),
         ),
         (
             Mode::Editar,
             ToolKind::Edit,
-            json!({"file_path": "a.md", "content": "x"}),
+            json!({"file_path": note, "content": "x"}),
         ),
         (
             Mode::Perguntar,
@@ -55,7 +55,7 @@ fn an_input_that_names_no_target_asks_whatever_its_locations() {
         (
             Mode::Perguntar,
             ToolKind::Search,
-            json!({"pattern": "x", "file_path": "a.md"}),
+            json!({"pattern": "x", "file_path": note}),
         ),
     ] {
         assert_eq!(
@@ -83,6 +83,49 @@ fn a_search_with_only_a_pattern_asks() {
     };
     assert_eq!(search(&[note]), Decision::AskUser);
     assert_eq!(search(&[]), Decision::AskUser);
+}
+
+/// A relative path resolves against the agent's working folder, which the policy cannot see:
+/// only an absolute path inside the snapshot names a target.
+#[test]
+fn a_relative_target_asks() {
+    let (_tmp, snap, note) = snapshot();
+    let here = [note];
+    for (kind, input) in [
+        (ToolKind::Search, json!({"pattern": "x", "path": "."})),
+        (ToolKind::Read, json!({"file_path": "a.md"})),
+        (ToolKind::Read, json!({"file_path": "sub/x"})),
+    ] {
+        assert_eq!(
+            judge(Mode::Perguntar, Some(kind), &snap, &here, Some(&input)),
+            Decision::AskUser,
+            "{kind:?} {input}"
+        );
+    }
+}
+
+/// A glob is matched from the call's `path`: from a relative one, or from none, it is matched
+/// from the working folder, so it asks.
+#[test]
+fn a_glob_with_no_absolute_path_asks() {
+    let (_tmp, snap, note) = snapshot();
+    let here = [note];
+    for input in [
+        json!({"pattern": "*.md", "glob": "*.md", "path": "sub"}),
+        json!({"pattern": "*.md", "glob": "*.md"}),
+    ] {
+        assert_eq!(
+            judge(
+                Mode::Perguntar,
+                Some(ToolKind::Search),
+                &snap,
+                &here,
+                Some(&input)
+            ),
+            Decision::AskUser,
+            "{input}"
+        );
+    }
 }
 
 /// A target is a string: an array, empty or not, or a null does not name it.
