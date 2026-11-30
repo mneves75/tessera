@@ -37,7 +37,8 @@ the repository. For a release, run `./init.sh --app --formal --advisories`. The 
 lanes on separate target folders; the real-filesystem ordering checks run serially ahead of the
 remaining Rust tests, which start only after the sanitizer lane ends. `--formal` needs everystate
 0.4.1, installed once with network access by `npm install --prefix .scratch/tools everystate@0.4.1`
-in the main checkout (git-ignored; never a global install); it runs offline after that. If
+in the main checkout (git-ignored; never a global install); it runs offline after that, and
+`docs/formal/check.sh` refuses a binary whose sha256 is not the published macOS build's. If
 overriding `TMPDIR` for the macOS proof, use a directory reached through `/tmp` so the
 settings-door test exercises a symlinked ancestor.
 

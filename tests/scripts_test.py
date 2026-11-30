@@ -105,6 +105,22 @@ class ScriptReview(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn(f"rustup toolchain install {TOOLCHAIN}", result.stderr)
 
+    def test_the_model_checker_must_be_the_published_build_and_is_never_run_otherwise(self):
+        # A binary that only answered `-version` with "everystate 0.4.1" was trusted (SG-4).
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            ran = root / "ran"
+            fake = root / "everystate"
+            stub(fake, f'touch "{ran}"; echo "everystate 0.4.1"')
+            env = dict(os.environ, EVERYSTATE=str(fake))
+            result = subprocess.run(
+                ["/bin/sh", str(REPO / "docs/formal/check.sh"), str(REPO / "docs/formal/reload")],
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn("published macOS build", result.stderr)
+            self.assertFalse(ran.exists(), "check.sh ran a binary it had not verified")
+
     def test_the_advisory_check_runs_only_when_asked_and_never_fetches(self):
         with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
             root = Path(directory)

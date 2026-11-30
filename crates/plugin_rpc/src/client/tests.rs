@@ -726,3 +726,65 @@ fn no_group_kill_follows_the_reap() {
     assert!(child.is_reaped(), "the leader is reaped");
     assert!(!child.kill_group(), "a group kill was sent after the reap");
 }
+
+/// Every debug line the client and the hello parser log about plugin output.
+struct Captured(Mutex<Vec<String>>);
+
+impl log::Log for Captured {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        lock(&self.0).push(record.args().to_string());
+    }
+    fn flush(&self) {}
+}
+
+static CAPTURED: Captured = Captured(Mutex::new(Vec::new()));
+
+/// 7b91c655, PLUG-RPC (10-plugins.md): the bytes a plugin writes reach the debug log only as a
+/// count, whether they come on stderr, as a record that is not JSON, or as a rejected shortcut
+/// key. The byte counts are the positive control: they prove each path ran and was captured.
+#[test]
+fn plugin_bytes_reach_the_log_only_as_counts() {
+    const MARK: &str = "ZQ7RAWPLUGINBYTES";
+    log::set_logger(&CAPTURED).expect("no other test installs a logger");
+    log::set_max_level(log::LevelFilter::Debug);
+    let not_json = format!("not json {MARK}");
+    let rig = rig(&format!(
+        r#"#!/bin/sh
+yes {MARK} | head -c 70001 >&2
+read l; echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocol":"tessera-plugin/1"}}}}'
+echo '{not_json}'
+read l; echo '{{"jsonrpc":"2.0","id":2,"result":{{"name":"Shell"}}}}'
+read l; echo '{{"jsonrpc":"2.0","id":3,"result":{{"items":[{{"name":"Go","shortcut":{{"alt":true,"key":"{MARK}"}}}}]}}}}'
+while read l; do :; done
+"#
+    ));
+    let (plugin, _, exits) = start(&rig.config);
+    let hello = block_on(plugin.hello(LONG)).expect("hello");
+    assert_eq!(hello.items.len(), 1);
+    plugin.shutdown(LONG);
+    assert_eq!(exits.recv_timeout(LONG), Ok(Exit::Ended(Some(0))));
+    let counts = [
+        "plugin stderr: 70001 bytes".to_owned(),
+        format!("plugin_rpc: invalid JSON record ({} bytes)", not_json.len()),
+        "plugin_rpc: ignoring an invalid shortcut key".to_owned(),
+    ];
+    let started = Instant::now();
+    // The stderr count is logged when the drain thread reaches end of file, after the exit.
+    while !counts.iter().all(|c| lock(&CAPTURED.0).contains(c)) {
+        assert!(
+            started.elapsed() < LONG,
+            "missing a count: {:?}",
+            lock(&CAPTURED.0)
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let leaked: Vec<String> = lock(&CAPTURED.0)
+        .iter()
+        .filter(|line| line.to_ascii_uppercase().contains(MARK))
+        .cloned()
+        .collect();
+    assert!(leaked.is_empty(), "plugin bytes in the log: {leaked:?}");
+}
