@@ -776,8 +776,11 @@ fn an_excluded_note_aplicar_replaced_stays_out_after_a_reimport_and_desfazer() {
     list.save(&vault).expect("exclude note");
 
     // Agent replaces Diario.md in place, removing the attachment reference.
-    std::fs::write(run.snapshot_dir().join("Diario.md"), "Texto editado sem anexo\n")
-        .expect("agent edit");
+    std::fs::write(
+        run.snapshot_dir().join("Diario.md"),
+        "Texto editado sem anexo\n",
+    )
+    .expect("agent edit");
     let changeset = run.changeset().expect("changeset");
     let mut report = run
         .apply(&changeset, &vault, &std::collections::BTreeSet::new())

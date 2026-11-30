@@ -1644,7 +1644,8 @@ $$
         std::fs::create_dir_all(vault.join("sub")).expect("mkdir sub");
 
         let png_bytes = b"\x89PNG\r\n\x1a\nfake".to_vec();
-        std::fs::write(vault.join(".secret/privado.png"), &png_bytes).expect("write hidden dir img");
+        std::fs::write(vault.join(".secret/privado.png"), &png_bytes)
+            .expect("write hidden dir img");
         std::fs::write(vault.join(".oculto.png"), &png_bytes).expect("write hidden file img");
         std::fs::write(vault.join("media/visivel.png"), &png_bytes).expect("write visible img");
 

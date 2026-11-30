@@ -987,14 +987,7 @@ pub fn linux_argv(spec: &SandboxSpec) -> Result<Vec<OsString>, SandboxError> {
     ] {
         push(&[&"--ro-bind-try", &etc, &etc]);
     }
-    push(&[
-        &"--proc",
-        &"/proc",
-        &"--dev",
-        &"/dev",
-        &"--tmpfs",
-        &"/tmp",
-    ]);
+    push(&[&"--proc", &"/proc", &"--dev", &"/dev", &"--tmpfs", &"/tmp"]);
     let resolve = Path::new("/run/systemd/resolve");
     if resolve.is_dir() {
         push(&[&"--ro-bind", &resolve, &resolve]);
