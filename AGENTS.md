@@ -7,8 +7,8 @@ through pi ([ADR 0011](docs/adr/0011-rust-on-zed.md), [ADR 0012](docs/adr/0012-p
 0.5.0 adds opt-in BBEdit-inspired macOS power tools under `Tools › Tessera`; 0.6.0 is a speed
 and security-audit round with a lag probe (`perf-probe` feature) and a live menu sweep
 (`tools/sweep/`).
-The Swift build (0.2.x) is archived in `archive/swift/` and still builds there. The product name
-never contains "Notepad++" (a trademark).
+The Swift build (0.2.x) was archived in `archive/swift/` and removed in 0.6.0; see tag `v0.5.0`.
+The product name never contains "Notepad++" (a trademark).
 
 **No real users yet.** No backward compatibility with earlier Tessera builds is kept: change
 contracts and migrate every caller in the same change. Compatibility with *Notepad++* formats is
@@ -31,13 +31,16 @@ Cargo runs through rustup with the pinned toolchain; Homebrew's `cargo` ignores
 `rust-toolchain.toml`. `rustup run` leaves `PATH` alone, so the pinned cargo would call Homebrew's
 `rustc` and `cargo-clippy`: `init.sh` and `build.sh` source `tools/pinned_toolchain.zsh`, and a
 shell running cargo by hand puts the pinned toolchain first, as below. Build products stay outside
-the repository. For a release, run `./init.sh --app --archive --advisories`. The real-filesystem
-ordering checks run serially ahead of the remaining Rust tests. If overriding `TMPDIR` for the
-macOS proof, use a directory reached through `/tmp` so the settings-door test exercises a
-symlinked ancestor.
+the repository. For a release, run `./init.sh --app --formal --advisories`. The checks run in
+lanes on separate target folders; the real-filesystem ordering checks run serially ahead of the
+remaining Rust tests, which start only after the sanitizer lane ends. `--formal` needs everystate
+0.4.1, installed once with network access by `npm install --prefix .scratch/tools everystate@0.4.1`
+in the main checkout (git-ignored; never a global install); it runs offline after that. If
+overriding `TMPDIR` for the macOS proof, use a directory reached through `/tmp` so the
+settings-door test exercises a symlinked ancestor.
 
 ```bash
-./init.sh [--app] [--archive] [--advisories] [--json PATH] [--print-plan]  # every check; results in tests.json
+./init.sh [--app] [--formal] [--advisories] [--json PATH] [--print-plan]  # every check; results in tests.json
 export CARGO_TARGET_DIR=~/Library/Developer/Tessera/cargo-target
 export RUSTC="$(rustup which --toolchain 1.98.1 rustc)" PATH="$(dirname "$(rustup which --toolchain 1.98.1 rustc)"):$PATH"
 rustup run 1.98.1 cargo test -p safe_save -p pi_rpc -p npp_core   # the pure crates, in seconds

@@ -11,7 +11,7 @@ Blocked by: 02, 04, 05, 06
      perf-probe feature), the affected `docs/spec/` chapters, `docs/specs/perf-hillclimb/spec.md`
      and the progress docs.
 2. **Gates on one SHA.**
-   - `KACHE_DISABLED=1 ./init.sh --app --archive --advisories` passes.
+   - `KACHE_DISABLED=1 ./init.sh --app --formal --advisories` passes.
    - An independent review on the other model, plus the `reviewer` agent for the big change.
    - `mneves-security` passes.
    - A Feynman report via `htmlgate publish`, kept private and gated.

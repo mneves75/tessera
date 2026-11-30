@@ -1,4 +1,4 @@
-//! Hardening K5, harness 1, ported from `archive/swift/tools/fuzz/loader.mm` (ticket 10 of
+//! Hardening K5, harness 1, ported from the Swift build's `tools/fuzz/loader.mm` (tag v0.5.0; ticket 10 of
 //! docs/specs/m1-encodings/plan.md): hostile bytes into Notepad++'s loader, once per code page the
 //! app can default to, with detection on and off, and once forced into each code page (Encoding >
 //! Character sets); then uchardet alone. The archived harness ran under libFuzzer with a seed

@@ -276,7 +276,9 @@ pub struct IndentConfig {
     pub tab_size: Option<u32>,
 }
 
-fn glob_match_slice(pat: &[u8], text: &[u8]) -> bool {
+/// One EditorConfig glob against a name, by character: `?` takes one character, whatever its
+/// UTF-8 length.
+fn glob_match_slice(pat: &[char], text: &[char]) -> bool {
     if pat.len() > 256 || text.len() > 4096 {
         return false;
     }
@@ -285,11 +287,11 @@ fn glob_match_slice(pat: &[u8], text: &[u8]) -> bool {
     let mut i = 0usize;
     while i < pat.len() {
         let mut next = vec![false; text.len() + 1];
-        if i + 1 < pat.len() && pat[i] == b'*' && pat[i + 1] == b'*' {
-            while i < pat.len() && pat[i] == b'*' {
+        if i + 1 < pat.len() && pat[i] == '*' && pat[i + 1] == '*' {
+            while i < pat.len() && pat[i] == '*' {
                 i += 1;
             }
-            if i < pat.len() && pat[i] == b'/' {
+            if i < pat.len() && pat[i] == '/' {
                 i += 1;
                 let mut seen = false;
                 for j in 0..=text.len() {
@@ -297,7 +299,7 @@ fn glob_match_slice(pat: &[u8], text: &[u8]) -> bool {
                         next[j] = true;
                         seen = true;
                     }
-                    if seen && j < text.len() && text[j] == b'/' {
+                    if seen && j < text.len() && text[j] == '/' {
                         next[j + 1] = true;
                     }
                 }
@@ -307,16 +309,16 @@ fn glob_match_slice(pat: &[u8], text: &[u8]) -> bool {
                     next[j + 1] = dp[j + 1] || next[j];
                 }
             }
-        } else if pat[i] == b'*' {
+        } else if pat[i] == '*' {
             i += 1;
             next[0] = dp[0];
             for j in 0..text.len() {
-                next[j + 1] = dp[j + 1] || (next[j] && text[j] != b'/');
+                next[j + 1] = dp[j + 1] || (next[j] && text[j] != '/');
             }
-        } else if pat[i] == b'?' {
+        } else if pat[i] == '?' {
             i += 1;
             for j in 0..text.len() {
-                if dp[j] && text[j] != b'/' {
+                if dp[j] && text[j] != '/' {
                     next[j + 1] = true;
                 }
             }
@@ -351,6 +353,7 @@ fn editorconfig_glob_matches(pattern: &str, rel_path: &str) -> bool {
     if norm_pat.len() > 256 || target.len() > 4096 {
         return false;
     }
+    let target_chars: Vec<char> = target.chars().collect();
     if let Some(open) = norm_pat.find('{')
         && let Some(rel_close) = norm_pat[open + 1..].find('}')
     {
@@ -362,10 +365,10 @@ fn editorconfig_glob_matches(pattern: &str, rel_path: &str) -> bool {
             .take(MAX_BRACE_ALTERNATIVES)
             .any(|alt| {
                 let expanded = format!("{prefix}{}{suffix}", alt.trim());
-                glob_match_slice(expanded.as_bytes(), target.as_bytes())
+                glob_match_slice(&expanded.chars().collect::<Vec<_>>(), &target_chars)
             });
     }
-    glob_match_slice(norm_pat.as_bytes(), target.as_bytes())
+    glob_match_slice(&norm_pat.chars().collect::<Vec<_>>(), &target_chars)
 }
 
 fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Option<String> {

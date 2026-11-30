@@ -2,7 +2,7 @@
 // tools/gen_lexer_goldens.py, never by the app or by cargo.
 //
 // It loads one languages file and one styles file into the archived extract
-// (archive/swift/Sources/NppCore/editview, NppLanguageStyles), applies each language named on
+// (tools/gen_lexer_goldens/oracle/editview, NppLanguageStyles), applies each language named on
 // standard input with ScintillaEditView::defineDocType, and prints every Scintilla message the
 // extract sends, in order. Lexers come from crates/lexilla's bridge (bridge.cxx), so a lexer name
 // is checked and SCI_ALLOCATESUBSTYLES is answered by the real lexer. Each language gets a new

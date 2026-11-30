@@ -1,0 +1,15 @@
+# cfg spec expected-exit  (0 holds, 12 invariant violated, 13 liveness violated)
+PluginGroup.cfg                 PluginGroup.tla 0
+PluginGroupFixed.cfg            PluginGroup.tla 0
+PluginSession.cfg               PluginSession.tla 0
+PluginSessionFixed.cfg          PluginSession.tla 0
+PluginSessionFixedFull.cfg      PluginSession.tla 0
+# findings (FINDINGS-rpc.md 1 and 2)
+PluginGroupExit.cfg             PluginGroup.tla 13
+PluginGroupExitEnds.cfg         PluginGroup.tla 13
+PluginGroupMiss.cfg             PluginGroup.tla 13
+PluginSessionHandshake.cfg      PluginSession.tla 13
+PluginSessionHandshakeSync.cfg  PluginSession.tla 13
+# negative controls
+PluginGroupNoRepeat.cfg         PluginGroup.tla 13
+PluginSessionNoCheck.cfg        PluginSession.tla 12

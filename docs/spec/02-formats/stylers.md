@@ -545,7 +545,7 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
 - [Mixed lexer font sizes](../../specs/mixed-style-metrics/spec.md) define the shared baseline,
   styled caret geometry, and physical-line tab stops.
 - STYLE-TAB-1. The active tab's fill in the tab bar is the *Default Style* background of the
-  current appearance, so the tab joins the editor (`archive/swift/docs/specs/ui-chrome/spec.md`, slice 2a).
+  current appearance, so the tab joins the editor ([ui-chrome spec](../../specs/ui-chrome/spec.md), slice 2a).
 
 ## Edge cases
 

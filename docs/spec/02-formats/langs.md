@@ -162,9 +162,9 @@ The menu text comes from `Notepad_plus.rc` through `NppParameters::langTypeToCom
 (`Parameters.cpp:8548-8805`). A stored text is read back by finding the menu item with exactly that
 text (`getLangFromMenuName`) and mapping its command to a language (`menuID2LangType`,
 `Notepad_plus.cpp:4153-4357`), as the main view's restore does (`NppIO.cpp:2573-2590`). Tessera
-extracts all three (M4a T3, `archive/swift/Sources/NppCore/editview/LanguageMenu.cpp`); the English menu texts
-are generated from the vendored `Notepad_plus.rc` by `tools/gen-language-menu.swift` (now
-`archive/swift/tools/`); the Rust app's menu table comes from `tools/gen_menu.py`. The .rc has
+extracts all three (M4a T3, `tools/gen_lexer_goldens/oracle/editview/LanguageMenu.cpp`); the English menu texts
+are generated from the vendored `Notepad_plus.rc` by `tools/gen-language-menu.swift` (later
+`archive/swift/tools/`, removed in 0.6.0; see tag `v0.5.0`); the Rust app's menu table comes from `tools/gen_menu.py`. The .rc has
 two Language menus, and Notepad++ keeps the compact one (letters as submenus): `_isLangMenuCompact`
 defaults to true (`Parameters.h:813`) and the other is removed (`Notepad_plus.cpp:279-281`). Until M7
 reads Notepad++'s translations, the menu is always the English one.

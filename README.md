@@ -71,8 +71,8 @@ and rustup with Rust 1.98.1 (`rustup toolchain install 1.98.1`).
 ./init.sh             # every check: format, lints, tests, release build, generated tables,
                       # vendored Zed, sign args, diff check; results in tests.json
 ./init.sh --app       # also assemble Tessera.app
-./init.sh --app --archive --advisories
-                      # full release checks, including the Swift archive and offline RustSec scan
+./init.sh --app --formal --advisories
+                      # full release checks, including the TLA+ models and offline RustSec scan
 ./init.sh --print-plan
 ```
 
@@ -97,8 +97,8 @@ your login shell's `PATH`.
 
 - Spec: [docs/spec/](docs/spec/), starting at [00-overview.md](docs/spec/00-overview.md)
 - Decisions: [docs/adr/](docs/adr/), the stack in [ADR 0011](docs/adr/0011-rust-on-zed.md)
-- The Swift build (0.2.x, Scintilla and Notepad++'s own engine) is archived in
-  [archive/swift/](archive/swift/) and still builds there.
+- The Swift build (0.2.x, Scintilla and Notepad++'s own engine) was archived in
+  `archive/swift/` and removed in 0.6.0; see tag `v0.5.0`.
 
 Notepad++ is © Don Ho and contributors, GPL-3. Zed is © Zed Industries; `Cargo.lock` lists 123
 Zed crates (114 from the v1.28.1 tag and 9 vendored copies), each GPL-3.0-or-later or Apache-2.0

@@ -6225,7 +6225,7 @@ mod tests {
         );
         sibling.read_with(cx, |buffer, _| assert!(buffer.is_dirty()));
         // `WideCharToMultiByte` with flags 0 writes U+0101 and U+0100 as a and A
-        // (`archive/swift/tools/codepages/sources/WindowsBestFit/bestfit1252.txt:496-497`).
+        // (`tools/codepages/sources/WindowsBestFit/bestfit1252.txt:496-497`).
         let expected: &[u8] = b"aAcaf\xE9\n";
         assert_eq!(std::fs::read(&path).expect("read"), expected);
 

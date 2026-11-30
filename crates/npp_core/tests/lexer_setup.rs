@@ -130,7 +130,7 @@ fn escaped(text: &str) -> String {
 }
 
 /// The messages the extract's `setSpecialStyle` sends for `style`
-/// (`archive/swift/Sources/NppCore/editview/ScintillaEditView.cpp:295-328`), with its two marked
+/// (`tools/gen_lexer_goldens/oracle/editview/ScintillaEditView.cpp:295-328`), with its two marked
 /// changes: Courier New becomes Menlo (every other face counts as installed, the recorder sets no
 /// font callback), and a size is ×96/72, rounded (`std::lround`).
 fn style_items(style: &Style) -> (String, Vec<String>) {

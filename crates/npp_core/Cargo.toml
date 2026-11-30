@@ -26,5 +26,6 @@ unicode-width.workspace = true
 uchardet = { path = "../uchardet" }
 
 [dev-dependencies]
+proptest.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
