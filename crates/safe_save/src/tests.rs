@@ -74,7 +74,7 @@ fn load(path: &Path) -> FileBinding {
 }
 
 fn save(path: &Path, text: &str, binding: &FileBinding) -> Result<FileBinding, SaveError> {
-    write_atomically(path, text.as_bytes(), binding)
+    write_atomically(path, text.as_bytes(), binding).map(|saved| saved.binding)
 }
 
 fn save_hooked(
@@ -2585,6 +2585,7 @@ fn save_with_free_space(
             ..Seams::default()
         },
     )
+    .map(|saved| saved.binding)
 }
 
 /// ENC-SAVE-1 step 2: the volume's free space below the bytes refuses the save (`Buffer.cpp:1540`).
@@ -3457,7 +3458,7 @@ fn a_folder_creates_only_where_nothing_is() {
     assert!(folder.create(OsStr::new("new.txt"), b"two").is_err());
     assert_eq!(read(&made), "one", "an entry at the name stays");
     folder
-        .write(OsStr::new("new.txt"), b"three", &binding)
+        .write(OsStr::new("new.txt"), b"three", &binding.binding)
         .expect("the binding returned is the next write's");
 
     crate::fault::fail_next(crate::fault::Point::Publish, libc::ENOTSUP);

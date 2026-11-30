@@ -3072,7 +3072,8 @@ mod regression_tests {
             1 << 20,
             |_| Ok(()),
         )
-        .expect("valid write with backup");
+        .expect("valid write with backup")
+        .binding;
         assert_eq!(std::fs::read(&file).expect("file"), b"v2");
         assert_eq!(std::fs::read(root.join("doc.txt.bak")).expect("bak"), b"v1");
 
