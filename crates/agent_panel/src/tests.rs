@@ -1112,12 +1112,10 @@ fn profile_reads_and_runs_only_the_systems_own_usr_folders() {
         assert!(profile.contains(&format!("(subpath \"{usr}\")")), "{usr}");
     }
     assert!(!profile.contains("/usr/local"));
-    for root in [&f.spec.agent_dir, &f.spec.node_dir] {
-        assert!(
-            profile.contains(&format!("(subpath {})", lit(root))),
-            "{root:?}"
-        );
-    }
+    assert!(profile.contains(&format!("(subpath {})", lit(&f.spec.agent_dir))));
+    // The fixture's Node folder is no known Node layout: only its executable is granted.
+    assert!(!profile.contains(&format!("(subpath {})", lit(&f.spec.node_dir))));
+    assert!(profile.contains(&format!("(literal {})", lit(&f.spec.node_dir.join("bin/node")))));
 }
 
 #[test]
@@ -1138,7 +1136,7 @@ fn a_shared_node_prefix_grants_only_the_node_executable() {
     }
     // Node's own prefix (nvm, a Cellar keg, Volta) is granted whole.
     let f = fixture(AgentId::Codex, false);
-    let nvm = f.root.join("nvm/versions/node/v22.1.0");
+    let nvm = f.root.join(".nvm/versions/node/v22.1.0");
     fs::create_dir_all(nvm.join("bin")).expect("fixture");
     for node_dir in [nvm.clone(), nvm.join("bin")] {
         let mut f = fixture(AgentId::Codex, false);
@@ -1148,6 +1146,56 @@ fn a_shared_node_prefix_grants_only_the_node_executable() {
             profile.contains(&format!("(subpath {})", lit(&node_dir))),
             "{node_dir:?}"
         );
+    }
+}
+
+#[test]
+fn a_node_folder_outside_a_known_node_layout_grants_only_the_executable() {
+    let f = fixture(AgentId::Codex, false);
+    let grant = |node_dir: &Path| {
+        fs::create_dir_all(node_dir.join("bin")).expect("fixture");
+        let mut f = fixture(AgentId::Codex, false);
+        f.spec.node_dir = node_dir.to_path_buf();
+        macos_profile(&f.spec).expect("profile")
+    };
+    // `~/.local/bin/node` and `/usr/local/opt/node/bin/node`, and lookalikes of a layout.
+    for prefix in [
+        f.spec.home.join(".local"),
+        f.root.join("usr/local/opt/node"),
+        f.root.join(".nvm/versions/node"),
+        f.root.join("Cellar/nodejs/22.1.0"),
+        f.root.join("other/installs/node/22.1.0"),
+    ] {
+        for node_dir in [prefix.clone(), prefix.join("bin")] {
+            let profile = grant(&node_dir);
+            assert!(
+                !profile.contains(&format!("(subpath {})", lit(&node_dir))),
+                "{node_dir:?}: the whole folder is granted"
+            );
+            assert!(
+                profile.contains(&format!("(literal {})", lit(&prefix.join("bin/node")))),
+                "{node_dir:?}: Node itself is not granted"
+            );
+        }
+    }
+    // nvm, a Homebrew keg of `node` or `node@<n>`, Volta, fnm, asdf and mise.
+    for prefix in [
+        ".nvm/versions/node/v22.1.0",
+        "Cellar/node/23.1.0",
+        "Cellar/node@22/22.11.0",
+        ".volta/tools/image/node/22.1.0",
+        "fnm/node-versions/v22.1.0/installation",
+        ".asdf/installs/nodejs/22.1.0",
+        "mise/installs/node/22.1.0",
+    ] {
+        let prefix = f.root.join(prefix);
+        for node_dir in [prefix.clone(), prefix.join("bin")] {
+            let profile = grant(&node_dir);
+            assert!(
+                profile.contains(&format!("(subpath {})", lit(&node_dir))),
+                "{node_dir:?}: Node's own folder is not granted"
+            );
+        }
     }
 }
 
