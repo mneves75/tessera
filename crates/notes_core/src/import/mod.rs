@@ -489,9 +489,19 @@ pub fn import_notes(
         {
             // The new place is listed and what excluded the old one stays, even when the old
             // copy is gone: a Desfazer can put it back there, and only that entry keeps it out.
-            if agent_exclude.contains(&prev.rel_path)
-                || agent_exclude.covers(root, &prev.rel_path)?
-            {
+            // With the old copy gone no file answers to an entry spelled otherwise, so entries
+            // match by name as a volume that ignores case and normalization would read them;
+            // where the volume heeds case, that excludes more, never less.
+            let named = prev
+                .rel_path
+                .match_indices('/')
+                .map(|(at, _)| &prev.rel_path[..at])
+                .chain([prev.rel_path.as_str()])
+                .any(|place| {
+                    let place = path_key(place);
+                    agent_exclude.paths().any(|path| path_key(path) == place)
+                });
+            if named || agent_exclude.covers(root, &prev.rel_path)? {
                 agent_exclude.set(&rel_path, true);
             }
         }
