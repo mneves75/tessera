@@ -1942,9 +1942,18 @@ mod tests {
             ImportOptions::default(),
         )
         .expect("first import");
-        // A volume that ignores case opens "diario.md" as "Diario.md". A second name of the same
-        // file stands in for that alias here, where the volume heeds case.
-        fs::hard_link(dir.path().join("Diario.md"), dir.path().join("diario.md")).expect("alias");
+        // A volume that ignores case opens "diario.md" as "Diario.md". Where the volume heeds
+        // case, a second name of the same file stands in for that alias.
+        let (real, alias) = (dir.path().join("Diario.md"), dir.path().join("diario.md"));
+        let identity = |path: &Path| {
+            fs::symlink_metadata(path)
+                .ok()
+                .map(|found| (found.dev(), found.ino()))
+        };
+        if identity(&alias).is_none() {
+            fs::hard_link(&real, &alias).expect("alias");
+        }
+        assert_eq!(identity(&alias), identity(&real), "one file, two spellings");
         let mut exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
         exclude.set("diario.md", true);
         exclude.save(dir.path()).expect("exclude save");
