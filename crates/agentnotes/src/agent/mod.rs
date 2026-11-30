@@ -22,7 +22,7 @@ use gpui::{
 };
 use notes_core::PathList;
 use project::{LocalProjectFlags, Project};
-use run_workspace::{ExcludeSet, PathError, RelPath, RunWorkspace, Scope, ScopeCount};
+use run_workspace::{ExcludeSet, RelPath, RunWorkspace, Scope, ScopeCount};
 use ui::{Button, ButtonStyle, Label, prelude::*};
 use workspace::{
     AppState, Workspace,
@@ -392,18 +392,14 @@ impl AgentDock {
 
 /// The notes kept from agents: the vault's saved list and the library's `listed` (an
 /// exclusion whose save failed still counts). A list that cannot be read is an error, never
-/// "nothing excluded". An entry under the Trash keeps a trashed note excluded once restored;
-/// nothing under the Trash enters a snapshot, so it has no place in the set.
+/// "nothing excluded".
 fn excluded(vault: &Path, listed: Vec<String>) -> anyhow::Result<ExcludeSet> {
     let saved = PathList::agent_exclude_checked(vault)?;
     let paths = saved
         .paths()
         .map(str::to_owned)
         .chain(listed)
-        .filter_map(|path| match RelPath::new(&path) {
-            Err(PathError::Trash) => None,
-            parsed => Some(parsed.map_err(|e| anyhow!("{path}: {e}"))),
-        })
+        .map(|path| RelPath::new(&path).map_err(|e| anyhow!("{path}: {e}")))
         .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(ExcludeSet::new(paths))
 }

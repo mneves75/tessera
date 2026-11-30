@@ -169,7 +169,7 @@ fn in_vault(vault: &Path, path: &Path) -> Result<String, String> {
         .map_err(|_| "A nota está fora do cofre.".to_owned())
 }
 
-/// A trashed note as the exclusion list names it. Its folder is the vault's Trash, which
+/// A trashed note's place, relative to the vault. Its folder is the vault's Trash, which
 /// `safe_save` names by its resolved path, so only its name is taken from it.
 fn in_trash(trashed: &Trashed) -> Result<String, String> {
     let name = trashed
@@ -223,8 +223,8 @@ fn move_bound(fs: &NotesFs, from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// Moves the note at `path` into the vault's Trash folder; returns the exclusion list as saved.
-/// No snapshot takes the Trash, but [`restore`] puts a note back at the vault's top, so an
-/// excluded note's place in the Trash is excluded too, and its old place stays excluded for undo.
+/// No snapshot takes the Trash, and the list names nothing there: an excluded note's old place
+/// stays excluded, for undo, and [`restore`] excludes every note it puts back at the top.
 pub fn trash(fs: &NotesFs, vault: &Path, path: &Path) -> Result<(Trashed, PathList), String> {
     let folder = vault.join(TRASH);
     match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
@@ -233,21 +233,10 @@ pub fn trash(fs: &NotesFs, vault: &Path, path: &Path) -> Result<(Trashed, PathLi
         Err(error) => return Err(format!("Não foi possível criar a pasta Trash ({error}).")),
     }
     let binding = fs.binding_for(path).map_err(|error| message(&error))?;
-    let mut moving = begin_move(vault, &in_vault(vault, path)?)?;
+    let moving = begin_move(vault, &in_vault(vault, path)?)?;
     let trashed =
         safe_save::trash_bound_into(path, &binding, &folder).map_err(|error| message(&error))?;
     fs.rebind(Some(path), path, FileBinding::Unknown);
-    // Its name in the Trash is known only now; until the list covers it, it goes back.
-    if let Err(refused) = in_trash(&trashed).and_then(|at| cover(&mut moving, &at)) {
-        return Err(match safe_save::restore_trashed(&trashed, path) {
-            Ok(()) => refused,
-            Err(code) => format!(
-                "A nota foi para o Lixo, mas a exclusão dos agentes não a acompanhou nem ela \
-                 pôde voltar ({}). {refused}",
-                std::io::Error::from_raw_os_error(code)
-            ),
-        });
-    }
     Ok((trashed, moving.keep()))
 }
 
