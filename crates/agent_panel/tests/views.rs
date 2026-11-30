@@ -17,8 +17,8 @@ use agent_panel::review_view::{Applied, Outcome, ReviewEvent, ReviewView};
 use agent_panel::store::{AgentRun, START_DEADLINE, sandboxed_command};
 use agent_panel::thread_view::Row;
 use gpui::{
-    App, Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, Task, TestAppContext,
-    VisualTestContext,
+    App, Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Task,
+    TestAppContext, VisualTestContext,
 };
 use project::{AgentId as ServerId, Project};
 use run_workspace::{ChangeKind, ExcludeSet, RelPath, RunWorkspace, Scope};
@@ -364,7 +364,7 @@ exec sleep 600
     assert_eq!(prompt.kind, "Comando");
     // The title is the agent's; the prompt also shows what it would run and touch.
     // A sibling argument never hides behind the bare command.
-    let input = prompt.input.as_deref().expect("input shown");
+    let input = prompt.input.as_ref().expect("input shown").text.as_ref();
     assert!(input.contains("\"ls\"") && input.contains("-la"), "{input}");
     assert_eq!(prompt.locations, [("/etc/hosts".into(), true)]);
     assert_eq!(prompt.more_locations, 0);
@@ -376,6 +376,141 @@ exec sleep 600
     let log = fs::read_to_string(tmp.join("log")).expect("agent log");
     assert_eq!(outcome(&log).as_deref(), Some("no"), "{log}");
     assert!(!tmp.join("ran").exists(), "the command never ran");
+}
+
+/// A command far longer than a screen is shown whole, in a scrolling area, and the drawn
+/// "Permitir uma vez" answers the request it was drawn for.
+#[gpui::test]
+async fn a_long_input_is_shown_whole_and_permitir_answers_its_request(cx: &mut TestAppContext) {
+    setup(cx);
+    let fixture = fixture(true);
+    let tmp = fixture.run.spec.run_tmp.clone();
+    let options = [ALLOW_ONCE, ALLOW_ALWAYS, REJECT_ONCE].join(",");
+    let command = format!("echo {} FIM-DO-COMANDO", "x".repeat(5000));
+    let script = format!(
+        r#"{}respond '{{"sessionId":"s1"}}'
+read_request
+printf '%s\n' '{{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"t1","title":"ferramenta","kind":"execute","status":"pending","rawInput":{{"command":"{command}"}}}},"options":[{options}]}}}}'
+while IFS= read -r reply || exit 4; do
+    case "$reply" in *'"id":"p1"'*) break ;; esac
+done
+printf 'perm %s\n' "$reply" >> {tmp}/log
+case "$reply" in *'"optionId":"go"'*) : > {tmp}/ran ;; esac
+respond '{{"stopReason":"end_turn"}}'
+exec sleep 600
+"#,
+        handshake(),
+        tmp = tmp.display(),
+    );
+    let start = stub_starter(cx, &fixture.run, script, Mode::Editar, START_DEADLINE).await;
+    let (panel, cx, _vault, _run) = open_panel(cx, fixture, start);
+    start_running(cx, &panel).await;
+
+    say(cx, &panel, "rode o comando");
+    let permission = running(cx, &panel, |r, _| r.permission.clone());
+    wait(cx, "prompt", |cx| permission.read(cx).prompt(cx).is_some()).await;
+    draw(cx);
+    let prompt = cx
+        .update(|_, cx| permission.read(cx).prompt(cx))
+        .expect("prompt");
+    let input = prompt.input.as_ref().expect("input shown");
+    assert_eq!(
+        input.text.as_ref(),
+        command.as_str(),
+        "the whole command is shown"
+    );
+    assert_eq!(input.size_line(), "1 linha, 5020 caracteres");
+
+    // "Permitir uma vez" turns on once what it allows has been drawn.
+    draw(cx);
+    let allow = cx
+        .debug_bounds("permitir-uma-vez")
+        .expect("Permitir uma vez is drawn");
+    cx.simulate_click(allow.center(), Modifiers::none());
+    wait_turn_end(cx, &panel).await;
+    draw(cx);
+    assert!(cx.update(|_, cx| permission.read(cx).prompt(cx)).is_none());
+    let log = fs::read_to_string(tmp.join("log")).expect("agent log");
+    assert_eq!(outcome(&log).as_deref(), Some("go"), "{log}");
+    assert!(tmp.join("ran").exists(), "the command ran once");
+}
+
+/// An agent that changes a call's input while its prompt is up: a click on what was shown
+/// before does not allow the new input; the prompt shows the new input, its overflow
+/// notice follows it, and only then does "Permitir uma vez" answer.
+#[gpui::test]
+async fn an_input_changed_after_it_was_shown_is_shown_before_permitir_counts(
+    cx: &mut TestAppContext,
+) {
+    setup(cx);
+    let fixture = fixture(true);
+    let tmp = fixture.run.spec.run_tmp.clone();
+    let options = [ALLOW_ONCE, ALLOW_ALWAYS, REJECT_ONCE].join(",");
+    let command = format!("echo {}FIM-DO-COMANDO", "palavra ".repeat(2000));
+    let script = format!(
+        r#"{}respond '{{"sessionId":"s1"}}'
+read_request
+printf '%s\n' '{{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"t1","title":"ferramenta","kind":"execute","status":"pending","rawInput":{{"command":"ls"}}}},"options":[{options}]}}}}'
+while [ ! -e {tmp}/update ]; do sleep 0.05; done
+printf '%s\n' '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"tool_call_update","toolCallId":"t1","rawInput":{{"command":"{command}"}}}}}}}}'
+while IFS= read -r reply || exit 4; do
+    case "$reply" in *'"id":"p1"'*) break ;; esac
+done
+printf 'perm %s\n' "$reply" >> {tmp}/log
+case "$reply" in *'"optionId":"go"'*) : > {tmp}/ran ;; esac
+respond '{{"stopReason":"end_turn"}}'
+exec sleep 600
+"#,
+        handshake(),
+        tmp = tmp.display(),
+    );
+    let start = stub_starter(cx, &fixture.run, script, Mode::Editar, START_DEADLINE).await;
+    let (panel, cx, _vault, _run) = open_panel(cx, fixture, start);
+    start_running(cx, &panel).await;
+
+    say(cx, &panel, "rode o comando");
+    let permission = running(cx, &panel, |r, _| r.permission.clone());
+    wait(cx, "prompt", |cx| permission.read(cx).prompt(cx).is_some()).await;
+    draw(cx);
+    draw(cx);
+    assert!(
+        cx.debug_bounds("entrada-longa").is_none(),
+        "a short input does not overflow"
+    );
+
+    fs::write(tmp.join("update"), "").expect("update");
+    let shown_new = |cx: &mut App| {
+        permission
+            .read(cx)
+            .prompt(cx)
+            .and_then(|p| p.input)
+            .is_some_and(|input| input.text.ends_with("FIM-DO-COMANDO"))
+    };
+    wait(cx, "the new input", shown_new).await;
+    let allow = cx
+        .debug_bounds("permitir-uma-vez")
+        .expect("Permitir uma vez is drawn");
+    cx.simulate_click(allow.center(), Modifiers::none());
+    assert!(
+        cx.update(|_, cx| permission.read(cx).prompt(cx)).is_some(),
+        "a click on what was shown before does not answer for the new input"
+    );
+
+    draw(cx);
+    draw(cx);
+    assert!(
+        cx.debug_bounds("entrada-longa").is_some(),
+        "the overflow notice follows the new input"
+    );
+    let allow = cx
+        .debug_bounds("permitir-uma-vez")
+        .expect("Permitir uma vez is drawn");
+    cx.simulate_click(allow.center(), Modifiers::none());
+    wait_turn_end(cx, &panel).await;
+    draw(cx);
+    let log = fs::read_to_string(tmp.join("log")).expect("agent log");
+    assert_eq!(outcome(&log).as_deref(), Some("go"), "{log}");
+    assert!(tmp.join("ran").exists(), "the command ran once");
 }
 
 /// The agent answers `initialize`, then never answers `session/new`.

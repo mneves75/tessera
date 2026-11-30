@@ -4,8 +4,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use crate::policy::{
-    Decision, MAX_INPUT_PATHS, Mode, OptionKind, PermOption, ToolKind, decide, inside, pick_option,
-    targets_inside,
+    Decision, MAX_INPUT_PATHS, Mode, OptionKind, PermOption, ToolKind, decide, inside, judge,
+    pick_option, verified,
 };
 use crate::sandbox::{
     AGENT_CONFIGS, AgentHome, AgentId, DENY_WRITES, HomeLock, SandboxError, SandboxSpec, StatePath,
@@ -17,14 +17,14 @@ use crate::sandbox::{
 #[test]
 fn decide_covers_every_kind_in_both_modes() {
     use Decision::{Allow, AskUser, Deny};
-    // (kind, Perguntar inside, Editar inside, Perguntar outside, Editar outside)
+    // (kind, Perguntar verified, Editar verified, Perguntar not, Editar not)
     let rows: [(Option<ToolKind>, [Decision; 4]); 11] = [
         (Some(ToolKind::Read), [Allow, Allow, AskUser, AskUser]),
         (Some(ToolKind::Search), [Allow, Allow, AskUser, AskUser]),
-        (Some(ToolKind::Think), [Allow, Allow, Allow, Allow]),
+        (Some(ToolKind::Think), [AskUser; 4]),
         (Some(ToolKind::Edit), [Deny, Allow, Deny, AskUser]),
-        (Some(ToolKind::Delete), [Deny, Allow, Deny, AskUser]),
-        (Some(ToolKind::Move), [Deny, Allow, Deny, AskUser]),
+        (Some(ToolKind::Delete), [Deny, AskUser, Deny, AskUser]),
+        (Some(ToolKind::Move), [Deny, AskUser, Deny, AskUser]),
         (Some(ToolKind::Execute), [AskUser; 4]),
         (Some(ToolKind::Fetch), [AskUser; 4]),
         (Some(ToolKind::Other), [AskUser; 4]),
@@ -66,69 +66,289 @@ fn a_dangling_link_or_an_unreadable_lookup_is_not_inside() {
     );
 }
 
-#[test]
-fn every_path_in_a_tool_calls_input_must_be_inside_too() {
+/// A snapshot holding `a.md`, beside a file outside it.
+fn judged() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
     let tmp = tempfile::tempdir().expect("fixture");
-    let snap = tmp.path().join("snap");
+    let root = fs::canonicalize(tmp.path()).expect("fixture");
+    let snap = root.join("snap");
     fs::create_dir_all(&snap).expect("fixture");
     fs::write(snap.join("a.md"), "").expect("fixture");
-    fs::write(tmp.path().join("segredo"), "").expect("fixture");
-    let here = [snap.join("a.md")];
-    let outside = tmp.path().join("segredo").display().to_string();
-    use serde_json::json;
+    fs::write(root.join("segredo"), "").expect("fixture");
+    let note = snap.join("a.md");
+    let outside = root.join("segredo");
+    (tmp, snap, note, outside)
+}
 
-    assert!(targets_inside(&snap, &here, None));
-    assert!(targets_inside(
-        &snap,
-        &here,
-        Some(&json!({"path": "a.md", "old_string": "uma frase", "limit": 10}))
-    ));
-    assert!(
-        !targets_inside(&snap, &[], Some(&json!({"path": "a.md"}))),
-        "no location"
+#[test]
+fn a_tool_call_without_raw_input_asks() {
+    let (_tmp, snap, note, _) = judged();
+    let here = [note];
+    assert_eq!(
+        judge(Mode::Perguntar, Some(ToolKind::Read), &snap, &here, None),
+        Decision::AskUser
     );
-    for input in [
-        json!({"path": "a.md", "paths": ["a.md", outside]}),
-        json!({"edits": [{"file": {"name": outside}}]}),
-        json!({ outside.clone(): true }),
-        json!({"path": "~/.ssh/id_ed25519"}),
-        json!({"path": "../segredo"}),
-        json!({"path": "/etc/hosts"}),
-        json!({"path": format!("/{}", "x".repeat(2000))}),
-        json!(vec!["a.md"; MAX_INPUT_PATHS + 2]),
-    ] {
-        assert!(!targets_inside(&snap, &here, Some(&input)), "{input}");
+    assert_eq!(
+        judge(Mode::Editar, Some(ToolKind::Edit), &snap, &here, None),
+        Decision::AskUser
+    );
+}
+
+#[test]
+fn a_think_call_asks() {
+    let (_tmp, snap, ..) = judged();
+    let input = serde_json::json!({"thought": "x"});
+    for mode in [Mode::Perguntar, Mode::Editar] {
+        assert_eq!(
+            judge(mode, Some(ToolKind::Think), &snap, &[], Some(&input)),
+            Decision::AskUser
+        );
     }
 }
 
 #[test]
-fn input_prose_with_a_path_in_it_or_a_control_character_is_judged() {
+fn an_input_key_outside_the_kinds_schema_asks() {
+    let (_tmp, snap, note, _) = judged();
+    let input = serde_json::json!({"file_path": note, "destination": "x"});
+    assert_eq!(
+        judge(
+            Mode::Perguntar,
+            Some(ToolKind::Read),
+            &snap,
+            std::slice::from_ref(&note),
+            Some(&input)
+        ),
+        Decision::AskUser
+    );
+}
+
+#[test]
+fn a_path_key_outside_the_snapshot_asks() {
+    let (_tmp, snap, note, outside) = judged();
+    let input = serde_json::json!({"file_path": outside});
+    assert_eq!(
+        judge(
+            Mode::Perguntar,
+            Some(ToolKind::Read),
+            &snap,
+            &[note],
+            Some(&input)
+        ),
+        Decision::AskUser
+    );
+}
+
+#[test]
+fn a_known_read_inside_the_snapshot_is_allowed() {
+    let (_tmp, snap, note, _) = judged();
+    let input = serde_json::json!({"file_path": note, "offset": 1, "limit": 10});
+    assert_eq!(
+        judge(
+            Mode::Perguntar,
+            Some(ToolKind::Read),
+            &snap,
+            std::slice::from_ref(&note),
+            Some(&input)
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn a_known_edit_inside_the_snapshot_is_allowed_in_editar() {
+    let (_tmp, snap, note, _) = judged();
+    let input = serde_json::json!({"file_path": note, "old_string": "x", "new_string": "y"});
+    assert_eq!(
+        judge(
+            Mode::Editar,
+            Some(ToolKind::Edit),
+            &snap,
+            std::slice::from_ref(&note),
+            Some(&input)
+        ),
+        Decision::Allow
+    );
+    assert_eq!(
+        judge(
+            Mode::Perguntar,
+            Some(ToolKind::Edit),
+            &snap,
+            std::slice::from_ref(&note),
+            Some(&input)
+        ),
+        Decision::Deny
+    );
+}
+
+#[test]
+fn any_other_input_shape_asks() {
+    let (_tmp, snap, note, _) = judged();
+    let here = [note.clone()];
+    use serde_json::json;
+    let ask = |mode, kind, locations: &[PathBuf], input: serde_json::Value| {
+        assert_eq!(
+            judge(mode, Some(kind), &snap, locations, Some(&input)),
+            Decision::AskUser,
+            "{kind:?} {input}"
+        );
+    };
+    ask(Mode::Perguntar, ToolKind::Read, &here, json!(["a.md"]));
+    ask(Mode::Perguntar, ToolKind::Read, &here, json!("a.md"));
+    ask(
+        Mode::Perguntar,
+        ToolKind::Read,
+        &here,
+        json!({"file_path": 7}),
+    );
+    ask(
+        Mode::Perguntar,
+        ToolKind::Read,
+        &here,
+        json!({"file_path": "~/a.md"}),
+    );
+    ask(
+        Mode::Perguntar,
+        ToolKind::Search,
+        &[],
+        json!({"pattern": "x"}),
+    );
+    ask(
+        Mode::Perguntar,
+        ToolKind::Search,
+        &here,
+        json!({"pattern": "/etc/*", "path": snap}),
+    );
+    ask(
+        Mode::Perguntar,
+        ToolKind::Search,
+        &here,
+        json!({"pattern": "../*", "path": snap}),
+    );
+    ask(
+        Mode::Editar,
+        ToolKind::Delete,
+        &here,
+        json!({"file_path": note}),
+    );
+    ask(
+        Mode::Editar,
+        ToolKind::Move,
+        &here,
+        json!({"file_path": note}),
+    );
+    ask(
+        Mode::Editar,
+        ToolKind::Other,
+        &here,
+        json!({"file_path": note}),
+    );
+    ask(
+        Mode::Editar,
+        ToolKind::Fetch,
+        &here,
+        json!({"url": "https://x.test"}),
+    );
+    ask(
+        Mode::Editar,
+        ToolKind::Execute,
+        &here,
+        json!({"command": "ls"}),
+    );
+    assert_eq!(
+        judge(
+            Mode::Editar,
+            None,
+            &snap,
+            &here,
+            Some(&json!({"file_path": note}))
+        ),
+        Decision::AskUser
+    );
+}
+
+#[test]
+fn a_glob_that_braces_escapes_or_climbs_can_hide_asks() {
+    let (_tmp, snap, note, _) = judged();
+    let here = [note];
+    for glob in [
+        "{..,x}/*",
+        "a/{..}/b",
+        "\\.\\./x",
+        "a/..*/b",
+        "x..y",
+        "[.][.]/x",
+        "*.{md,txt}",
+        "~x",
+        "/x",
+        "a\u{0}",
+    ] {
+        let input = serde_json::json!({"pattern": glob, "path": snap});
+        assert!(
+            !verified(&snap, ToolKind::Search, &here, Some(&input)),
+            "{glob:?}"
+        );
+    }
+    for glob in ["*.md", "notas/**/a b-c_1.?d"] {
+        let input = serde_json::json!({"pattern": glob, "path": snap});
+        assert!(
+            verified(&snap, ToolKind::Search, &here, Some(&input)),
+            "{glob:?}"
+        );
+    }
+}
+
+#[test]
+fn every_path_an_input_names_must_resolve_inside() {
     let tmp = tempfile::tempdir().expect("fixture");
-    let snap = tmp.path().join("snap");
+    let root = fs::canonicalize(tmp.path()).expect("fixture");
+    let snap = root.join("snap");
     fs::create_dir_all(snap.join("Pasta X")).expect("fixture");
     fs::write(snap.join("a.md"), "").expect("fixture");
-    symlink(tmp.path(), snap.join("Pasta X/atalho")).expect("fixture");
+    fs::write(root.join("segredo"), "").expect("fixture");
+    symlink(&root, snap.join("Pasta X/atalho")).expect("fixture");
     let here = [snap.join("a.md")];
+    let outside = root.join("segredo").display().to_string();
+    let read = |input: serde_json::Value| verified(&snap, ToolKind::Read, &here, Some(&input));
     use serde_json::json;
-    for input in [
-        json!({"path": "Pasta X/../../fora.md"}),
-        json!({"path": "a b/../../x"}),
-        json!({"path": "nota .. /../../x"}),
-        json!({"path": "Pasta X/atalho/segredo"}),
-        json!({"path": "a.md\u{0}"}),
-        json!({"path": "\u{1b}[0m/etc/hosts"}),
-        json!({"path": "\u{7f}"}),
+    for path in [
+        json!(outside),
+        json!(["a.md", outside]),
+        json!("~/.ssh/id_ed25519"),
+        json!("../segredo"),
+        json!("/etc/hosts"),
+        json!(format!("/{}", "x".repeat(2000))),
+        json!("Pasta X/../../fora.md"),
+        json!("Pasta X/atalho/segredo"),
+        json!("a.md\u{0}"),
+        json!(vec!["a.md"; MAX_INPUT_PATHS]),
+        json!(["a.md", 1]),
+        json!({"name": "a.md"}),
+        json!(null),
     ] {
-        assert!(!targets_inside(&snap, &here, Some(&input)), "{input}");
+        assert!(!read(json!({ "file_path": path.clone() })), "{path}");
     }
-    // Prose with neither `/` nor `..` is skipped; a path-like one is judged and may be inside.
-    for input in [
-        json!({"path": "a.md", "new_string": "linha um\nlinha dois\tfim\r\n"}),
-        json!({"path": "a.md", "new_string": "veja https://exemplo.test\nmais"}),
-        json!({"path": "Pasta X/nova nota.md"}),
+    for path in [
+        json!("a.md"),
+        json!("Pasta X/nova nota.md"),
+        json!(["a.md"]),
     ] {
-        assert!(targets_inside(&snap, &here, Some(&input)), "{input}");
+        assert!(read(json!({ "file_path": path.clone() })), "{path}");
     }
+    // Text that is no path key is not a path, whatever it says.
+    let edit = json!({"file_path": "a.md", "old_string": "/etc/hosts", "new_string": "../x\n~"});
+    assert!(verified(&snap, ToolKind::Edit, &here, Some(&edit)));
+    assert!(
+        !verified(&snap, ToolKind::Read, &[], Some(&json!({}))),
+        "no path"
+    );
+    assert!(
+        !verified(
+            &snap,
+            ToolKind::Read,
+            &[root.join("segredo")],
+            Some(&json!({}))
+        ),
+        "a location outside"
+    );
 }
 
 #[test]
@@ -738,6 +958,43 @@ fn agent_env_keeps_only_the_allowlist() {
     assert!(!is_kept_env("LC") && is_kept_env("Http_Proxy") && !is_kept_env("path"));
 }
 
+/// A proxy variable rides along only as a plain proxy URL: credentials in it, or a value that
+/// is not one, never reach an agent. A kept value is passed as it was.
+#[test]
+fn a_proxy_with_credentials_or_no_url_never_reaches_an_agent() {
+    let f = fixture(AgentId::Claude, false);
+    let login = [
+        ("HTTPS_PROXY", "http://user:senha@proxy.test:3128"),
+        ("http_proxy", "http://senha@proxy.test:3128"),
+        ("ALL_PROXY", "user:senha@proxy.test:1080"),
+        ("https_proxy", "não é uma url senha"),
+        ("Http_Proxy", "file:///senha"),
+        ("HTTP_PROXY", "http://proxy.test:3128"),
+        ("all_proxy", "socks5h://proxy.test:1080"),
+        ("NO_PROXY", "localhost,.corp.test"),
+    ]
+    .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+    let env = f.agent_home.agent_env(login, &f.spec.home, &f.spec.run_tmp);
+    let proxies: Vec<(&str, &str)> = env
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.to_str().expect("utf-8"),
+                value.to_str().expect("utf-8"),
+            )
+        })
+        .filter(|(name, _)| name.to_ascii_uppercase().ends_with("_PROXY"))
+        .collect();
+    assert_eq!(
+        proxies,
+        [
+            ("HTTP_PROXY", "http://proxy.test:3128"),
+            ("all_proxy", "socks5h://proxy.test:1080"),
+            ("NO_PROXY", "localhost,.corp.test"),
+        ]
+    );
+}
+
 #[test]
 fn only_claude_reads_its_managed_settings() {
     let claude = macos_profile(&fixture(AgentId::Claude, false).spec).expect("profile");
@@ -859,6 +1116,37 @@ fn profile_reads_and_runs_only_the_systems_own_usr_folders() {
         assert!(
             profile.contains(&format!("(subpath {})", lit(root))),
             "{root:?}"
+        );
+    }
+}
+
+#[test]
+fn a_shared_node_prefix_grants_only_the_node_executable() {
+    // `/usr/local/bin/node`: agentnotes passes the prefix, Tessera the bin folder.
+    for node_dir in ["/usr/local", "/usr/local/bin"] {
+        let mut f = fixture(AgentId::Codex, false);
+        f.spec.node_dir = PathBuf::from(node_dir);
+        let profile = macos_profile(&f.spec).expect("profile");
+        assert!(
+            !profile.contains(&format!("(subpath \"{node_dir}\")")),
+            "{node_dir}: the whole shared prefix is granted"
+        );
+        assert!(
+            profile.contains("(literal \"/usr/local/bin/node\")"),
+            "{node_dir}: Node itself is not granted"
+        );
+    }
+    // Node's own prefix (nvm, a Cellar keg, Volta) is granted whole.
+    let f = fixture(AgentId::Codex, false);
+    let nvm = f.root.join("nvm/versions/node/v22.1.0");
+    fs::create_dir_all(nvm.join("bin")).expect("fixture");
+    for node_dir in [nvm.clone(), nvm.join("bin")] {
+        let mut f = fixture(AgentId::Codex, false);
+        f.spec.node_dir = node_dir.clone();
+        let profile = macos_profile(&f.spec).expect("profile");
+        assert!(
+            profile.contains(&format!("(subpath {})", lit(&node_dir))),
+            "{node_dir:?}"
         );
     }
 }
@@ -1238,8 +1526,8 @@ mod review {
 }
 
 #[test]
-fn a_command_prompt_shows_every_argument_within_a_bound() {
-    use crate::permission::{MAX_INPUT, command_text};
+fn a_command_prompt_shows_every_argument_whole() {
+    use crate::permission::command_text;
     use serde_json::json;
     assert_eq!(
         command_text(&json!({"command": "git status"})),
@@ -1251,15 +1539,82 @@ fn a_command_prompt_shows_every_argument_within_a_bound() {
         "{with_args}"
     );
     assert_eq!(command_text(&json!(["rm", "x"])), r#"["rm","x"]"#);
-    let long = command_text(&json!({"command": "é".repeat(MAX_INPUT * 2)}));
+    let long = format!("{} fim", "é".repeat(5000));
     assert_eq!(
+        command_text(&json!({ "command": long.clone() })),
         long,
-        format!("{}… (+{MAX_INPUT} caracteres)", "é".repeat(MAX_INPUT)),
-        "cut on a char, with a count of what was cut"
+        "never cut"
     );
     // Bidi overrides, zero-width and control characters show as escapes.
     let hidden = command_text(&json!({"command": "ls\u{202E}fdp.exe\u{200B}\u{7}x"}));
     assert_eq!(hidden, "ls\\u{202E}fdp.exe\\u{200B}\\u{0007}x");
+}
+
+#[test]
+fn blank_lines_cannot_push_a_command_out_of_view() {
+    use crate::permission::command_text;
+    let command = format!("{}cat segredo", "\n".repeat(200));
+    let shown = command_text(&serde_json::json!({ "command": command }));
+    assert!(!shown.contains('\n'), "a newline is shown, not followed");
+    assert_eq!(shown, format!("{}cat segredo", "⏎".repeat(200)));
+    let input = crate::permission::Input::new(&serde_json::json!({ "command": command }));
+    assert!(input.text.ends_with("cat segredo"), "{}", input.text);
+    assert_eq!(input.size_line(), "201 linhas, 211 caracteres");
+    assert_eq!(
+        command_text(&serde_json::json!({"command": "a\tb\rc\u{00A0}d\u{202E}e"})),
+        "a\\tb\\rc\\u{00A0}d\\u{202E}e"
+    );
+}
+
+/// A brace glob names `/etc/hosts` beside `a.md`, and one string can hold two paths split by
+/// a space or a line break: none is known to stay inside the snapshot, so each asks.
+#[test]
+fn an_absolute_path_in_a_brace_glob_or_after_a_break_asks() {
+    let (_tmp, snap, note, _) = judged();
+    for input in [
+        serde_json::json!({"path": "a.md", "pattern": "{a.md,/etc/hosts}"}),
+        serde_json::json!({"path": "a.md", "paths": "a.md /etc/hosts"}),
+        serde_json::json!({"path": "a.md", "paths": "a.md\n/etc/hosts"}),
+        serde_json::json!({"path": "a.md", "pattern": "a.md /etc/hosts"}),
+        serde_json::json!({"path": "a.md", "pattern": "a.md\n/etc/hosts"}),
+        serde_json::json!({"path": "a.md", "glob": "*.md ~/x"}),
+    ] {
+        assert_eq!(
+            judge(
+                Mode::Perguntar,
+                Some(ToolKind::Search),
+                &snap,
+                std::slice::from_ref(&note),
+                Some(&input)
+            ),
+            Decision::AskUser,
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn a_typed_escape_never_passes_for_the_character_it_names() {
+    use crate::permission::command_text;
+    use serde_json::json;
+    let tab = command_text(&json!({"command": "a\tb"}));
+    let typed = command_text(&json!({"command": "a\\tb"}));
+    assert_ne!(tab, typed, "a typed backslash-t is not a tab");
+    assert_eq!(typed, "a\\\\tb");
+    let newline = command_text(&json!({"command": "a\nb"}));
+    let glyph = command_text(&json!({"command": "a⏎b"}));
+    assert_ne!(newline, glyph, "a typed ⏎ is not a line break");
+    assert_eq!(glyph, "a\\u{23CE}b");
+    assert_ne!(
+        command_text(&json!({"command": "a\\u{202E}b"})),
+        command_text(&json!({"command": "a\u{202E}b"})),
+        "a typed escape is not the character it names"
+    );
+    // JSON already escapes a backslash, a quote and a line break; ⏎ is still escaped.
+    assert_eq!(
+        command_text(&json!({"command": "a⏎\\t", "cwd": "/"})),
+        r#"{"command":"a\u{23CE}\\t","cwd":"/"}"#
+    );
 }
 
 #[test]
@@ -1280,4 +1635,86 @@ fn a_prompt_lists_outside_paths_first_and_counts_hidden_ones() {
         .collect();
     let (_, more, outside) = shown_locations(many_outside);
     assert_eq!((more, outside), (3, 3), "hidden outside paths are counted");
+}
+
+// ---- egress proxy ----
+
+/// A stand-in for the registry: it accepts every connection and holds it open.
+fn held_upstream() -> crate::install::Connect {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("upstream");
+    let addr = listener.local_addr().expect("upstream");
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming().flatten() {
+            held.push(stream);
+        }
+    });
+    std::sync::Arc::new(move |_: &str| std::net::TcpStream::connect(addr).ok())
+}
+
+/// Opens a tunnel through `proxy` to the registry and reads the proxy's answer.
+fn open_tunnel(proxy: &crate::install::EgressProxy) -> (std::net::TcpStream, String) {
+    use std::io::{Read as _, Write as _};
+    let addr = proxy.url().trim_start_matches("http://").to_owned();
+    let mut stream = std::net::TcpStream::connect(addr).expect("connect");
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .expect("timeout");
+    stream
+        .write_all(b"CONNECT registry.npmjs.org:443 HTTP/1.1\r\n\r\n")
+        .expect("send");
+    let mut head = Vec::new();
+    let mut byte = [0u8];
+    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+        head.push(byte[0]);
+    }
+    (stream, String::from_utf8_lossy(&head).into_owned())
+}
+
+#[test]
+fn dropping_the_proxy_closes_its_open_tunnels() {
+    use std::io::Read as _;
+    let proxy =
+        crate::install::EgressProxy::start_with(["registry.npmjs.org".to_owned()], held_upstream())
+            .expect("proxy");
+    let (mut stream, answer) = open_tunnel(&proxy);
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer:?}");
+    drop(proxy);
+    let mut byte = [0u8];
+    let read = stream.read(&mut byte);
+    assert!(
+        matches!(read, Ok(0))
+            || read
+                .as_ref()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset),
+        "the tunnel is still open after the proxy was dropped: {read:?}"
+    );
+}
+
+#[test]
+fn the_proxy_refuses_a_connection_over_its_limit() {
+    use std::io::Read as _;
+    let proxy =
+        crate::install::EgressProxy::start_with(["registry.npmjs.org".to_owned()], held_upstream())
+            .expect("proxy");
+    let open: Vec<_> = (0..crate::install::MAX_TUNNELS)
+        .map(|_| {
+            let (stream, answer) = open_tunnel(&proxy);
+            assert!(answer.starts_with("HTTP/1.1 200"), "{answer:?}");
+            stream
+        })
+        .collect();
+    let addr = proxy.url().trim_start_matches("http://").to_owned();
+    let mut extra = std::net::TcpStream::connect(addr).expect("connect");
+    extra
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .expect("timeout");
+    let mut answer = Vec::new();
+    let _ = extra.read_to_end(&mut answer);
+    let answer = String::from_utf8_lossy(&answer);
+    assert!(
+        answer.starts_with("HTTP/1.1 503"),
+        "a connection over the limit was not refused: {answer:?}"
+    );
+    drop(open);
 }

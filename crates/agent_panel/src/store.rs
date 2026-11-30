@@ -298,7 +298,9 @@ impl AgentRun {
             return;
         };
         self.asking.remove(at);
-        let decision = if allow {
+        // Carried out for the call as it is now: an agent can update a call while it waits,
+        // and one it turned into a call the mode refuses is refused, though allowed.
+        let decision = if allow && self.judge(id, cx) != Some(Decision::Deny) {
             Decision::Allow
         } else {
             Decision::Deny
@@ -310,29 +312,8 @@ impl AgentRun {
         if self.asking.contains(&id) {
             return;
         }
-        let thread = self.thread.read(cx);
-        let Some(request) = thread.permission_request(id) else {
+        let Some(decision) = self.judge(id, cx) else {
             return;
-        };
-        // An action choice runs the tool whatever is picked, and a generic request has no
-        // tool call to judge: neither is answered, both are cancelled.
-        let decision = match (request.legacy_kind(), request.legacy_tool_call_id()) {
-            (Some(AuthorizationKind::PermissionGrant), Some(call)) => {
-                let call = thread.tool_call(call).map(|(_, call)| call);
-                let paths: Vec<PathBuf> = call
-                    .map(|call| call.locations.iter().map(|l| l.path.clone()).collect())
-                    .unwrap_or_default();
-                policy::decide(
-                    self.mode,
-                    call.and_then(|call| tool_kind(call.kind())),
-                    policy::targets_inside(
-                        &self.snapshot,
-                        &paths,
-                        call.and_then(|call| call.raw_input.as_ref()),
-                    ),
-                )
-            }
-            _ => Decision::Deny,
         };
         if decision == Decision::AskUser {
             self.asking.push(id);
@@ -342,6 +323,32 @@ impl AgentRun {
         }
         self.carry_out(id, decision, cx);
         cx.emit(RunEvent::Decided(id, decision));
+    }
+
+    /// The policy's decision on a request's tool call as the thread holds it now; `None`
+    /// once the thread no longer holds the request.
+    fn judge(&self, id: PermissionRequestId, cx: &App) -> Option<Decision> {
+        let thread = self.thread.read(cx);
+        let request = thread.permission_request(id)?;
+        // An action choice runs the tool whatever is picked, and a generic request has no
+        // tool call to judge: neither is answered, both are cancelled.
+        let decision = match (request.legacy_kind(), request.legacy_tool_call_id()) {
+            (Some(AuthorizationKind::PermissionGrant), Some(call)) => {
+                let call = thread.tool_call(call).map(|(_, call)| call);
+                let paths: Vec<PathBuf> = call
+                    .map(|call| call.locations.iter().map(|l| l.path.clone()).collect())
+                    .unwrap_or_default();
+                policy::judge(
+                    self.mode,
+                    call.and_then(|call| tool_kind(call.kind())),
+                    &self.snapshot,
+                    &paths,
+                    call.and_then(|call| call.raw_input.as_ref()),
+                )
+            }
+            _ => Decision::Deny,
+        };
+        Some(decision)
     }
 
     fn carry_out(&mut self, id: PermissionRequestId, decision: Decision, cx: &mut Context<Self>) {
