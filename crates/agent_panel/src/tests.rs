@@ -1115,7 +1115,10 @@ fn profile_reads_and_runs_only_the_systems_own_usr_folders() {
     assert!(profile.contains(&format!("(subpath {})", lit(&f.spec.agent_dir))));
     // The fixture's Node folder is no known Node layout: only its executable is granted.
     assert!(!profile.contains(&format!("(subpath {})", lit(&f.spec.node_dir))));
-    assert!(profile.contains(&format!("(literal {})", lit(&f.spec.node_dir.join("bin/node")))));
+    assert!(profile.contains(&format!(
+        "(literal {})",
+        lit(&f.spec.node_dir.join("bin/node"))
+    )));
 }
 
 #[test]
