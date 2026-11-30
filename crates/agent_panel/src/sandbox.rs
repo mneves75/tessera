@@ -938,10 +938,24 @@ pub fn linux_argv(spec: &SandboxSpec) -> Result<Vec<OsString>, SandboxError> {
         &"--die-with-parent",
         &"--new-session",
     ]);
+    // System reads: `/usr`'s own folders only (never `/usr/local`), matching the macOS Seatbelt
+    // profile, and only the `/etc` runtime entries needed for DNS, TLS, linker, locale and users.
     push(&[
         &"--ro-bind",
-        &"/usr",
-        &"/usr",
+        &"/usr/bin",
+        &"/usr/bin",
+        &"--ro-bind",
+        &"/usr/lib",
+        &"/usr/lib",
+        &"--ro-bind-try",
+        &"/usr/lib64",
+        &"/usr/lib64",
+        &"--ro-bind-try",
+        &"/usr/libexec",
+        &"/usr/libexec",
+        &"--ro-bind",
+        &"/usr/share",
+        &"/usr/share",
         &"--symlink",
         &"usr/lib",
         &"/lib",
@@ -955,10 +969,25 @@ pub fn linux_argv(spec: &SandboxSpec) -> Result<Vec<OsString>, SandboxError> {
         &"usr/bin",
         &"/sbin",
     ]);
+    for etc in [
+        "/etc/resolv.conf",
+        "/etc/hosts",
+        "/etc/nsswitch.conf",
+        "/etc/gai.conf",
+        "/etc/ssl",
+        "/etc/ca-certificates",
+        "/etc/pki",
+        "/etc/ld.so.cache",
+        "/etc/ld.so.conf",
+        "/etc/ld.so.conf.d",
+        "/etc/localtime",
+        "/etc/passwd",
+        "/etc/group",
+        "/etc/alternatives",
+    ] {
+        push(&[&"--ro-bind-try", &etc, &etc]);
+    }
     push(&[
-        &"--ro-bind",
-        &"/etc",
-        &"/etc",
         &"--proc",
         &"/proc",
         &"--dev",
