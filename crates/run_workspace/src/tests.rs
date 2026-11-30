@@ -1556,6 +1556,37 @@ fn desfazer_retried_after_a_failed_snapshot_rewrite_puts_the_snapshot_back() {
 }
 
 #[test]
+fn desfazer_retried_after_a_failed_baseline_rewrite_keeps_a_later_snapshot_write() {
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    let mut run = fixture.run();
+    let snapshot = run.snapshot_dir();
+    write(&snapshot, "a.md", "A2");
+    let changeset = ok(run.changeset());
+    let mut report = ok(run.apply(&changeset, fixture.vault(), &no_unsaved()));
+    let baseline = run.baseline_dir();
+    let mode = mode_of(&baseline);
+    on_race(|point, path| {
+        if point == Race::Baseline
+            && let Some(folder) = path.parent()
+        {
+            set_mode(folder, 0o500);
+        }
+    });
+    let result = run.undo(&mut report.undo);
+    no_race();
+    set_mode(&baseline, mode);
+    assert!(result.is_err(), "the baseline could not be rewritten");
+    assert_eq!(read(&snapshot, "a.md"), "A", "the snapshot was put back");
+
+    write(&snapshot, "a.md", "A2");
+    ok(run.undo(&mut report.undo));
+    assert!(report.undo.is_empty());
+    assert_eq!(read(&snapshot, "a.md"), "A2", "the agent's later write stays");
+    assert_eq!(run.baseline_hash(&rel("a.md")), Some(&hash(b"A")));
+    assert_eq!(read(fixture.vault(), "a.md"), "A");
+}
+
+#[test]
 fn a_baseline_that_cannot_be_rewritten_keeps_the_bytes_its_hash_names() {
     let fixture = Fixture::new(&[("a.md", "A")]);
     let mut run = fixture.run();
