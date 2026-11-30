@@ -202,7 +202,8 @@ function walk(folders, prefix) {
     const name = String(f.name());
     const path = prefix ? (prefix + '/' + name) : name;
     const lower = name.toLowerCase();
-    const trash = (lower === 'recently deleted' || lower === 'apagadas recentemente');
+    // The trash is a folder of the account itself; a folder of the user's may share its name.
+    const trash = !prefix && (lower === 'recently deleted' || lower === 'apagadas recentemente');
     result.push({ id: String(f.id()), path: path, trash: trash });
     if (!trash) {
       try {
@@ -241,7 +242,8 @@ function run(argv) {
         created_ms: 0,
         modified_ms: 0,
         locked: false,
-        unreadable: false
+        unreadable: false,
+        trashed: true
       });
     }
     return JSON.stringify(out);
@@ -414,7 +416,7 @@ pub fn import_notes(
             report.skipped.locked += 1;
             continue;
         }
-        if is_recently_deleted(&raw.folder) {
+        if raw.trashed {
             report.skipped.recently_deleted += 1;
             continue;
         }
@@ -667,14 +669,6 @@ fn path_key(rel_path: &str) -> String {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
-}
-
-fn is_recently_deleted(folder: &str) -> bool {
-    folder.replace('\\', "/").split('/').any(|seg| {
-        let trimmed = seg.trim();
-        trimmed.eq_ignore_ascii_case("recently deleted")
-            || trimmed.eq_ignore_ascii_case("apagadas recentemente")
-    })
 }
 
 fn sanitize_title_stem(raw: &str) -> String {
