@@ -373,7 +373,8 @@ pub(crate) fn proposals_from_changeset(
     offer
 }
 
-/// What one changeset offers for review (R8: no change the agent made goes unmentioned).
+/// What one changeset offers for review (R8): what it does not offer is named, except a change of
+/// line endings alone.
 pub(crate) struct Offer {
     pub proposals: Vec<Proposal>,
     /// Each change that is no edit to an open document, named with the reason.
