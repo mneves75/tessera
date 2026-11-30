@@ -638,7 +638,11 @@ exec sleep 600
     let after = after.expect("prompt");
     assert_eq!(
         (&after.locations, after.more_locations, after.more_outside),
-        (&before.locations, before.more_locations, before.more_outside),
+        (
+            &before.locations,
+            before.more_locations,
+            before.more_outside
+        ),
         "what is shown did not change"
     );
     assert!(!tmp.join("log").exists(), "the agent got no answer");

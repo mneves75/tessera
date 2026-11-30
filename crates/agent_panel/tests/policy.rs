@@ -37,7 +37,11 @@ fn an_input_that_names_no_target_asks_whatever_its_locations() {
     }
     // Named, the same targets are allowed.
     for (mode, kind, input) in [
-        (Mode::Perguntar, ToolKind::Read, json!({"file_path": "a.md"})),
+        (
+            Mode::Perguntar,
+            ToolKind::Read,
+            json!({"file_path": "a.md"}),
+        ),
         (
             Mode::Editar,
             ToolKind::Edit,

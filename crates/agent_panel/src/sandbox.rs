@@ -257,8 +257,8 @@ impl AgentHome {
     /// The whole environment of a run (KTD8), for `Command::env_clear().envs(..)`: from the
     /// login shell's `login` variables only the kept ones ([`is_kept_env`]), then `HOME` set to
     /// `home` and [`AgentHome::run_env`]. A login shell exports tokens and API keys; none of them
-    /// reaches an agent, which has the network, nor does a proxy URL that carries credentials
-    /// (see `is_plain_proxy`).
+    /// reaches an agent, which has the network, nor does a proxy URL with credentials, a
+    /// path, a query or a fragment (see `is_plain_proxy`).
     pub fn agent_env(
         &self,
         login: impl IntoIterator<Item = (OsString, OsString)>,
@@ -416,10 +416,11 @@ fn is_proxy_url_var(name: &str) -> bool {
         .any(|proxy| name.eq_ignore_ascii_case(proxy))
 }
 
-/// Whether a proxy variable's value is a proxy URL with no credentials: an `http`, `https` or
-/// `socks` scheme, a host, and no user name or password. A value without a scheme does not
-/// count (`user:pass@proxy:1080` would parse with the scheme `user`), nor does one that is no
-/// URL at all. The value is kept as it is, never rewritten.
+/// Whether a proxy variable's value is a bare proxy URL: an `http`, `https` or `socks`
+/// scheme, a host, an optional port, and nothing else: no user name or password, no path
+/// past `/`, no query and no fragment, any of which can carry a token. A value without a
+/// scheme does not count (`user:pass@proxy:1080` would parse with the scheme `user`), nor
+/// does one that is no URL at all. The value is kept as it is, never rewritten.
 fn is_plain_proxy(value: &str) -> bool {
     http_client::Url::parse(value).is_ok_and(|url| {
         matches!(
@@ -428,6 +429,9 @@ fn is_plain_proxy(value: &str) -> bool {
         ) && url.host_str().is_some_and(|host| !host.is_empty())
             && url.username().is_empty()
             && url.password().is_none()
+            && matches!(url.path(), "" | "/")
+            && url.query().is_none()
+            && url.fragment().is_none()
     })
 }
 

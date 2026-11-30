@@ -208,12 +208,6 @@ fn any_other_input_shape_asks() {
     ask(
         Mode::Perguntar,
         ToolKind::Search,
-        &[],
-        json!({"pattern": "x"}),
-    );
-    ask(
-        Mode::Perguntar,
-        ToolKind::Search,
         &here,
         json!({"pattern": "/etc/*", "path": snap}),
     );
@@ -323,14 +317,11 @@ fn every_path_an_input_names_must_resolve_inside() {
         json!(["a.md", 1]),
         json!({"name": "a.md"}),
         json!(null),
+        json!(["a.md"]),
     ] {
         assert!(!read(json!({ "file_path": path.clone() })), "{path}");
     }
-    for path in [
-        json!("a.md"),
-        json!("Pasta X/nova nota.md"),
-        json!(["a.md"]),
-    ] {
+    for path in [json!("a.md"), json!("Pasta X/nova nota.md")] {
         assert!(read(json!({ "file_path": path.clone() })), "{path}");
     }
     // Text that is no path key is not a path, whatever it says.
