@@ -135,8 +135,9 @@ OVERRIDES: dict[str, tuple[str, str, str]] = {
                  "hand-checked: inherited store ACLs; the Seatbelt allowlist is profile text (cccc 0)"),
     "1fee6adc": ("regression-test", "crates/plugin_rpc/src/client/tests.rs::no_group_kill_follows_the_reap",
                  "hand-checked: nearest group-kill test on main; kill cog 9"),
-    "7b91c655": ("candidate", "", "uncovered: client.rs handle cog 8, write_stdin cog 7; "
-                 "plugin_rpc/src/client.rs was off-limits to this campaign (edited by another session)"),
+    "7b91c655": ("regression-test",
+                 "crates/plugin_rpc/src/client/tests.rs::plugin_bytes_reach_the_log_only_as_counts",
+                 "hand-checked: stderr, a record that is not JSON and a rejected shortcut key; handle cog 8"),
 }
 
 
