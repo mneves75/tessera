@@ -1969,6 +1969,43 @@ mod tests {
         );
     }
 
+    /// As above, but the old copy is away in the Trash (Aplicar deleted it) when the re-import
+    /// runs, so no file answers to either spelling and only the names can match.
+    #[test]
+    fn reimport_keeps_an_exclusion_spelled_otherwise_while_the_old_copy_is_away() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let mut note = raw_note("alias-2", "Diario", "", "<p>Particular</p>");
+        import_notes(
+            &vault,
+            std::slice::from_ref(&note),
+            ImportOptions::default(),
+        )
+        .expect("first import");
+        let mut exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
+        exclude.set("diario.md", true);
+        exclude.save(dir.path()).expect("exclude save");
+        fs::create_dir(dir.path().join("Trash")).expect("trash");
+        fs::rename(
+            dir.path().join("Diario.md"),
+            dir.path().join("Trash/Diario.md"),
+        )
+        .expect("the old copy goes to the Trash");
+
+        note.title = "Diario novo".to_owned();
+        note.modified_ms += 1_000;
+        import_notes(&vault, &[note], ImportOptions::default()).expect("second import");
+
+        assert!(dir.path().join("Diario novo.md").exists());
+        let exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
+        assert!(
+            exclude.contains("Diario novo.md"),
+            "the renamed copy lost the old copy's exclusion: {:?}",
+            exclude.paths().collect::<Vec<_>>()
+        );
+        assert!(exclude.contains("diario.md"), "the old entry stays");
+    }
+
     #[test]
     fn a_note_written_but_not_confirmed_on_disk_is_mapped_as_written() {
         let dir = tempfile::tempdir().expect("tempdir");
