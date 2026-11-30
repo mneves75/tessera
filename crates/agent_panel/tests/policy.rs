@@ -17,7 +17,11 @@ fn a_read_search_or_edit_always_asks() {
         (Mode::Editar, ToolKind::Search),
         (Mode::Editar, ToolKind::Edit),
     ] {
-        assert_eq!(decide(mode, Some(kind)), Decision::AskUser, "{mode:?} {kind:?}");
+        assert_eq!(
+            decide(mode, Some(kind)),
+            Decision::AskUser,
+            "{mode:?} {kind:?}"
+        );
     }
 }
 

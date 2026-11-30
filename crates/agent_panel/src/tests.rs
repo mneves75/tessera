@@ -3,7 +3,9 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use crate::policy::{Decision, Mode, OptionKind, PermOption, ToolKind, decide, inside, pick_option};
+use crate::policy::{
+    Decision, Mode, OptionKind, PermOption, ToolKind, decide, inside, pick_option,
+};
 use crate::sandbox::{
     AGENT_CONFIGS, AgentHome, AgentId, DENY_WRITES, HomeLock, SandboxError, SandboxSpec, StatePath,
     agents_root, is_kept_env, linux_argv, macos_profile, wrap,

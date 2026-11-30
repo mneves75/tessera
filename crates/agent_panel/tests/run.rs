@@ -134,16 +134,15 @@ async fn policy_answers_permission_requests_from_a_sandboxed_agent(cx: &mut Test
             expect: Some("no"),
         },
         Case {
-            name: "Editar allows a known edit in the snapshot once, never always",
+            name: "Editar asks before a known edit in the snapshot, then allows it once, never always",
             mode: Mode::Editar,
             kind: "edit",
             options: all.clone(),
             path: Some("nota.md"),
             input: Some(r#"{"file_path":"{snapshot}/nota.md","old_string":"a","new_string":"b"}"#),
-            user: None,
+            user: Some(true),
             expect: Some("go"),
         },
-        // Was allowed unasked before the input schema: an edit that sends no input now asks.
         Case {
             name: "Editar asks before an edit in the snapshot that sends no input",
             mode: Mode::Editar,

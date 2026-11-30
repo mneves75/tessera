@@ -34,8 +34,11 @@ pub struct Prompt {
     pub input: Option<Input>,
     /// Every location (path and line) and the raw input of the call, as the agent sent them: "Permitir uma vez"
     /// answers only while the call is all of this still, the parts not shown included.
-    call: Option<(Vec<(PathBuf, Option<u32>)>, Option<serde_json::Value>)>,
+    call: Option<Call>,
 }
+
+/// Every location (path and line) and the raw input of a call.
+type Call = (Vec<(PathBuf, Option<u32>)>, Option<serde_json::Value>);
 
 /// A tool call's input as the prompt shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]

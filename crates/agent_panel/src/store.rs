@@ -82,7 +82,7 @@ pub enum RunEvent {
 pub struct AgentRun {
     thread: Entity<AcpThread>,
     mode: Mode,
-    /// Reads, searches and edits are allowed unasked only inside it.
+    /// The folder the agent works in.
     snapshot: PathBuf,
     asking: Vec<PermissionRequestId>,
     _events: Subscription,
