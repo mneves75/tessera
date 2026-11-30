@@ -353,16 +353,23 @@ pub fn import_apple_notes(
 /// Imports `notes` into `vault` idempotently, preserving folders, dates, checklists, tables,
 /// links, and embedded images, and automatically excluding notes flagged by [`scan_secrets`].
 ///
-/// The whole run is planned before anything is written. The exclusion list is then saved first,
+/// The whole run is planned before anything is written, under the vault's lock from reading the
+/// exclusion list and the import map to saving the map: an exclusion or another import saved in
+/// the meantime is either read here or waits for this run. The exclusion list is then saved first,
 /// so no flagged note is ever on disk unexcluded; each note goes out before the images it shows,
 /// and the import map last. A note edited in the vault since its last import is a conflict: it
-/// keeps the edit and is counted, never overwritten.
+/// keeps the edit and is counted, never overwritten. A dry run reads without the lock.
 pub fn import_notes(
     vault: &Vault,
     notes: &[RawAppleNote],
     options: ImportOptions,
 ) -> Result<ImportReport, ImportError> {
     let root = vault.root();
+    let lock = if options.dry_run {
+        None
+    } else {
+        Some(VaultLock::acquire(root)?)
+    };
     let mut import_map = load_import_map(root)?;
     let mut agent_exclude = PathList::agent_exclude_checked(root)?;
 
@@ -481,7 +488,9 @@ pub fn import_notes(
                 } else {
                     agent_exclude.set(&rel_path, true);
                 }
-            } else if excluded_as_another_name(root, &agent_exclude, &prev.rel_path) {
+            } else if agent_exclude.covers(root, &prev.rel_path) {
+                // In an excluded folder, or listed under another spelling: the new place is
+                // listed as such, and what covered the old one stays.
                 agent_exclude.set(&rel_path, true);
             }
         }
@@ -545,12 +554,11 @@ pub fn import_notes(
         });
     }
 
-    if options.dry_run {
-        return Ok(report);
-    }
     // Held to the last write: a snapshot reads the exclusions either before any of this run's
     // notes is in the vault or after every one of them is excluded.
-    let lock = VaultLock::acquire(root)?;
+    let Some(lock) = lock else {
+        return Ok(report);
+    };
     #[cfg(test)]
     seams::before_publishing();
     if agent_exclude.has_changes() {
@@ -656,23 +664,6 @@ const MAX_MOVES: usize = 100;
 /// normalization (APFS, by default) opens two spellings that differ only there as one file.
 fn path_key(rel_path: &str) -> String {
     rel_path.to_lowercase().nfc().collect()
-}
-
-/// Whether an entry of `exclude` names the file at `rel_path` under another spelling: on a
-/// volume that ignores case, "diario.md" in the list is the "Diario.md" an import wrote. Both are
-/// looked up without following links, and only a regular file at `rel_path` counts.
-fn excluded_as_another_name(root: &Path, exclude: &PathList, rel_path: &str) -> bool {
-    let identity = |rel: &str| {
-        fs::symlink_metadata(root.join(rel))
-            .ok()
-            .map(|found| (found.dev(), found.ino(), found.is_file()))
-    };
-    let Some((dev, ino, true)) = identity(rel_path) else {
-        return false;
-    };
-    exclude
-        .paths()
-        .any(|listed| identity(listed).is_some_and(|(d, i, _)| (d, i) == (dev, ino)))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1068,12 +1059,12 @@ fn write_vault_file(
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                 Err(err) => return Err(WriteFailure::Refused(err.to_string())),
             }
-            // Bound to the folder and to no file, the write only creates: a file that appears
-            // in the meantime fails it instead of being replaced.
-            match (mode, FileBinding::destination(&full_path)) {
-                (Write::Create, Ok(FileBinding::File { .. })) => return Err(WriteFailure::Taken),
-                (_, Ok(binding)) => safe_save::write_atomically(&full_path, bytes, &binding),
-                (_, Err(error)) => Err(error),
+            match mode {
+                // Create-only: a file that appears in the meantime fails it instead of being
+                // replaced, and a volume without an exclusive rename refuses it.
+                Write::Create => create_in_vault(root, rel_path, bytes)?,
+                _ => FileBinding::destination(&full_path)
+                    .and_then(|binding| safe_save::write_atomically(&full_path, bytes, &binding)),
             }
         }
     };
@@ -1094,9 +1085,31 @@ fn write_vault_file(
     }
 }
 
+/// [`Folder::create`] of `rel_path`, its folder opened from `root` one name at a time, never
+/// through a link.
+fn create_in_vault(
+    root: &Path,
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<Result<FileBinding, SaveError>, WriteFailure> {
+    let refused = |error: SaveError| WriteFailure::Refused(save_reason(&error));
+    let (parent, name) = rel_path.rsplit_once('/').unwrap_or(("", rel_path));
+    let mut folder = Folder::open(root).map_err(refused)?;
+    for part in parent.split('/').filter(|part| !part.is_empty()) {
+        folder = folder
+            .real_sub_folder(OsStr::new(part))
+            .map_err(refused)?
+            .ok_or_else(|| WriteFailure::Refused("o caminho passa por um link".to_owned()))?;
+    }
+    Ok(folder.create(OsStr::new(name), bytes))
+}
+
 /// Why a save failed, without the path it names.
 fn save_reason(error: &SaveError) -> String {
     match error {
+        SaveError::WriteFailed { reason, .. } if reason == safe_save::NO_EXCLUSIVE_CREATE => {
+            "o volume não permite criar o arquivo sem arriscar substituir outro".to_owned()
+        }
         SaveError::NotReadable { reason, .. } => {
             format!("o arquivo não pôde ser lido: {reason}")
         }
@@ -1914,9 +1927,18 @@ mod tests {
             ImportOptions::default(),
         )
         .expect("first import");
-        // A volume that ignores case opens "diario.md" as "Diario.md". A second name of the same
-        // file stands in for that alias here, where the volume heeds case.
-        fs::hard_link(dir.path().join("Diario.md"), dir.path().join("diario.md")).expect("alias");
+        // A volume that ignores case opens "diario.md" as "Diario.md". Where the volume heeds
+        // case, a second name of the same file stands in for that alias.
+        let (real, alias) = (dir.path().join("Diario.md"), dir.path().join("diario.md"));
+        let identity = |path: &Path| {
+            fs::symlink_metadata(path)
+                .ok()
+                .map(|found| (found.dev(), found.ino()))
+        };
+        if identity(&alias).is_none() {
+            fs::hard_link(&real, &alias).expect("alias");
+        }
+        assert_eq!(identity(&alias), identity(&real), "one file, two spellings");
         let mut exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
         exclude.set("diario.md", true);
         exclude.save(dir.path()).expect("exclude save");
@@ -2161,5 +2183,143 @@ mod tests {
         let entry = parsed.get("m-1").expect("m-1 entry");
         assert_eq!(entry.rel_path, "Mapa.md");
         assert_eq!(entry.content_sha256, sha256_hex(b"Conte\xc3\xbado\n"));
+    }
+
+    /// Another holder has the vault's lock when the import first asks for it; `meanwhile` runs
+    /// then, before the import waits, with that holder's lock.
+    fn when_the_import_waits(root: &Path, meanwhile: impl FnOnce(&VaultLock) + 'static) {
+        let held = VaultLock::acquire(root).expect("the other holder's lock");
+        crate::meta::on_vault_lock_wait(move || {
+            meanwhile(&held);
+            drop(held);
+        });
+    }
+
+    #[test]
+    fn an_exclusion_added_before_the_import_locks_reaches_the_renamed_copy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let mut note = raw_note("late-1", "Diario", "", "<p>Particular</p>");
+        import_notes(
+            &vault,
+            std::slice::from_ref(&note),
+            ImportOptions::default(),
+        )
+        .expect("first import");
+        let root = dir.path().to_path_buf();
+        when_the_import_waits(dir.path(), move |lock| {
+            let mut exclude = PathList::agent_exclude_checked(&root).expect("exclude list");
+            exclude.set("Diario.md", true);
+            exclude
+                .save_locked(lock)
+                .expect("the user excludes the original");
+        });
+
+        note.title = "Diario novo".to_owned();
+        note.modified_ms += 1_000;
+        import_notes(&vault, &[note], ImportOptions::default()).expect("second import");
+
+        assert!(dir.path().join("Diario novo.md").exists());
+        let exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
+        assert!(
+            exclude.contains("Diario novo.md"),
+            "the renamed copy lost the exclusion added before the lock: {:?}",
+            exclude.paths().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn two_imports_planned_from_one_map_keep_both_entries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        let held = VaultLock::acquire(&root).expect("the lock, held while both wait");
+        let (waiting, waited) = std::sync::mpsc::channel();
+        let start = |id: &'static str, title: &'static str| {
+            let (root, waiting) = (root.clone(), waiting.clone());
+            std::thread::spawn(move || {
+                crate::meta::on_vault_lock_wait(move || waiting.send(()).expect("signal"));
+                let vault = Vault::open(&root).expect("open vault");
+                import_notes(
+                    &vault,
+                    &[raw_note(id, title, "", "<p>Texto</p>")],
+                    ImportOptions::default(),
+                )
+            })
+        };
+        let first = start("one-1", "Primeira");
+        waited
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the first import waits for the lock");
+        let second = start("two-1", "Segunda");
+        waited
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the second import waits for the lock");
+        drop(held);
+        first.join().expect("first").expect("first import");
+        second.join().expect("second").expect("second import");
+
+        let map = load_import_map(&root).expect("map");
+        assert!(
+            map.contains_key("one-1") && map.contains_key("two-1"),
+            "an import dropped the other's map entries: {:?}",
+            map.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// ENOTSUP, as the system answers an exclusive rename on a volume without one.
+    #[cfg(target_os = "macos")]
+    const ENOTSUP: std::ffi::c_int = 45;
+    #[cfg(target_os = "linux")]
+    const ENOTSUP: std::ffi::c_int = 95;
+
+    #[test]
+    fn a_new_note_on_a_volume_without_exclusive_rename_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        safe_save::fault::fail_next(safe_save::fault::Point::Publish, ENOTSUP);
+
+        let result = import_notes(
+            &vault,
+            &[raw_note("nx-1", "Nova", "", "<p>Texto</p>")],
+            ImportOptions::default(),
+        );
+        assert!(
+            result.is_err(),
+            "the note was published by a rename that could replace a file"
+        );
+        assert!(!dir.path().join("Nova.md").exists());
+    }
+
+    /// A snapshot leaves out every note under an excluded folder. A note Notas moved out of
+    /// that folder must reach its new place excluded, as a move in the library does.
+    #[test]
+    fn a_note_moved_out_of_an_excluded_folder_stays_excluded() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let mut note = raw_note("moved-1", "Diario", "Segredos", "<p>Particular</p>");
+        import_notes(
+            &vault,
+            std::slice::from_ref(&note),
+            ImportOptions::default(),
+        )
+        .expect("first import");
+        assert!(dir.path().join("Segredos/Diario.md").exists());
+        let mut exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
+        exclude.set("Segredos", true);
+        exclude
+            .save(dir.path())
+            .expect("the user excludes the folder");
+
+        note.folder = String::new();
+        note.modified_ms += 1_000;
+        import_notes(&vault, &[note], ImportOptions::default()).expect("second import");
+
+        assert!(dir.path().join("Diario.md").exists());
+        let exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
+        assert!(
+            exclude.contains("Diario.md"),
+            "the note left its excluded folder unexcluded: {:?}",
+            exclude.paths().collect::<Vec<_>>()
+        );
     }
 }

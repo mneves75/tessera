@@ -1372,6 +1372,21 @@ mod tests {
     use super::*;
     use crate::preview::math::MathRenderer;
 
+    /// The snapshot (`local_path` in run_workspace) decodes a link as this does, so the file an
+    /// excluded note's image opens here is the one it leaves out.
+    #[test]
+    fn an_odd_escape_decodes_as_the_snapshot_decodes_it() {
+        assert_eq!(
+            clean_image_src("i/a%FF.png").as_deref(),
+            Some("i/a\u{FFFD}.png")
+        );
+        assert_eq!(clean_image_src("i/b%+1.png").as_deref(), Some("i/b%+1.png"));
+        assert_eq!(
+            clean_image_src("i/foto%201.png").as_deref(),
+            Some("i/foto 1.png")
+        );
+    }
+
     #[test]
     fn parses_headings_toc_tables_footnotes_math_and_wikilinks() {
         let md = "\

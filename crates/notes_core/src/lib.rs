@@ -24,7 +24,7 @@ pub use import::{
 pub use index::{Index, Refresh};
 #[cfg(any(test, feature = "test-support"))]
 pub use meta::on_vault_lock_wait;
-pub use meta::{MetaError, PathList, VaultLock};
+pub use meta::{MetaError, NoteMove, PathList, VaultLock};
 pub use search::fold;
 pub use secrets::{SecretFinding, SecretKind, scan_secrets};
 pub use vault::{

@@ -1,6 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -33,6 +34,8 @@ pub enum MetaError {
     Unreadable { path: PathBuf, reason: String },
     #[error("O cofre está ocupado com outra operação; tente de novo em instantes.")]
     Busy,
+    #[error("“{0}” não pode entrar na lista de exclusões.")]
+    NotListable(String),
     #[error(transparent)]
     Save(#[from] SaveError),
 }
@@ -40,7 +43,8 @@ pub enum MetaError {
 /// The vault's own lock, an OS file lock (`flock`) on the vault's folder itself. Whoever decides
 /// what is excluded from agents and acts on it holds it from the reading of the list to the last
 /// file that decision covers: a snapshot from loading the exclusions to its last copy, an import
-/// from saving the exclusions to its last note, a list save from its re-read to its write. Every
+/// from reading the exclusions and its map to saving the map, a note's move ([`NoteMove`]) from
+/// reading the list to its last save, a list save from its re-read to its write. Every
 /// process that opens the vault, by any path to it, locks the same folder, and taking the lock
 /// writes nothing, so a read-only vault can be locked too. Dropping it unlocks.
 #[derive(Debug)]
@@ -81,6 +85,74 @@ impl VaultLock {
             Err(fs::TryLockError::WouldBlock) => Err(MetaError::Busy),
             Err(fs::TryLockError::Error(error)) => Err(lock_failure(root, &error)),
         }
+    }
+}
+
+/// A move of the note at `from` (vault-relative) under the vault's lock, its exclusion from
+/// agents carried along. While a snapshot, an import or a list save holds the lock, [`begin`]
+/// is [`MetaError::Busy`] and the move does not happen. For an excluded note, [`cover`] lists the
+/// destination before the move, so no snapshot ever finds the note at an unlisted path, and
+/// [`finish`] drops the old path after it. A note is excluded as a snapshot sees it
+/// ([`PathList::covers`]): listed, in a listed folder, or listed under another spelling.
+///
+/// [`begin`]: NoteMove::begin
+/// [`cover`]: NoteMove::cover
+/// [`finish`]: NoteMove::finish
+#[derive(Debug)]
+pub struct NoteMove {
+    lock: VaultLock,
+    list: PathList,
+    from: String,
+    excluded: bool,
+}
+
+impl NoteMove {
+    /// Takes the vault's lock and reads the exclusion list; a list that cannot be read is an
+    /// error, since whether the note is excluded is then unknown.
+    pub fn begin(root: &Path, from: &str) -> Result<NoteMove, MetaError> {
+        let lock = VaultLock::try_acquire(root)?;
+        let list = PathList::agent_exclude_checked(root)?;
+        let excluded = list.covers(root, from);
+        Ok(NoteMove {
+            lock,
+            list,
+            from: from.to_owned(),
+            excluded,
+        })
+    }
+
+    /// When the note is excluded, saves the list with `to` excluded too. Call it before the note
+    /// moves to `to`, and leave the note where it is when it fails.
+    pub fn cover(&mut self, to: &str) -> Result<(), MetaError> {
+        if !self.excluded || self.list.contains(to) {
+            return Ok(());
+        }
+        self.list.set(to, true);
+        if !self.list.contains(to) {
+            return Err(MetaError::NotListable(to.to_owned()));
+        }
+        self.list.save_locked(&self.lock)
+    }
+
+    /// After the move: drops the old path from the list when it is listed as such (a folder or
+    /// another spelling that covered it stays), and returns the list as saved. When the drop
+    /// fails, the old path stays excluded, which keeps no note in, and the error comes with the
+    /// list as it was.
+    pub fn finish(mut self) -> (PathList, Result<(), MetaError>) {
+        if !self.list.contains(&self.from) {
+            return (self.list, Ok(()));
+        }
+        let before = self.list.clone();
+        self.list.set(&self.from, false);
+        match self.list.save_locked(&self.lock) {
+            Ok(()) => (self.list, Ok(())),
+            Err(error) => (before, Err(error)),
+        }
+    }
+
+    /// Ends the move keeping the old path listed; returns the list as saved.
+    pub fn keep(self) -> PathList {
+        self.list
     }
 }
 
@@ -222,6 +294,33 @@ impl PathList {
 
     pub fn paths(&self) -> impl Iterator<Item = &str> {
         self.paths.iter().map(String::as_str)
+    }
+
+    /// Whether a snapshot of the vault at `root` leaves `rel_path` out, by the rule
+    /// `run_workspace`'s walk applies (`Excluded::contains` in its snapshot): an entry is
+    /// `rel_path` or a folder it lies in, as spelled or as the entry on disk, so on a volume that
+    /// ignores case "pasta" in the list covers "Pasta/a.md". Entries are looked up without
+    /// following a link there; one that names nothing covers nothing.
+    pub fn covers(&self, root: &Path, rel_path: &str) -> bool {
+        let places = || {
+            rel_path
+                .match_indices('/')
+                .map(|(at, _)| &rel_path[..at])
+                .chain([rel_path])
+        };
+        if places().any(|place| self.contains(place)) {
+            return true;
+        }
+        let entry = |rel: &str| {
+            fs::symlink_metadata(root.join(rel))
+                .ok()
+                .map(|found| (found.dev(), found.ino()))
+        };
+        let listed: HashSet<_> = self.paths().filter_map(entry).collect();
+        !listed.is_empty()
+            && places()
+                .filter_map(entry)
+                .any(|place| listed.contains(&place))
     }
 
     /// Writes the list through `safe_save`, creating `.agentnotes/` when needed, under the

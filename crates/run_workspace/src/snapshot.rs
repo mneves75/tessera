@@ -370,9 +370,9 @@ fn file_at(vault: &Path, rel: &str) -> Option<NodeId> {
         .map(|entry| NodeId::of(&entry))
 }
 
-/// A link destination as a path in the vault, percent-decoded and in NFC, less its `#fragment`
-/// and `?query`; `None` for a URL (a scheme or `//host`), a bare anchor, or bytes that are not
-/// UTF-8.
+/// A link destination as a path in the vault, percent-decoded as the preview decodes it (only
+/// `%` and two hex digits; bytes that are not UTF-8 become U+FFFD) and in NFC, less its
+/// `#fragment` and `?query`; `None` for a URL (a scheme or `//host`) or a bare anchor.
 fn local_path(destination: &str) -> Option<String> {
     let path = destination.split(['#', '?']).next().unwrap_or_default();
     let before_slash = path.split('/').next().unwrap_or_default();
@@ -385,6 +385,7 @@ fn local_path(destination: &str) -> Option<String> {
     while at < bytes.len() {
         let hex = bytes
             .get(at + 1..at + 3)
+            .filter(|pair| pair.iter().all(u8::is_ascii_hexdigit))
             .and_then(|pair| std::str::from_utf8(pair).ok())
             .and_then(|pair| u8::from_str_radix(pair, 16).ok());
         match (bytes[at], hex) {
@@ -398,9 +399,7 @@ fn local_path(destination: &str) -> Option<String> {
             }
         }
     }
-    String::from_utf8(decoded)
-        .ok()
-        .map(|path| path.nfc().collect())
+    Some(String::from_utf8_lossy(&decoded).nfc().collect())
 }
 
 /// `destination` from the folder `base`, `.` and `..` applied; `None` when it climbs out of the
@@ -836,6 +835,31 @@ mod tests {
         };
         let orphans = orphaned_attachments(root, &found.files, &exclude).expect("orphans");
         assert!(orphans.contains(&rel("i/Foto.png")), "{orphans:?}");
+    }
+
+    /// The preview decodes a link as `percent_decode` in `agentnotes/src/preview/parse.rs` does:
+    /// an escape of a byte that is not UTF-8 opens the file named with U+FFFD, and an escape that
+    /// is not two hex digits stays as written. The file an excluded note's link opens there is
+    /// the one left out here.
+    #[test]
+    fn an_excluded_note_marks_the_file_the_preview_opens_for_an_odd_escape() {
+        let vault = tempfile::tempdir().expect("vault");
+        let root = vault.path();
+        fs::write(root.join("Segredo.md"), "![](i/a%FF.png) ![](i/b%+1.png)").expect("note");
+        fs::write(root.join("aberta.md"), "nada").expect("note");
+        fs::create_dir(root.join("i")).expect("i/");
+        fs::write(root.join("i/a\u{FFFD}.png"), "bytes").expect("attachment");
+        fs::write(root.join("i/b%+1.png"), "bytes").expect("attachment");
+        let found = walk(root).expect("walk");
+        let set = ExcludeSet::new([rel("Segredo.md")]);
+        let exclude = Excluded {
+            set: &set,
+            entries: set.entries_in(root).expect("entries"),
+            nodes: &found.nodes,
+        };
+        let orphans = orphaned_attachments(root, &found.files, &exclude).expect("orphans");
+        assert!(orphans.contains(&rel("i/a\u{FFFD}.png")), "{orphans:?}");
+        assert!(orphans.contains(&rel("i/b%+1.png")), "{orphans:?}");
     }
 
     #[test]
