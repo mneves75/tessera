@@ -25,17 +25,19 @@ Bold rows are negative controls: each one removes a guard from the model, and th
 
 ## Ranked fixes
 
-| # | Finding | Class | Severity | Fix | Proven by |
-|---|---|---|---|---|---|
-| 1 | PLUGIN-GROUP | real | medium-high | peek with `waitid(WNOWAIT)` instead of reaping; `killpg` while the leader is unreaped; reap only in the reader tail | PluginGroupFixed 0 |
-| 2 | PLUGIN-HANDSHAKE | real | medium-low | an `Err` reply to a call for a run that is not Running | PluginSessionFixed, FixedFull 0 |
-| 3 | APPPOS-ZOOM | real | low-medium | a per-window last normal frame, seeded from AppPosition | AppPositionFixed 0 |
-| 4 | PI-STALE-EXITED | real, conditional | low | `self._events = None;` in `send` before "Starting pi…" (`ai_panel.rs:255`) | PiPanelFixed 0 |
-| 5 | PLUGIN-QUIT | real, from reading the code | low | close every stdin, wait once, kill every group; cover runs still starting | not modeled |
-| 6 | PI-STOP-NO-ESCALATION | robustness gap | low | a timer after Stop that calls `shutdown_client` | PiPanelStopFixed 0 |
-| 7 | FILTER-LEFTOVER | real | low | `killpg` once after a normal drain too | TextFilterFork shows the gap |
-| 8 | PI-NO-GROUP | accepted | low | documented at `lib.rs:595-596`; pi's tools are off (ADR 0012) | none |
-| 9 | FILTER-STDERR-CAP | real, diagnostic only | low | drain stderr past 64 KiB and discard it | not modeled |
+Commits in the Status column are on `feat/v0.6.0`, each with the test named beside it.
+
+| # | Finding | Class | Severity | Fix | Proven by | Status |
+|---|---|---|---|---|---|---|
+| 1 | PLUGIN-GROUP | real | medium-high | peek with `waitid(WNOWAIT)` instead of reaping; `killpg` while the leader is unreaped; reap only in the reader tail | PluginGroupFixed 0 | fixed: 034239d9, 14203e7d (`shutdown_removes_the_group_when_the_leader_exits_on_eof`) |
+| 2 | PLUGIN-HANDSHAKE | real | medium-low | an `Err` reply to a call for a run that is not Running | PluginSessionFixed, FixedFull 0 | fixed: 95653fb6 (`a_host_call_during_initialize_gets_an_rpc_error`) |
+| 3 | APPPOS-ZOOM | real | low-medium | a per-window last normal frame, seeded from AppPosition | AppPositionFixed 0 | fixed on `fix/formal-app` (`a_zoomed_window_records_its_own_normal_frame`) |
+| 4 | PI-STALE-EXITED | real, conditional | low | `self._events = None;` in `send` before "Starting pi…" (`ai_panel.rs:255`) | PiPanelFixed 0 | fixed: 86f7445f (`a_failed_pi_late_exit_leaves_the_next_start_alone`) |
+| 5 | PLUGIN-QUIT | real, from reading the code | low | close every stdin, wait once, kill every group; cover runs still starting | not modeled | fixed: 9a7eb3f9 (`quit_gives_running_plugins_one_shared_grace`) |
+| 6 | PI-STOP-NO-ESCALATION | robustness gap | low | a timer after Stop that calls `shutdown_client` | PiPanelStopFixed 0 | fixed: 86f7445f (`stop_shuts_down_a_pi_that_does_not_settle`) |
+| 7 | FILTER-LEFTOVER | real | low | `killpg` once after a normal drain too | TextFilterFork shows the gap | fixed: 02bb815f (`a_filter_leaves_no_member_in_its_process_group`) |
+| 8 | PI-NO-GROUP | accepted | low | documented at `lib.rs:595-596`; pi's tools are off (ADR 0012) | none | accepted |
+| 9 | FILTER-STDERR-CAP | real, diagnostic only | low | drain stderr past 64 KiB and discard it | not modeled | fixed: 02bb815f (`a_filter_writing_200_kib_to_stderr_succeeds`) |
 
 ## 1. PLUGIN-GROUP: a plugin's children can survive Disable or quit
 

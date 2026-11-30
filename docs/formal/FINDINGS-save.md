@@ -53,6 +53,12 @@ patch, so it also needs a portability-ledger row.
 **Repro sketch:** in a gpui test, save, emit `ReloadNeeded` (as `documents.rs:4892` does), type
 one character before `run_until_parked`, then assert the character survives.
 
+**Status: fixed** on `fix/formal-app`. Zed's `ReloadNeeded` arm reloads only while the buffer
+is still not dirty when the task runs (`vendor/zed/project.patch`, portability-ledger row), so
+VIEW-EXT-1 asks instead. Each variant has a test that fails on the parent:
+`a_key_typed_before_the_watcher_reload_starts_is_kept` (a) and
+`a_key_typed_after_yes_survives_a_late_watcher_reload` (b).
+
 ### S1: an error after the rename destroys the old bytes (real, very low likelihood)
 
 **How it happens:**
