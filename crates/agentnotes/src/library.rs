@@ -398,11 +398,12 @@ impl Library {
             return;
         };
         self.perform(Some(path.clone()), window, cx, move |fs, vault| {
-            let (trashed, excluded) = ops::trash(fs, vault, &path)?;
+            let (trashed, was_excluded, excluded) = ops::trash(fs, vault, &path)?;
             Ok(Done {
                 undo: Some(ops::Undo::Trashed {
                     path: path.clone(),
                     trashed,
+                    was_excluded,
                 }),
                 changed: vec![path],
                 close: true,
