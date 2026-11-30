@@ -838,6 +838,31 @@ mod tests {
         assert!(orphans.contains(&rel("i/Foto.png")), "{orphans:?}");
     }
 
+    /// The preview decodes a link as `percent_decode` in `agentnotes/src/preview/parse.rs` does:
+    /// an escape of a byte that is not UTF-8 opens the file named with U+FFFD, and an escape that
+    /// is not two hex digits stays as written. The file an excluded note's link opens there is
+    /// the one left out here.
+    #[test]
+    fn an_excluded_note_marks_the_file_the_preview_opens_for_an_odd_escape() {
+        let vault = tempfile::tempdir().expect("vault");
+        let root = vault.path();
+        fs::write(root.join("Segredo.md"), "![](i/a%FF.png) ![](i/b%+1.png)").expect("note");
+        fs::write(root.join("aberta.md"), "nada").expect("note");
+        fs::create_dir(root.join("i")).expect("i/");
+        fs::write(root.join("i/a\u{FFFD}.png"), "bytes").expect("attachment");
+        fs::write(root.join("i/b%+1.png"), "bytes").expect("attachment");
+        let found = walk(root).expect("walk");
+        let set = ExcludeSet::new([rel("Segredo.md")]);
+        let exclude = Excluded {
+            set: &set,
+            entries: set.entries_in(root).expect("entries"),
+            nodes: &found.nodes,
+        };
+        let orphans = orphaned_attachments(root, &found.files, &exclude).expect("orphans");
+        assert!(orphans.contains(&rel("i/a\u{FFFD}.png")), "{orphans:?}");
+        assert!(orphans.contains(&rel("i/b%+1.png")), "{orphans:?}");
+    }
+
     #[test]
     fn attachments_live_under_i_or_files() {
         assert!(is_attachment(&rel("i/a.png")));

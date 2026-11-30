@@ -1001,3 +1001,161 @@ impl Panel for Library {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{open_vault, tests::app_state};
+    use gpui::{TestAppContext, VisualTestContext};
+    use notes_core::VaultLock;
+    use run_workspace::{ExcludeSet, RelPath, RunWorkspace, Scope};
+
+    /// Runs the window until `done`, at most `rounds` times, advancing the clock the worktree's
+    /// scanner waits on.
+    fn settle(
+        cx: &mut VisualTestContext,
+        rounds: usize,
+        mut done: impl FnMut(&mut VisualTestContext) -> bool,
+    ) -> bool {
+        for _ in 0..rounds {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+            if done(cx) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// The vault at `vault` open in a window, its library loaded.
+    async fn library_of(
+        cx: &mut TestAppContext,
+        data: &Path,
+        vault: &Path,
+    ) -> (Entity<Library>, VisualTestContext) {
+        let app_state = app_state(cx, data);
+        let vault = vault.to_path_buf();
+        let opened = cx
+            .update(|cx| open_vault(vault, Vec::new(), app_state, cx))
+            .await
+            .expect("the vault opens");
+        let workspace = opened.workspace.clone();
+        let mut cx = VisualTestContext::from_window(opened.window.into(), cx);
+        let library = workspace
+            .read_with(&cx, |w, cx| w.panel::<Library>(cx))
+            .expect("the library is docked");
+        assert!(settle(&mut cx, 500, |cx| library
+            .read_with(cx, |library, _| library.is_loaded())));
+        (library, cx)
+    }
+
+    fn select(library: &Entity<Library>, cx: &mut VisualTestContext, title: &str) {
+        let ix = library
+            .read_with(cx, |library, _| {
+                library.titles().iter().position(|t| *t == title)
+            })
+            .expect("listed");
+        library.update_in(cx, |library, window, cx| library.open_row(ix, window, cx));
+    }
+
+    fn rename_selected(library: &Entity<Library>, cx: &mut VisualTestContext, title: &str) {
+        library.update_in(cx, |library, window, cx| {
+            library.start_rename(window, cx);
+            let editor = library.renaming.as_ref().expect("renaming").1.clone();
+            editor.update(cx, |editor, cx| editor.set_text(title, window, cx));
+            library.confirm_rename(window, cx);
+        });
+    }
+
+    /// A snapshot holds the vault's lock from reading the exclusions to its last copy. An
+    /// excluded note renamed meanwhile must not reach it under the new name: the rename is
+    /// refused while the lock is held, and the note stays where it is.
+    #[gpui::test]
+    async fn an_excluded_note_is_not_renamed_into_a_running_snapshot(cx: &mut TestAppContext) {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().canonicalize().expect("real path");
+        let (data, vault, runs) = (root.join("data"), root.join("vault"), root.join("runs"));
+        for folder in [&data, &vault, &runs] {
+            std::fs::create_dir_all(folder).expect("folder");
+        }
+        std::fs::write(vault.join("Segredo.md"), "segredo\n").expect("note");
+        std::fs::write(vault.join("Fica.md"), "fica\n").expect("note");
+        let (library, mut cx) = library_of(cx, &data, &vault).await;
+        select(&library, &mut cx, "Segredo");
+        library.update(&mut cx, |library, cx| library.toggle_excluded(cx));
+        assert!(settle(&mut cx, 500, |_| PathList::agent_exclude(&vault)
+            .contains("Segredo.md")));
+
+        // The snapshot starts: it takes the lock and reads what is excluded.
+        let lock = VaultLock::acquire(&vault).expect("the snapshot's lock");
+        let listed = library.read_with(&cx, |library, _| library.excluded());
+        let exclude = ExcludeSet::new(
+            PathList::agent_exclude_checked(&vault)
+                .expect("list")
+                .paths()
+                .map(str::to_owned)
+                .chain(listed)
+                .map(|path| RelPath::new(&path).expect("relative")),
+        );
+
+        rename_selected(&library, &mut cx, "Aberta");
+        let moved = vault.join("Aberta.md");
+        settle(&mut cx, 50, |_| moved.exists());
+
+        let (run, _) = RunWorkspace::from_vault(&runs, "b1", &vault, &Scope::Vault, &exclude)
+            .expect("snapshot");
+        drop(lock);
+        assert!(
+            !run.snapshot_dir().join("Aberta.md").exists(),
+            "the excluded note reached the snapshot under its new name"
+        );
+        assert!(!run.snapshot_dir().join("Segredo.md").exists());
+        assert!(run.snapshot_dir().join("Fica.md").exists());
+        assert!(vault.join("Segredo.md").exists(), "the refused rename left it");
+
+        // With the lock free, the rename goes, and the exclusion follows it on disk.
+        rename_selected(&library, &mut cx, "Aberta");
+        assert!(settle(&mut cx, 500, |_| {
+            let excluded = PathList::agent_exclude(&vault);
+            moved.exists() && excluded.contains("Aberta.md") && !excluded.contains("Segredo.md")
+        }));
+    }
+
+    /// The Trash keeps no record of a note's folder, so a note restored from it lands at the
+    /// vault's top: an excluded note must stay excluded there.
+    #[gpui::test]
+    async fn an_excluded_note_restored_from_the_trash_stays_excluded(cx: &mut TestAppContext) {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().canonicalize().expect("real path");
+        let (data, vault) = (root.join("data"), root.join("vault"));
+        std::fs::create_dir_all(&data).expect("data");
+        std::fs::create_dir_all(vault.join("Pasta")).expect("vault");
+        std::fs::write(vault.join("Pasta/Segredo.md"), "segredo\n").expect("note");
+        let (library, mut cx) = library_of(cx, &data, &vault).await;
+        select(&library, &mut cx, "Segredo");
+        library.update(&mut cx, |library, cx| library.toggle_excluded(cx));
+        assert!(settle(&mut cx, 500, |_| PathList::agent_exclude(&vault)
+            .contains("Pasta/Segredo.md")));
+
+        library.update_in(&mut cx, |library, window, cx| {
+            library.trash_selected(window, cx)
+        });
+        assert!(settle(&mut cx, 500, |_| !vault
+            .join("Pasta/Segredo.md")
+            .exists()));
+        library.update(&mut cx, |library, cx| library.toggle_trash(cx));
+        library.update_in(&mut cx, |library, window, cx| {
+            library.open_row(0, window, cx)
+        });
+        let back = vault.join("Segredo.md");
+        assert!(settle(&mut cx, 500, |_| back.exists()), "restored");
+        assert!(
+            settle(&mut cx, 100, |_| PathList::agent_exclude(&vault)
+                .contains("Segredo.md")),
+            "the restored note lost its exclusion: {:?}",
+            PathList::agent_exclude(&vault).paths().collect::<Vec<_>>()
+        );
+    }
+}

@@ -2162,4 +2162,107 @@ mod tests {
         assert_eq!(entry.rel_path, "Mapa.md");
         assert_eq!(entry.content_sha256, sha256_hex(b"Conte\xc3\xbado\n"));
     }
+
+    /// Another holder has the vault's lock when the import first asks for it; `meanwhile` runs
+    /// then, before the import waits, with that holder's lock.
+    fn when_the_import_waits(root: &Path, meanwhile: impl FnOnce(&VaultLock) + 'static) {
+        let held = VaultLock::acquire(root).expect("the other holder's lock");
+        crate::meta::on_vault_lock_wait(move || {
+            meanwhile(&held);
+            drop(held);
+        });
+    }
+
+    #[test]
+    fn an_exclusion_added_before_the_import_locks_reaches_the_renamed_copy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let mut note = raw_note("late-1", "Diario", "", "<p>Particular</p>");
+        import_notes(
+            &vault,
+            std::slice::from_ref(&note),
+            ImportOptions::default(),
+        )
+        .expect("first import");
+        let root = dir.path().to_path_buf();
+        when_the_import_waits(dir.path(), move |lock| {
+            let mut exclude = PathList::agent_exclude_checked(&root).expect("exclude list");
+            exclude.set("Diario.md", true);
+            exclude.save_locked(lock).expect("the user excludes the original");
+        });
+
+        note.title = "Diario novo".to_owned();
+        note.modified_ms += 1_000;
+        import_notes(&vault, &[note], ImportOptions::default()).expect("second import");
+
+        assert!(dir.path().join("Diario novo.md").exists());
+        let exclude = PathList::agent_exclude_checked(dir.path()).expect("exclude list");
+        assert!(
+            exclude.contains("Diario novo.md"),
+            "the renamed copy lost the exclusion added before the lock: {:?}",
+            exclude.paths().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn two_imports_planned_from_one_map_keep_both_entries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        let held = VaultLock::acquire(&root).expect("the lock, held while both wait");
+        let (waiting, waited) = std::sync::mpsc::channel();
+        let start = |id: &'static str, title: &'static str| {
+            let (root, waiting) = (root.clone(), waiting.clone());
+            std::thread::spawn(move || {
+                crate::meta::on_vault_lock_wait(move || waiting.send(()).expect("signal"));
+                let vault = Vault::open(&root).expect("open vault");
+                import_notes(
+                    &vault,
+                    &[raw_note(id, title, "", "<p>Texto</p>")],
+                    ImportOptions::default(),
+                )
+            })
+        };
+        let first = start("one-1", "Primeira");
+        waited
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the first import waits for the lock");
+        let second = start("two-1", "Segunda");
+        waited
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the second import waits for the lock");
+        drop(held);
+        first.join().expect("first").expect("first import");
+        second.join().expect("second").expect("second import");
+
+        let map = load_import_map(&root).expect("map");
+        assert!(
+            map.contains_key("one-1") && map.contains_key("two-1"),
+            "an import dropped the other's map entries: {:?}",
+            map.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// ENOTSUP, as the system answers an exclusive rename on a volume without one.
+    #[cfg(target_os = "macos")]
+    const ENOTSUP: std::ffi::c_int = 45;
+    #[cfg(target_os = "linux")]
+    const ENOTSUP: std::ffi::c_int = 95;
+
+    #[test]
+    fn a_new_note_on_a_volume_without_exclusive_rename_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        safe_save::fault::fail_next(safe_save::fault::Point::Publish, ENOTSUP);
+
+        let result = import_notes(
+            &vault,
+            &[raw_note("nx-1", "Nova", "", "<p>Texto</p>")],
+            ImportOptions::default(),
+        );
+        assert!(
+            result.is_err(),
+            "the note was published by a rename that could replace a file"
+        );
+        assert!(!dir.path().join("Nova.md").exists());
+    }
 }
