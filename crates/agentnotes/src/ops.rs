@@ -576,4 +576,36 @@ mod tests {
             back.excluded.paths().collect::<Vec<_>>()
         );
     }
+
+    /// What a move carries an exclusion for (`PathList::covers`, in notes_core) and what a
+    /// snapshot leaves out (`ExcludeSet`, in run_workspace) are one rule written twice, the
+    /// crates sharing no code: they must agree.
+    #[test]
+    fn a_move_and_a_snapshot_agree_on_what_is_excluded() {
+        use run_workspace::{ExcludeSet, RelPath};
+
+        let dir = tempfile::tempdir().expect("dir");
+        let mut list = PathList::agent_exclude_checked(dir.path()).expect("list");
+        for path in ["Pasta", "Outra/Nota.md"] {
+            list.set(path, true);
+        }
+        let rel = |path: &str| RelPath::new(path).expect("path");
+        let set = ExcludeSet::new(list.paths().map(rel));
+        for path in [
+            "Pasta",
+            "Pasta/a.md",
+            "Pasta/Sub/b.md",
+            "Pastas/a.md",
+            "Outra",
+            "Outra/Nota.md",
+            "Outra/Nota.md.bak",
+            "a.md",
+        ] {
+            assert_eq!(
+                list.covers(dir.path(), path),
+                set.contains(&rel(path)),
+                "{path}"
+            );
+        }
+    }
 }

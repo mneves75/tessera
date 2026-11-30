@@ -577,9 +577,12 @@ impl Library {
                     log::warn!("{error}");
                 }
             }
-            // The operation moved the exclusions with the note, under the vault's lock.
+            // The operation moved the exclusions with the note, under the vault's lock. The list on
+            // disk is the truth (every change to it is saved at once or undone), and it may have
+            // changed since the operation saved it; it is read again, the operation's own list
+            // standing in only when the file cannot be read.
             if let Some(excluded) = done.excluded {
-                notes.excluded = excluded;
+                notes.excluded = PathList::agent_exclude_checked(notes.vault.root()).unwrap_or(excluded);
             }
             if let Some((from, to)) = &done.renamed
                 && let (Some(from), Some(to)) = (relative(from), relative(to))

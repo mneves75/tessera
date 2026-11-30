@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::MetadataExt as _;
@@ -92,7 +92,8 @@ impl VaultLock {
 /// agents carried along. While a snapshot, an import or a list save holds the lock, [`begin`]
 /// is [`MetaError::Busy`] and the move does not happen. For an excluded note, [`cover`] lists the
 /// destination before the move, so no snapshot ever finds the note at an unlisted path, and
-/// [`finish`] drops the old path after it.
+/// [`finish`] drops the old path after it. A note is excluded as a snapshot sees it
+/// ([`PathList::covers`]): listed, in a listed folder, or listed under another spelling.
 ///
 /// [`begin`]: NoteMove::begin
 /// [`cover`]: NoteMove::cover
@@ -111,7 +112,7 @@ impl NoteMove {
     pub fn begin(root: &Path, from: &str) -> Result<NoteMove, MetaError> {
         let lock = VaultLock::try_acquire(root)?;
         let list = PathList::agent_exclude_checked(root)?;
-        let excluded = list.contains(from) || excluded_as_another_name(root, &list, from);
+        let excluded = list.covers(root, from);
         Ok(NoteMove {
             lock,
             list,
@@ -133,11 +134,12 @@ impl NoteMove {
         self.list.save_locked(&self.lock)
     }
 
-    /// After the move: drops the old path from the list, and returns the list as saved. When the
-    /// drop fails, the old path stays excluded, which keeps no note in, and the error comes with
-    /// the list as it was.
+    /// After the move: drops the old path from the list when it is listed as such (a folder or
+    /// another spelling that covered it stays), and returns the list as saved. When the drop
+    /// fails, the old path stays excluded, which keeps no note in, and the error comes with the
+    /// list as it was.
     pub fn finish(mut self) -> (PathList, Result<(), MetaError>) {
-        if !self.excluded {
+        if !self.list.contains(&self.from) {
             return (self.list, Ok(()));
         }
         let before = self.list.clone();
@@ -294,6 +296,30 @@ impl PathList {
         self.paths.iter().map(String::as_str)
     }
 
+    /// Whether a snapshot of the vault at `root` leaves `rel_path` out, by the rule
+    /// `run_workspace`'s walk applies (`Excluded::contains` in its snapshot): an entry is
+    /// `rel_path` or a folder it lies in, as spelled or as the entry on disk, so on a volume that
+    /// ignores case "pasta" in the list covers "Pasta/a.md". Entries are looked up without
+    /// following a link there; one that names nothing covers nothing.
+    pub fn covers(&self, root: &Path, rel_path: &str) -> bool {
+        let places = || {
+            rel_path
+                .match_indices('/')
+                .map(|(at, _)| &rel_path[..at])
+                .chain([rel_path])
+        };
+        if places().any(|place| self.contains(place)) {
+            return true;
+        }
+        let entry = |rel: &str| {
+            fs::symlink_metadata(root.join(rel))
+                .ok()
+                .map(|found| (found.dev(), found.ino()))
+        };
+        let listed: HashSet<_> = self.paths().filter_map(entry).collect();
+        !listed.is_empty() && places().filter_map(entry).any(|place| listed.contains(&place))
+    }
+
     /// Writes the list through `safe_save`, creating `.agentnotes/` when needed, under the
     /// vault's lock ([`MetaError::Busy`] while another holds it). A link at `.agentnotes` or at
     /// the file is refused, never written through: a vault can come from anyone, and a link there
@@ -355,23 +381,6 @@ impl PathList {
         self.changes.clear();
         Ok(())
     }
-}
-
-/// Whether an entry of `exclude` names the file at `rel_path` under another spelling: on a
-/// volume that ignores case, "diario.md" in the list is the "Diario.md" an import or a rename met. Both are
-/// looked up without following links, and only a regular file at `rel_path` counts.
-pub(crate) fn excluded_as_another_name(root: &Path, exclude: &PathList, rel_path: &str) -> bool {
-    let identity = |rel: &str| {
-        fs::symlink_metadata(root.join(rel))
-            .ok()
-            .map(|found| (found.dev(), found.ino(), found.is_file()))
-    };
-    let Some((dev, ino, true)) = identity(rel_path) else {
-        return false;
-    };
-    exclude
-        .paths()
-        .any(|listed| identity(listed).is_some_and(|(d, i, _)| (d, i) == (dev, ino)))
 }
 
 /// `.agentnotes` in the vault at `root`, opened without following a link there.

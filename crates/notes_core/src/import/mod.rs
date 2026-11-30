@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use unicode_normalization::UnicodeNormalization as _;
 
-use crate::meta::{excluded_as_another_name, json_failure};
+use crate::meta::json_failure;
 use crate::{
     MAX_NAME_BYTES, MetaError, NOTE_READ_LIMIT, PathList, Vault, VaultLock, check_name,
     scan_secrets,
@@ -488,7 +488,9 @@ pub fn import_notes(
                 } else {
                     agent_exclude.set(&rel_path, true);
                 }
-            } else if excluded_as_another_name(root, &agent_exclude, &prev.rel_path) {
+            } else if agent_exclude.covers(root, &prev.rel_path) {
+                // In an excluded folder, or listed under another spelling: the new place is
+                // listed as such, and what covered the old one stays.
                 agent_exclude.set(&rel_path, true);
             }
         }
