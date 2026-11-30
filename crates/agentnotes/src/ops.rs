@@ -609,7 +609,11 @@ mod tests {
             ("Livre.md", false),
         ] {
             assert_eq!(report.excluded.contains(&rel(path)), excluded, "snapshot: {path}");
-            assert_eq!(list.covers(&vault, path), excluded, "move: {path}");
+            assert_eq!(
+                list.covers(&vault, path).expect("lookup"),
+                excluded,
+                "move: {path}"
+            );
         }
     }
 

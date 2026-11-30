@@ -488,7 +488,7 @@ pub fn import_notes(
                 } else {
                     agent_exclude.set(&rel_path, true);
                 }
-            } else if agent_exclude.covers(root, &prev.rel_path) {
+            } else if agent_exclude.covers(root, &prev.rel_path)? {
                 // In an excluded folder, or listed under another spelling: the new place is
                 // listed as such, and what covered the old one stays.
                 agent_exclude.set(&rel_path, true);

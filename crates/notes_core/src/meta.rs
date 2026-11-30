@@ -36,6 +36,10 @@ pub enum MetaError {
     Busy,
     #[error("“{0}” não pode entrar na lista de exclusões.")]
     NotListable(String),
+    /// What an exclusion names could not be looked up, so what it leaves out is unknown. The
+    /// path is left out: it may be a note's title.
+    #[error("Uma exclusão dos agentes não pôde ser consultada: {0}")]
+    Lookup(String),
     #[error(transparent)]
     Save(#[from] SaveError),
 }
@@ -112,7 +116,7 @@ impl NoteMove {
     pub fn begin(root: &Path, from: &str) -> Result<NoteMove, MetaError> {
         let lock = VaultLock::try_acquire(root)?;
         let list = PathList::agent_exclude_checked(root)?;
-        let excluded = list.covers(root, from);
+        let excluded = list.covers(root, from)?;
         Ok(NoteMove {
             lock,
             list,
@@ -300,8 +304,9 @@ impl PathList {
     /// `run_workspace`'s walk applies (`Excluded::contains` in its snapshot): an entry is
     /// `rel_path` or a folder it lies in, as spelled or as the entry on disk, so on a volume that
     /// ignores case "pasta" in the list covers "Pasta/a.md". Entries are looked up without
-    /// following a link there; one that names nothing covers nothing.
-    pub fn covers(&self, root: &Path, rel_path: &str) -> bool {
+    /// following a link there; one that names nothing covers nothing. Any other failed lookup is
+    /// an error, as the snapshot refuses it, since what the entry covers is then unknown.
+    pub fn covers(&self, root: &Path, rel_path: &str) -> Result<bool, MetaError> {
         let places = || {
             rel_path
                 .match_indices('/')
@@ -309,18 +314,33 @@ impl PathList {
                 .chain([rel_path])
         };
         if places().any(|place| self.contains(place)) {
-            return true;
+            return Ok(true);
         }
-        let entry = |rel: &str| {
-            fs::symlink_metadata(root.join(rel))
-                .ok()
-                .map(|found| (found.dev(), found.ino()))
+        let entry = |rel: &str| match fs::symlink_metadata(root.join(rel)) {
+            Ok(found) => Ok(Some((found.dev(), found.ino()))),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(MetaError::Lookup(error.to_string())),
         };
-        let listed: HashSet<_> = self.paths().filter_map(entry).collect();
-        !listed.is_empty()
-            && places()
-                .filter_map(entry)
-                .any(|place| listed.contains(&place))
+        let mut listed = HashSet::new();
+        for path in self.paths() {
+            listed.extend(entry(path)?);
+        }
+        if listed.is_empty() {
+            return Ok(false);
+        }
+        for place in places() {
+            if entry(place)?.is_some_and(|place| listed.contains(&place)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Writes the list through `safe_save`, creating `.agentnotes/` when needed, under the
