@@ -1,7 +1,8 @@
 //! A write made to fail on purpose, for the tests of the crates that call this one: their own
 //! handling of an error only a failing system call gives (a folder sync after publication, a
 //! volume without an exclusive rename) is otherwise out of their reach. It can only make a write
-//! fail, once, on the thread that asked; nothing arms it outside a test.
+//! fail, once, on the thread that asked. It is built only into this crate's tests and with the
+//! `fault` feature, which only the callers' `[dev-dependencies]` turn on.
 
 use std::cell::Cell;
 use std::ffi::c_int;

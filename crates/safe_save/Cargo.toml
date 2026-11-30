@@ -9,6 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The writer fault hook (`safe_save::fault`), for the tests of the crates that call this one.
+fault = []
+
 [dependencies]
 libc.workspace = true
 thiserror.workspace = true

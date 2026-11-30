@@ -8,6 +8,7 @@
 //!
 //! The writer receives the final bytes; encoding conversion happens before it.
 
+#[cfg(any(test, feature = "fault"))]
 #[doc(hidden)]
 pub mod fault;
 #[cfg(target_os = "macos")]
@@ -357,6 +358,7 @@ pub(crate) struct Seams<'a> {
 
 impl Seams<'_> {
     fn at(&mut self, step: Step) -> Result<(), c_int> {
+        #[cfg(any(test, feature = "fault"))]
         fault::at(step)?;
         match self.step.as_mut() {
             Some(hook) => hook(step),
