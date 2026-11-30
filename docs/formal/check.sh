@@ -8,7 +8,9 @@
 # EVERYSTATE names the binary (default: everystate on PATH); it must be the published 0.4.1. Install it
 # once, with network access, into the git-ignored .scratch/tools of the main checkout:
 #   npm install --prefix .scratch/tools everystate@0.4.1
-# It runs a prebuilt native binary and needs no network after that. The binary must also match the
+# EVERYSTATE is then the native binary, not npm's .bin launcher (init.sh sets it):
+#   .scratch/tools/node_modules/everystate/native/darwin-<arm64|x64>/everystate
+# It needs no network after that. The binary must also match the
 # sha256 of the macOS build in the registry's everystate-0.4.1.tgz (dist.integrity sha512-edqnuj…).
 # Exit 0 when every line matches.
 set -u
@@ -24,6 +26,7 @@ want_sha="da95d9decfa5f291ffad0eeeb70e9f573fe040d8c3b4c4c98d4aba7c52fe4cf3
 got_sha=$(shasum -a 256 "$(command -v "$bin")" | cut -d' ' -f1)
 if ! printf '%s\n' "$want_sha" | grep -qx "$got_sha"; then
   echo "needs the published macOS build of $want_version; $bin has sha256 $got_sha" >&2
+  echo "set EVERYSTATE to .scratch/tools/node_modules/everystate/native/darwin-<arm64|x64>/everystate" >&2
   exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
