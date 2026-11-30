@@ -97,6 +97,9 @@ struct Rebaseline {
     path: RelPath,
     before: Option<Vec<u8>>,
     after: Option<String>,
+    /// Desfazer has settled the snapshot's file (put back, or left as the agent changed it since):
+    /// another try only finishes the baseline.
+    snapshot_done: bool,
 }
 
 enum Outcome {
@@ -421,6 +424,7 @@ impl RunWorkspace {
                 path: change.path.clone(),
                 before: change.old.clone(),
                 after: change.new.as_deref().map(hash),
+                snapshot_done: false,
             });
             if let Err(error) = self.set_baseline(&change.path, change.new.as_deref()) {
                 return Err(bookkeeping(error, report));
@@ -513,11 +517,15 @@ impl RunWorkspace {
             }
             undo.steps.pop();
         }
-        while let Some(rebaseline) = undo.baselines.last() {
+        // The snapshot's file, then the baseline, each once; the manifest last, then `pending`.
+        while let Some(rebaseline) = undo.baselines.last_mut() {
             if self.baseline_hash(&rebaseline.path) == rebaseline.after.as_ref() {
-                if self.snapshot_hash(&rebaseline.path) == rebaseline.after {
+                if !rebaseline.snapshot_done
+                    && self.snapshot_hash(&rebaseline.path) == rebaseline.after
+                {
                     self.set_snapshot_file(&rebaseline.path, rebaseline.before.as_deref())?;
                 }
+                rebaseline.snapshot_done = true;
                 self.set_baseline(&rebaseline.path, rebaseline.before.as_deref())?;
             }
             undo.baselines.pop();

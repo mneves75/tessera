@@ -60,7 +60,8 @@ pub(crate) enum Race {
     Prune,
     /// A baseline file Descartar puts back, before it is written.
     Restore,
-    /// A snapshot file being rewritten, between removing the old entry and writing the new one.
+    /// A snapshot file being rewritten, at the name its new bytes are staged under, before they
+    /// are written there.
     Rewrite,
     /// A vault file the walk found, before the snapshot copies it.
     Copy,
@@ -456,7 +457,8 @@ impl RunWorkspace {
     }
 
     /// Writes `file` in the snapshot as `bytes` (`None`: removes it), through descriptors from the
-    /// run folder: a link on the way fails, a link at the name is removed, never written through.
+    /// run folder: a link on the way fails, a link at the name is replaced, never written through.
+    /// New bytes are staged beside the file and renamed over it, so a failure leaves the old file.
     pub(crate) fn set_snapshot_file(
         &self,
         file: &RelPath,
@@ -464,18 +466,25 @@ impl RunWorkspace {
     ) -> Result<(), Error> {
         let roots = self.run_root();
         let target = self.snapshot_dir().join(file.as_str());
-        match within::remove_file(&roots, &target) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(io_error(&target)(error));
-            }
-            _ => {}
+        let ok_if_absent = |error: io::Error, path: &Path| match error.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(io_error(path)(error)),
+        };
+        let Some(bytes) = bytes else {
+            return within::remove_file(&roots, &target).or_else(|error| ok_if_absent(error, &target));
+        };
+        if let Some(parent) = target.parent() {
+            within::create_dir_all(&roots, parent).map_err(io_error(parent))?;
         }
-        race(Race::Rewrite, &target);
-        if let Some(bytes) = bytes {
-            if let Some(parent) = target.parent() {
-                within::create_dir_all(&roots, parent).map_err(io_error(parent))?;
-            }
-            within::copy_into(&roots, &target, bytes, false, false).map_err(io_error(&target))?;
+        // A hidden name, which no `RelPath` is: never another snapshot file, and never walked.
+        let staged = target.with_file_name(".snapshot.tmp");
+        within::remove_file(&roots, &staged).or_else(|error| ok_if_absent(error, &staged))?;
+        race(Race::Rewrite, &staged);
+        if let Err(error) = within::copy_into(&roots, &staged, bytes, false, false)
+            .and_then(|()| within::rename(&roots, &staged, &target, true, false, false))
+        {
+            let _ = within::remove_file(&roots, &staged);
+            return Err(io_error(&target)(error));
         }
         Ok(())
     }
