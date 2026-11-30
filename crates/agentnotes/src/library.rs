@@ -94,6 +94,8 @@ struct Done {
     close: bool,
     /// The exclusion list as the operation saved it, under the vault's lock.
     excluded: Option<PathList>,
+    /// What the window says once the operation is taken in.
+    notice: Option<String>,
 }
 
 /// An editor showing a note: its pane, its item and its buffer.
@@ -442,6 +444,9 @@ impl Library {
                 changed: vec![to.clone()],
                 open: Some(to),
                 excluded: Some(excluded),
+                notice: Some(
+                    "A nota restaurada fica fora dos agentes até você incluí-la de novo.".to_owned(),
+                ),
                 ..Done::default()
             })
         });
@@ -614,6 +619,9 @@ impl Library {
                         .detach_and_log_err(cx);
                 });
             }
+        }
+        if let Some(message) = done.notice {
+            self.notice(message, cx);
         }
         self.update_rows(cx);
     }
@@ -1286,6 +1294,13 @@ mod tests {
         safe_save::trash_bound_into(&note, &binding, &trash).expect("Aplicar's deletion");
 
         let (library, mut cx) = library_of(cx, &data, &vault).await;
+        let notices = |cx: &mut VisualTestContext| {
+            library.read_with(cx, |library, cx| {
+                let workspace = library.workspace.upgrade().expect("workspace");
+                workspace.read(cx).notification_ids().len()
+            })
+        };
+        let before = notices(&mut cx);
         library.update(&mut cx, |library, cx| library.toggle_trash(cx));
         library.update_in(&mut cx, |library, window, cx| {
             library.open_row(0, window, cx)
@@ -1293,6 +1308,11 @@ mod tests {
         let back = vault.join("Segredo.md");
         assert!(settle(&mut cx, 500, |_| back.exists()), "restored");
         settle(&mut cx, 20, |_| false);
+        assert_eq!(
+            notices(&mut cx),
+            before + 1,
+            "the window says the note stays out of agents"
+        );
         assert!(
             PathList::agent_exclude_checked(&vault)
                 .expect("list")

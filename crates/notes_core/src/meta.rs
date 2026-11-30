@@ -128,7 +128,17 @@ impl NoteMove {
     /// When the note is excluded, saves the list with `to` excluded too. Call it before the note
     /// moves to `to`, and leave the note where it is when it fails.
     pub fn cover(&mut self, to: &str) -> Result<(), MetaError> {
-        if !self.excluded || self.list.contains(to) {
+        if !self.excluded {
+            return Ok(());
+        }
+        self.exclude(to)
+    }
+
+    /// Saves the list with `to` excluded, whether the note is or not: for a move whose note may
+    /// have lost its exclusion before, as one coming back from the Trash. Call it before the note
+    /// moves to `to`, and leave the note where it is when it fails.
+    pub fn exclude(&mut self, to: &str) -> Result<(), MetaError> {
+        if self.list.contains(to) {
             return Ok(());
         }
         self.list.set(to, true);

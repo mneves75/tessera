@@ -316,7 +316,9 @@ pub fn trashed_notes(vault: &Path) -> Result<Vec<PathBuf>, String> {
 
 /// Moves `trashed` (a note in the vault's Trash) back to the vault's top folder under its own
 /// name, refusing a taken name. The Trash keeps no record of the old folder, so a note restored
-/// after its undo is gone lands at the top; undo still puts it back where it was.
+/// after its undo is gone lands at the top; undo still puts it back where it was. Nor does it
+/// keep one of the note's exclusion (a run's Aplicar trashes without one), so the note's new
+/// place is excluded, under the vault's lock, before it moves.
 pub fn restore(fs: &NotesFs, vault: &Path, trashed: &Path) -> Result<Moved, String> {
     let folder = vault.join(TRASH);
     if trashed.parent() != Some(folder.as_path()) {
@@ -326,8 +328,21 @@ pub fn restore(fs: &NotesFs, vault: &Path, trashed: &Path) -> Result<Moved, Stri
         .file_name()
         .ok_or_else(|| "A nota do Lixo não tem nome.".to_owned())?;
     let to = vault.join(name);
-    let excluded = move_note(fs, vault, trashed, &to)?;
-    Ok(Moved { to, excluded })
+    let mut moving = begin_move(vault, &in_vault(vault, trashed)?)?;
+    // A taken name is refused before it is listed, which would exclude the note there.
+    match to.symlink_metadata() {
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Ok(_) => return Err(taken(&to)),
+        Err(error) => return Err(format!("A nota não pôde ser restaurada ({error}).")),
+    }
+    moving
+        .exclude(&in_vault(vault, &to)?)
+        .map_err(|error| not_moved(&error))?;
+    move_bound(fs, trashed, &to)?;
+    Ok(Moved {
+        to,
+        excluded: finish(moving),
+    })
 }
 
 #[cfg(test)]
@@ -484,10 +499,17 @@ mod tests {
             std::fs::read_to_string(vault.join(&name)).expect("kept"),
             "outra"
         );
+        let listed = |vault: &Path| {
+            PathList::agent_exclude_checked(vault)
+                .expect("list")
+                .contains(&name.to_string_lossy())
+        };
+        assert!(!listed(&vault), "the note holding the name was excluded");
         std::fs::remove_file(vault.join(&name)).expect("free the name");
 
         let back = restore(&fs, &vault, &trashed.at).expect("restore").to;
         assert_eq!(back, vault.join(&name));
+        assert!(listed(&vault), "a restored note comes back excluded");
         assert_eq!(std::fs::read_to_string(&back).expect("restored"), "ida");
         assert_eq!(trashed_notes(&vault), Ok(Vec::new()));
     }
