@@ -22,7 +22,7 @@ search and formats do not change.
     new `tessera_features` crate.
   - Apple Notes import on macOS writes Markdown with an idempotent map, skips the account's
     Recently Deleted folder, keeps notes that look like they hold a secret from agents, and
-    reports counts and hashes only.
+    reports counts, folder names and hashes, never titles or note text.
   - Ajustes, Histórico de versões, the Lixo, `agentnotes://` routes and an `agentnotes` command line.
   - `crates/agentnotes/bundle.sh [--install]` builds `Agents Notes.app`.
 - **ACP agents** (`agent_panel`, `run_workspace`, vendored `agent_servers` as patch 11): Claude,
@@ -43,7 +43,7 @@ search and formats do not change.
   returns `Saved`, whose `unsynced` carries a folder `fsync` error that came after the rename.
 - **`notes_core`**: vault scan, index, search, wikilinks, pins, the secret scanner, the vault lock
   and the importer.
-- The security model, its proofs and 33 known residuals are in
+- The security model, its proofs and 39 known residuals are in
   [docs/SECURITY.md](docs/SECURITY.md).
 
 Known gaps against the plan's requirements (`docs/specs/agentnotes/plan.md`, R6–R11):
