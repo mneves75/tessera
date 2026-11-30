@@ -884,9 +884,8 @@ mod tests {
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.activate_item(&first, true, true, window, cx);
         });
-        let panel = cx.update(|window, cx| {
-            cx.new(|cx| FindPanel::new(workspace.downgrade(), window, cx))
-        });
+        let panel =
+            cx.update(|window, cx| cx.new(|cx| FindPanel::new(workspace.downgrade(), window, cx)));
         panel.update_in(cx, |panel, window, cx| panel.set_query("a", window, cx));
         panel.update(cx, |panel, cx| panel.mark_all(cx));
         assert_eq!(panel.read_with(cx, |p, _| p.marks().to_vec()), [0..1, 4..5]);
