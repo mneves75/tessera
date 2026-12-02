@@ -1,0 +1,6 @@
+# cfg spec expected-exit (0 holds, 12 invariant violated)
+VaultMove.cfg            VaultMove.tla 0
+VaultMoveAsShipped.cfg   VaultMove.tla 12
+VaultMoveNoRollback.cfg  VaultMove.tla 12
+MutNoLock.cfg            VaultMove.tla 12
+MutNoPreCover.cfg        VaultMove.tla 12

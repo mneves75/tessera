@@ -1,0 +1,4 @@
+%_N_MAIN_MPF
+G0 X0 ; note
+%_N_SUB1_SPF
+M17

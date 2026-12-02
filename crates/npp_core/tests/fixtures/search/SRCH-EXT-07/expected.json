@@ -1,0 +1,16 @@
+{
+  "id": "SRCH-EXT-07",
+  "rule": "SRCH-EXT-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:192-197",
+  "why": "\\d999 is 999 as one unit, U+03E7",
+  "checks": [
+    {
+      "kind": "extended",
+      "query": "\\d999",
+      "units": [
+        999
+      ]
+    }
+  ]
+}

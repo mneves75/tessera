@@ -1,0 +1,48 @@
+{
+  "id": "SRCH-ALL-04",
+  "rule": "SRCH-ALL-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3378-3410, :3593-3830",
+  "why": "in selection overrides wrap; a match ending exactly at the range end is processed and ends the loop",
+  "checks": [
+    {
+      "kind": "replace_all",
+      "text": "a a a",
+      "query": "a",
+      "replacement": "b",
+      "options": {
+        "wrap": true,
+        "in_selection": true
+      },
+      "selection": [
+        2,
+        5
+      ],
+      "result": "a b b",
+      "count": 2,
+      "selection_after": [
+        2,
+        5
+      ]
+    },
+    {
+      "kind": "replace_all",
+      "text": "aaaa",
+      "query": "aa",
+      "replacement": "b",
+      "options": {
+        "in_selection": true
+      },
+      "selection": [
+        1,
+        3
+      ],
+      "result": "aba",
+      "count": 1,
+      "selection_after": [
+        1,
+        2
+      ]
+    }
+  ]
+}

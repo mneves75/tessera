@@ -1,0 +1,24 @@
+{
+  "id": "SRCH-MARK-06",
+  "rule": "SRCH-ALL-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3507-3511, :3549-3555",
+  "why": "a blank Find what returns before Purge for each search clears anything: the marks and bookmarks stay, nothing is counted",
+  "checks": [
+    {
+      "kind": "mark",
+      "text": "cat\ncat",
+      "query": "",
+      "options": {},
+      "selection": [0, 0],
+      "purge": true,
+      "bookmark_line": true,
+      "marks_before": [[0, 3]],
+      "bookmarks_before": [0],
+      "count": 0,
+      "marks": [[0, 3]],
+      "bookmarks": [0],
+      "empty_found": false
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{"msg":"hand-derived from crates/safe_save/src/tests.rs:657-671 (k7_5), write_atomically_with, no backup","state":{"pc":"resolve","docName":"old","result":"none"}}
+{"action":"Resolve","state":{"pc":"validate"}}
+{"action":"Validate","state":{"pc":"stage"}}
+{"action":"Stage","state":{"pc":"recheck","dStage":{"doc":"new","keep":false}}}
+{"action":"Recheck","state":{"pc":"swap"}}
+{"msg":"hook at Step::Swap renames racer.new over doc.txt","action":"RacerReplace","state":{"docName":"racer"}}
+{"action":"Swap","state":{"docName":"new","displaced":"racer","pc":"checkSwap"}}
+{"msg":"swapped-out entry is not the bound file: undo; Err(FileChangedOnDisk); entries == [doc.txt]","action":"CheckSwap","state":{"docName":"racer","result":"err","pc":"done","dStage":{"doc":"none","keep":false}}}

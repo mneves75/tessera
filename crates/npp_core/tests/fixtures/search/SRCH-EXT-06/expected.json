@@ -1,0 +1,16 @@
+{
+  "id": "SRCH-EXT-06",
+  "rule": "SRCH-EXT-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:187-189",
+  "why": "\\u with 4 hex digits",
+  "checks": [
+    {
+      "kind": "extended",
+      "query": "\\u20AC",
+      "units": [
+        8364
+      ]
+    }
+  ]
+}

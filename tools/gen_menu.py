@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Generate crates/npp_core/src/menu_table.rs from Notepad++ v8.9.9's main menu.
+
+Source: PowerEditor/src/Notepad_plus.rc (menu IDR_M30_MENU) and the IDM values in
+PowerEditor/src/menuCmdID.h, read from the upstream reference clone in .scratch/upstream/npp.
+
+Two choices copy what Notepad++ does when it builds the menu bar:
+- The .rc has two Language menus; Notepad++ keeps the compact one (letters as submenus) because
+  `_isLangMenuCompact` defaults to true (Parameters.h:813) and removes the other
+  (Notepad_plus.cpp:279-281). The flat one is written as FLAT_LANGUAGE_MENU, for
+  `langMenuCompact="no"`.
+- The items after the Help menu (the tab bar's new, list and close buttons drawn in the Windows
+  menu bar) are not menus and are left out.
+
+usage: tools/gen_menu.py [--check] [--npp DIR]
+  --check  exit 1 when the checked-in file differs from what would be generated.
+"""
+import argparse
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+OUTPUT = ROOT / "crates/npp_core/src/menu_table.rs"
+TAG = "v8.9.9"
+
+
+def parse_defines(header):
+    raw = {}
+    for line in header.read_text(encoding="utf-8", errors="replace").splitlines():
+        match = re.match(r"\s*#define\s+(\w+)\s+(.+?)\s*(//.*)?$", line)
+        if match:
+            raw[match.group(1)] = match.group(2).strip()
+    values = {}
+
+    def evaluate(name, seen=()):
+        if name in values:
+            return values[name]
+        if name not in raw or name in seen:
+            raise KeyError(name)
+        expression = raw[name]
+        terms = re.fullmatch(r"\(?\s*(\w+)\s*(?:\+\s*(\w+))?\s*\)?", expression)
+        if not terms:
+            raise KeyError(name)
+        total = 0
+        for term in filter(None, terms.groups()):
+            total += int(term, 0) if term[0].isdigit() else evaluate(term, seen + (name,))
+        values[name] = total
+        return total
+
+    return evaluate
+
+
+def parse_menu(rc_text):
+    lines = rc_text.splitlines()
+    start = next(i for i, line in enumerate(lines) if re.match(r"IDR_M30_MENU\s+MENU\b", line))
+    root = []
+    stack = [root]
+    depth = 0
+    for line in lines[start + 1 :]:
+        text = line.strip()
+        if text == "BEGIN":
+            depth += 1
+            continue
+        if text == "END":
+            depth -= 1
+            if depth == 0:
+                break
+            stack.pop()
+            continue
+        popup = re.match(r'POPUP\s+"((?:[^"]|"")*)"', text)
+        if popup:
+            entry = ("popup", popup.group(1), [])
+            stack[-1].append(entry)
+            stack.append(entry[2])
+            continue
+        if re.match(r"MENUITEM\s+SEPARATOR\b", text):
+            stack[-1].append(("separator",))
+            continue
+        item = re.match(r'MENUITEM\s+"((?:[^"]|"")*)"\s*,\s*(\w+)(.*)$', text)
+        if item:
+            stack[-1].append(("item", item.group(1), item.group(2), item.group(3)))
+            continue
+        if text and not text.startswith("//"):
+            raise SystemExit(f"gen_menu: unexpected line in IDR_M30_MENU: {text!r}")
+    return root
+
+
+def clean(label):
+    label = label.replace('""', '"').split("\t")[0]
+    return re.sub(r"&(.)", r"\1", label)
+
+
+def select_menus(root):
+    menus = [entry for entry in root if entry[0] == "popup"]
+    help_index = next(i for i, entry in enumerate(menus) if clean(entry[1]) == "?")
+    del menus[help_index + 1 :]  # the tab bar's buttons, drawn in the Windows menu bar
+    languages = [i for i, entry in enumerate(menus) if clean(entry[1]) == "Language"]
+    if len(languages) != 2:
+        raise SystemExit(f"gen_menu: expected two Language menus, found {len(languages)}")
+    flat = menus.pop(languages[0])  # Notepad++ keeps the compact one by default
+    return menus, flat
+
+
+def rust_string(text):
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def render(entries, evaluate, indent, counter):
+    out = []
+    pad = "    " * indent
+    for entry in entries:
+        if entry[0] == "separator":
+            out.append(f"{pad}MenuEntry::Separator,")
+        elif entry[0] == "popup":
+            out.append(f"{pad}MenuEntry::Popup({rust_string(clean(entry[1]))}, &[")
+            out.extend(render(entry[2], evaluate, indent + 1, counter))
+            out.append(f"{pad}]),")
+        else:
+            _, label, name, _flags = entry
+            counter.append(name)
+            out.append(
+                f"{pad}MenuEntry::Item({rust_string(clean(label))}, CommandId {{ name: {rust_string(name)}, value: {evaluate(name)} }}),"
+            )
+    return out
+
+
+def generate(npp):
+    src = npp / "PowerEditor/src"
+    evaluate = parse_defines(src / "menuCmdID.h")
+    menus, flat = select_menus(parse_menu((src / "Notepad_plus.rc").read_text(encoding="utf-8", errors="replace")))
+    counter = []
+    body = render(menus, evaluate, 1, counter)
+    flat_body = render(flat[2], evaluate, 1, [])
+    return "\n".join(
+        [
+            f"// @generated by tools/gen_menu.py from Notepad++ {TAG} PowerEditor/src/Notepad_plus.rc",
+            "// (menu IDR_M30_MENU) and menuCmdID.h. Do not edit; run tools/gen_menu.py.",
+            "",
+            "use crate::menu::{CommandId, MenuEntry};",
+            "",
+            f"/// Notepad++'s main menu bar: {len(menus)} menus, {len(counter)} commands.",
+            "pub static MAIN_MENU: &[MenuEntry] = &[",
+            *body,
+            "];",
+            "",
+            "/// The Language menu without letter submenus, which Notepad++ keeps when `langMenuCompact` is",
+            "/// `no` (`Notepad_plus.cpp:279-281`).",
+            "pub static FLAT_LANGUAGE_MENU: &[MenuEntry] = &[",
+            *flat_body,
+            "];",
+            "",
+        ]
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--npp", type=pathlib.Path, default=ROOT / ".scratch/upstream/npp")
+    args = parser.parse_args()
+    text = generate(args.npp)
+    if args.check:
+        if not OUTPUT.exists() or OUTPUT.read_text(encoding="utf-8") != text:
+            print(f"gen_menu: {OUTPUT.relative_to(ROOT)} is stale; run tools/gen_menu.py", file=sys.stderr)
+            return 1
+        return 0
+    OUTPUT.write_text(text, encoding="utf-8")
+    print(f"gen_menu: wrote {OUTPUT.relative_to(ROOT)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

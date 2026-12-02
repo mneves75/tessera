@@ -1,0 +1,484 @@
+"""Failure-injection tests for init.sh and build.sh (from the 0.3.0 review); they never build or
+install the real app. Run: python3 -I tests/scripts_test.py"""
+
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+REPO = Path(__file__).resolve().parents[1]
+# The scripts run under /bin/zsh, which reads the user's ~/.zshenv first: a dotfile that puts its
+# own rustup or rustc ahead of PATH hides the stubs. An empty ZDOTDIR keeps every run to the
+# environment its test builds.
+_ZDOTDIR = tempfile.TemporaryDirectory(prefix="tessera-zdotdir-")
+os.environ["ZDOTDIR"] = _ZDOTDIR.name
+TOOLCHAIN = next(
+    line.split('"')[1]
+    for line in (REPO / "rust-toolchain.toml").read_text().splitlines()
+    if line.startswith("channel")
+)
+
+
+def stub(path, body):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(0o755)
+
+
+def pinned_rustc(root):
+    """A fake `rustup` whose `which --toolchain` answers with a fake pinned rustc."""
+    rustc = root / "toolchain" / "bin" / "rustc"
+    stub(rustc, f'echo "rustc {TOOLCHAIN} (stub)"')
+    stub(root / "bin" / "rustup", f'case "$1" in which) echo "{rustc}";; esac; exit 0')
+    return rustc
+
+
+class ScriptReview(unittest.TestCase):
+    def test_init_fails_when_results_cannot_be_written(self):
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            # Isolate the runner's result handling from the cost/outcome of its checks.
+            pinned_rustc(root)
+            for name, body in {
+                "python3": "exit 0",
+                "xcrun": "exit 0",
+                "git": 'case "$*" in *describe*) echo v8.9.9;; *rev-parse*) echo ba940d2;; esac',
+            }.items():
+                stub = bin_dir / name
+                stub.write_text("#!/bin/sh\n" + body + "\n")
+                stub.chmod(0o755)
+            env = dict(os.environ)
+            env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+            env["TESSERA_BUILD_ROOT"] = str(root / "build")
+            result_path = root / "missing-parent" / "tests.json"
+            result = subprocess.run(
+                ["/bin/zsh", str(REPO / "init.sh"), "--json", str(result_path)],
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertFalse(result_path.exists())
+            self.assertNotEqual(
+                result.returncode, 0,
+                f"runner reported success without results: {result.stdout}\n{result.stderr}",
+            )
+
+    def source_toolchain(self, root, script):
+        env = dict(os.environ)
+        env["PATH"] = str(root / "bin") + os.pathsep + env["PATH"]
+        env.pop("RUSTC", None)
+        return subprocess.run(
+            ["/bin/zsh", "-c", f'repo="{REPO}"; source tools/pinned_toolchain.zsh || exit 7; {script}'],
+            cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+        )
+
+    def test_the_pinned_rustc_comes_before_any_other(self):
+        # Homebrew's rustc came first on PATH, so `rustup run <pin> cargo` compiled with it.
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            rustc = pinned_rustc(root)
+            stub(root / "bin" / "rustc", 'echo "rustc 1.100.0 (Homebrew)"')
+            result = self.source_toolchain(root, 'rustc --version; print -r -- "$RUSTC"')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                result.stdout.splitlines(), [f"rustc {TOOLCHAIN} (stub)", str(rustc)]
+            )
+
+    def test_a_missing_pinned_toolchain_stops_the_script(self):
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            stub(root / "bin" / "rustup", "exit 1")
+            result = self.source_toolchain(root, "exit 0")
+            self.assertEqual(result.returncode, 7, result.stdout)
+            self.assertIn(f"rustup toolchain install {TOOLCHAIN}", result.stderr)
+
+    def test_a_missing_pinned_toolchain_prints_its_hint_under_set_e(self):
+        # build.sh runs under `set -euo pipefail`: a failing `rustup which` inside the command
+        # substitution ended the script before the hint printed.
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            stub(root / "bin" / "rustup", "exit 1")
+            env = dict(os.environ)
+            env["PATH"] = str(root / "bin") + os.pathsep + env["PATH"]
+            result = subprocess.run(
+                ["/bin/zsh", "-c",
+                 f'set -euo pipefail; repo="{REPO}"; source tools/pinned_toolchain.zsh; exit 0'],
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(f"rustup toolchain install {TOOLCHAIN}", result.stderr)
+
+    def test_the_model_checker_must_be_the_published_build_and_is_never_run_otherwise(self):
+        # A binary that only answered `-version` with "everystate 0.4.1" was trusted (SG-4).
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            ran = root / "ran"
+            fake = root / "everystate"
+            stub(fake, f'touch "{ran}"; echo "everystate 0.4.1"')
+            env = dict(os.environ, EVERYSTATE=str(fake))
+            result = subprocess.run(
+                ["/bin/sh", str(REPO / "docs/formal/check.sh"), str(REPO / "docs/formal/reload")],
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn("published macOS build", result.stderr)
+            self.assertFalse(ran.exists(), "check.sh ran a binary it had not verified")
+
+    def test_the_advisory_check_runs_only_when_asked_and_never_fetches(self):
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            pinned_rustc(root)
+            env = dict(os.environ)
+            env["PATH"] = str(root / "bin") + os.pathsep + env["PATH"]
+            env["TESSERA_BUILD_ROOT"] = str(root / "build")
+
+            def plan(*flags):
+                result = subprocess.run(
+                    ["/bin/zsh", str(REPO / "init.sh"), "--print-plan", *flags],
+                    cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return [line for line in result.stdout.splitlines() if line.startswith("advisories")]
+
+            self.assertEqual(plan(), [])
+            asked = plan("--advisories")
+            self.assertEqual(len(asked), 1, asked)
+            self.assertTrue(asked[0].endswith("tools/check-advisories.sh --no-fetch"), asked)
+
+    def test_agentnotes_bundle_refuses_a_writable_build_folder(self):
+        # Audit run 1, f-06: the bundle is signed from a build root, target or binary another
+        # account could write, or from a predictable staging path. The refusal comes before any
+        # toolchain step, so the failing `rustup` stub only matters on unfixed code.
+        for case in ("root", "target", "symlink"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+                base = Path(directory)
+                (base / "home").mkdir()
+                stub(base / "bin" / "rustup", "exit 1")
+                root, target = base / "build-root", base / "target"
+                root.mkdir()
+                target.mkdir()
+                root_arg, target_arg = str(root), str(target)
+                expected = "writable by others; refusing to build"
+                if case == "root":
+                    root.chmod(0o777)
+                elif case == "target":
+                    target.chmod(0o777)
+                else:
+                    real = base / "writable-real"
+                    real.mkdir()
+                    real.chmod(0o777)
+                    link = base / "root-link"
+                    link.symlink_to(real)
+                    root_arg = str(link)
+                    expected = "is a symlink; refusing to build"
+                env = dict(os.environ)
+                env["PATH"] = str(base / "bin") + os.pathsep + env["PATH"]
+                env["HOME"] = str(base / "home")
+                env["AGENTNOTES_BUILD_ROOT"] = root_arg
+                env["CARGO_TARGET_DIR"] = target_arg
+                result = subprocess.run(
+                    ["/bin/zsh", str(REPO / "crates/agentnotes/bundle.sh")],
+                    cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(expected, result.stderr)
+
+    def test_build_refuses_a_build_folder_another_account_could_write(self):
+        # Audit run 2, v2-01: another account that can write the build root, Cargo target, its
+        # profile directory, a symlink destination, or a non-sticky ancestor could swap what gets
+        # signed. The refusal comes before any toolchain step, so the failing `rustup` stub only
+        # matters on unfixed code, where it stops the real build.
+        cases = ("root", "target", "symlink", "ancestor", "profile", "deps", "relative")
+
+        def run_case(case):
+            with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+                base = Path(directory)
+                stub(base / "bin" / "rustup", "exit 1")
+                root, target = base / "build-root", base / "target"
+                root.mkdir()
+                target.mkdir()
+                cwd = REPO
+                root_arg = str(root)
+                expected_msg = "writable by others; refusing to build"
+                if case == "root":
+                    root.chmod(0o777)
+                elif case == "target":
+                    target.chmod(0o777)
+                elif case == "symlink":
+                    real = base / "writable-real"
+                    real.mkdir()
+                    real.chmod(0o777)
+                    link = base / "root-link"
+                    link.symlink_to(real)
+                    root_arg = str(link)
+                    expected_msg = "is a symlink; refusing to build"
+                elif case == "ancestor":
+                    parent = base / "shared-parent"
+                    parent.mkdir()
+                    nested = parent / "private-root"
+                    nested.mkdir(mode=0o755)
+                    parent.chmod(0o777)
+                    root_arg = str(nested)
+                elif case == "profile":
+                    prof = target / "debug"
+                    prof.mkdir()
+                    prof.chmod(0o777)
+                elif case == "deps":
+                    deps = target / "debug" / "deps"
+                    deps.mkdir(parents=True)
+                    deps.chmod(0o777)
+                elif case == "relative":
+                    root.chmod(0o777)
+                    cwd = base
+                    root_arg = os.path.relpath(root, REPO)
+                env = dict(os.environ)
+                env["PATH"] = str(base / "bin") + os.pathsep + env["PATH"]
+                env["TESSERA_BUILD_ROOT"] = root_arg
+                env["CARGO_TARGET_DIR"] = str(target)
+                env.pop("TESSERA_SIGN_IDENTITY", None)
+                result = subprocess.run(
+                    ["/bin/zsh", str(REPO / "build.sh"), "--debug"],
+                    cwd=cwd, env=env, capture_output=True, text=True, timeout=30,
+                )
+                leftovers = list((root / "app").glob(".Tessera.app.building.*"))
+                return case, expected_msg, result, leftovers
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
+            results = list(pool.map(run_case, cases))
+        for case, expected_msg, result, leftovers in results:
+            with self.subTest(case=case):
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(expected_msg, result.stderr)
+                self.assertEqual(leftovers, [])
+
+    def test_install_failure_restores_valid_app_with_existing_previous(self):
+        # Execute the actual install block, changing only its destination to a fixture.
+        source = (REPO / "build.sh").read_text()
+        install_block = source.split("if (( install )); then\n", 1)[1].split(
+            '\nif (( open_after )); then', 1
+        )[0]
+        install_block = install_block.rsplit("\nfi", 1)[0]
+        install_block = install_block.replace("$HOME/Applications", "$review_apps")
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            apps = root / "Applications"
+            built = root / "built.app"
+            for bundle, text in [
+                (apps / "Tessera.app", "current"),
+                (apps / ".Tessera.app.previous", "older"),
+                (built, "new"),
+            ]:
+                (bundle / "Contents").mkdir(parents=True)
+                (bundle / "Contents" / "Info.plist").write_text(text)
+            env = dict(os.environ)
+            env["REVIEW_APPS"] = str(apps)
+            env["REVIEW_BUILT"] = str(built)
+            harness = r'''
+set -euo pipefail
+review_apps="$REVIEW_APPS"
+built="$REVIEW_BUILT"
+mv() {
+    if [[ "$1" == "$review_apps"/.Tessera.app.incoming.* ]]; then
+        return 1
+    fi
+    /bin/mv "$@"
+}
+''' + install_block
+            result = subprocess.run(
+                ["/bin/zsh", "-c", harness], cwd=REPO, env=env,
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            restored = apps / "Tessera.app" / "Contents" / "Info.plist"
+            self.assertTrue(restored.exists(), "rollback did not restore a valid app bundle")
+            self.assertEqual(restored.read_text(), "current", "rollback restored the wrong build")
+
+    def test_init_lanes_record_every_check_and_any_failure_fails_the_run(self):
+        # The checks run in concurrent lanes: a failure in any lane must reach the exit status,
+        # and every check must appear once in tests.json, in plan order. The stubs let every lane
+        # pass; each case then breaks one check in one lane.
+        real_python = os.path.realpath(os.sys.executable)
+        cases = {
+            "": None,
+            "clippy": "clippy",            # build lane
+            "test": "test",                # run lane, after the sanitizers
+            "sanitizers": "sanitizers",    # sanitizer lane
+            "apple": "apple-tests",        # lane with no Cargo build
+        }
+
+        def run_case(item):
+            broken, failing = item
+            with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+                root = Path(directory)
+                bin_dir = root / "bin"
+                rustc = pinned_rustc(root)
+                stub(bin_dir / "rustup",
+                     f'case "$1" in which) echo "{rustc}";; run) shift 2; exec "$@";; esac')
+                stub(bin_dir / "cargo",
+                     '[ "$BROKEN" = clippy ] && [ "$1" = clippy ] && exit 1\n'
+                     'case "$*" in\n'
+                     '  *--skip*) [ "$BROKEN" = test ] && exit 1;;\n'
+                     '  *--message-format=json*) echo \'{"reason":"compiler-artifact",'
+                     '"executable":"/stub/t","profile":{"test":true}}\';;\n'
+                     'esac\nexit 0')
+                stub(bin_dir / "nm",
+                     'case "$1" in\n'
+                     '  -gU) printf " T _tl_new\\n T _npp_regex_new\\n T _uchardet_new\\n";;\n'
+                     '  -u) [ "$BROKEN" = sanitizers ] || printf "___asan_report_load4\\n___ubsan_handle_x\\n";;\n'
+                     'esac')
+                # The sanitizer script parses Cargo's JSON with python3 -c; the checks' own
+                # Python tools are stubbed out.
+                stub(bin_dir / "python3",
+                     f'case "$*" in *" -c "*) exec "{real_python}" "$@";; esac\nexit 0')
+                # swiftc "builds" a test binary that passes; clang comes from the real xcrun.
+                stub(bin_dir / "xcrun",
+                     'if [ "$1" = swiftc ]; then\n'
+                     '  [ "$BROKEN" = apple ] && exit 1\n'
+                     '  while [ $# -gt 0 ]; do\n'
+                     '    [ "$1" = -o ] && { printf "#!/bin/sh\\nexit 0\\n" > "$2"; chmod +x "$2"; }\n'
+                     '    shift\n'
+                     '  done\n'
+                     '  exit 0\n'
+                     'fi\n'
+                     'exec /usr/bin/xcrun "$@"')
+                stub(bin_dir / "git",
+                     'case "$*" in *describe*) echo v8.9.9;; *rev-parse*) echo ba940d2;; esac')
+                build = root / "build"
+                stub(build / "cargo-target" / "release" / "tessera", "exit 0")
+                env = dict(os.environ)
+                env.pop("CARGO_TARGET_DIR", None)
+                env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+                env["TESSERA_BUILD_ROOT"] = str(build)
+                env["BROKEN"] = broken
+                plan = subprocess.run(
+                    ["/bin/zsh", str(REPO / "init.sh"), "--print-plan"],
+                    cwd=REPO, env=env, capture_output=True, text=True, timeout=30,
+                )
+                planned = [line.split()[0] for line in plan.stdout.splitlines()
+                           if not line.startswith(("results ", "env "))]
+                json_path = root / "tests.json"
+                result = subprocess.run(
+                    ["/bin/zsh", str(REPO / "init.sh"), "--json", str(json_path)],
+                    cwd=REPO, env=env, capture_output=True, text=True, timeout=120,
+                )
+                checks = json.loads(json_path.read_text())["checks"]
+                return broken, failing, planned, checks, result
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
+            outcomes = list(pool.map(run_case, cases.items()))
+        for broken, failing, planned, checks, result in outcomes:
+            with self.subTest(broken=broken or "none"):
+                self.assertEqual([c["name"] for c in checks], planned, result.stdout)
+                failed = [c["name"] for c in checks if c["status"] != "pass"]
+                self.assertEqual(failed, [failing] if failing else [], result.stdout)
+                self.assertEqual(result.returncode, 1 if failing else 0, result.stdout)
+
+    def test_init_missing_json_arg_exits_2(self):
+        result = subprocess.run(
+            ["/bin/zsh", str(REPO / "init.sh"), "--json"],
+            cwd=REPO, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("usage:", result.stderr)
+
+    def test_init_escapes_control_chars_in_tests_json(self):
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            pinned_rustc(root)
+            rustc = root / "toolchain" / "bin" / "rustc"
+            stub(
+                bin_dir / "rustup",
+                f'case "$1" in\n  which) echo "{rustc}";;\n  run) shift 2; "$@";;\nesac',
+            )
+            stub(
+                bin_dir / "cargo",
+                'printf "err\\twith\\r\\\\\\"quotes\\" and \\033[31mansi\\033[0m\\n"',
+            )
+            stub(bin_dir / "python3", "exit 0")
+            stub(bin_dir / "xcrun", "exit 0")
+            stub(bin_dir / "git", 'case "$*" in *describe*) echo v8.9.9;; *rev-parse*) echo ba940d2;; esac')
+            env = dict(os.environ)
+            env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+            env["TESSERA_BUILD_ROOT"] = str(root / "build")
+            json_path = root / "tests.json"
+            subprocess.run(
+                ["/bin/zsh", str(REPO / "init.sh"), "--json", str(json_path)],
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+            )
+            parsed = json.loads(json_path.read_text())
+            self.assertTrue(parsed["checks"], parsed)
+            self.assertIn('\t', parsed["checks"][0]["last"])
+
+    def test_init_interrupt_kills_term_resistant_child(self):
+        import signal
+        import time
+
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            pinned_rustc(root)
+            rustc = root / "toolchain" / "bin" / "rustc"
+            stub(
+                bin_dir / "rustup",
+                f'case "$1" in\n  which) echo "{rustc}";;\n  run) shift 2; "$@";;\nesac',
+            )
+            pid_file = root / "stubborn.pid"
+            # Stub cargo spawns a TERM-ignoring child and records its PID.
+            stub(
+                bin_dir / "cargo",
+                f'sh -c \'trap "" TERM; echo $$ > "{pid_file}"; sleep 30\' &\nwait',
+            )
+            stub(bin_dir / "python3", "exit 0")
+            stub(bin_dir / "xcrun", "exit 0")
+            stub(bin_dir / "git", 'case "$*" in *describe*) echo v8.9.9;; *rev-parse*) echo ba940d2;; esac')
+            env = dict(os.environ)
+            env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+            env["TESSERA_BUILD_ROOT"] = str(root / "build")
+            proc = subprocess.Popen(
+                ["/bin/zsh", str(REPO / "init.sh"), "--json", str(root / "tests.json")],
+                cwd=REPO, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            child_pid = None
+            try:
+                deadline = time.monotonic() + 10
+                while not pid_file.exists() or not pid_file.read_text().strip():
+                    if time.monotonic() > deadline:
+                        self.fail("stubborn child never wrote its PID")
+                    time.sleep(0.05)
+                child_pid = int(pid_file.read_text().strip())
+                proc.send_signal(signal.SIGINT)
+                rc = proc.wait(timeout=15)
+                self.assertEqual(rc, 130)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(child_pid, 0)
+            finally:
+                # The leader has usually exited by now, and its process group id may belong to
+                # another session's group (this machine runs several agents): signal only our own
+                # live group, and treat a refused signal as "already gone".
+                if proc.poll() is None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                if child_pid is not None:
+                    try:
+                        os.kill(child_pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

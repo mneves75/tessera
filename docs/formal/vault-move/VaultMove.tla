@@ -1,0 +1,293 @@
+------------------------------ MODULE VaultMove ------------------------------
+(***************************************************************************)
+(* VaultLock / NoteMove / Exclusions protocol across `notes_core` and      *)
+(* `agentnotes::ops` (`crates/notes_core/src/meta.rs`,                     *)
+(* `crates/agentnotes/src/ops.rs`, `crates/run_workspace/src/snapshot.rs`).*)
+(*                                                                         *)
+(* Models rename, trash, and restore under `VaultLock` concurrent with     *)
+(* `RunWorkspace::from_vault` snapshot creation.                           *)
+(*                                                                         *)
+(* Every action names the Rust function it stands for; `README.md` holds   *)
+(* the exact `file:line` table.                                            *)
+(***************************************************************************)
+EXTENDS Naturals
+
+CONSTANTS
+  FixPreCheck,   \* move_note checks destination before NoteMove::cover (Residual 25)
+  FixRollback,   \* NoteMove::abort removes newly added destination on move failure
+  AllowFsFail,   \* move_bound / restore_trashed may fail (e.g. FileChangedOnDisk)
+  Mut            \* "none" | "noLock" | "noPreCover"
+
+Places == {"A", "B", "Trash"}
+NoteVals == {"none", "exclNote", "otherNote"}
+
+VARIABLES
+  vaultLock,      \* "none" | "move" | "snap"
+  slots,          \* [Places -> NoteVals]
+  excludeList,    \* SUBSET {"A", "B"}
+  trashWasExcl,   \* whether the note in Trash was excluded when trashed
+  \* NoteMove state
+  moveOp,         \* "idle" | "rename" | "trash" | "restore"
+  movePhase,      \* "idle" | "locked" | "checked" | "covered" | "moved" | "fsFailed"
+  moveExcluded,   \* NoteMove.excluded
+  addedB,         \* MoveState::Covered { added }: whether this move added "B"
+  \* Snapshot state
+  snapPhase,      \* "idle" | "reading"
+  snapExcl,       \* excludeList snapshot read under VaultLock
+  \* Safety history flags
+  leakedExcluded, \* an excluded note entered a snapshot
+  movedWhileBusy  \* move proceeded while snapshot held VaultLock
+
+vars == <<vaultLock, slots, excludeList, trashWasExcl, moveOp, movePhase,
+          moveExcluded, addedB, snapPhase, snapExcl, leakedExcluded,
+          movedWhileBusy>>
+
+TypeOK ==
+  /\ vaultLock \in {"none", "move", "snap"}
+  /\ slots \in [Places -> NoteVals]
+  /\ excludeList \subseteq {"A", "B"}
+  /\ trashWasExcl \in BOOLEAN
+  /\ moveOp \in {"idle", "rename", "trash", "restore"}
+  /\ movePhase \in {"idle", "locked", "checked", "covered", "moved", "fsFailed"}
+  /\ moveExcluded \in BOOLEAN
+  /\ addedB \in BOOLEAN
+  /\ snapPhase \in {"idle", "reading"}
+  /\ snapExcl \subseteq {"A", "B"}
+  /\ leakedExcluded \in BOOLEAN
+  /\ movedWhileBusy \in BOOLEAN
+
+Init ==
+  /\ vaultLock = "none"
+  /\ slots \in {[A |-> "exclNote", B |-> "otherNote", Trash |-> "none"],
+                [A |-> "exclNote", B |-> "none", Trash |-> "none"]}
+  /\ excludeList = {"A"}
+  /\ trashWasExcl = FALSE
+  /\ moveOp = "idle"
+  /\ movePhase = "idle"
+  /\ moveExcluded = FALSE
+  /\ addedB = FALSE
+  /\ snapPhase = "idle"
+  /\ snapExcl = {}
+  /\ leakedExcluded = FALSE
+  /\ movedWhileBusy = FALSE
+
+-----------------------------------------------------------------------------
+(* NoteMove::begin (`meta.rs:116-126`) + ops::{rename, trash, restore}     *)
+
+MoveBeginRename ==
+  /\ movePhase = "idle"
+  /\ slots["A"] = "exclNote"
+  /\ (Mut = "noLock" \/ vaultLock = "none")
+  /\ movedWhileBusy' = (movedWhileBusy \/ vaultLock = "snap")
+  /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "move"
+  /\ moveOp' = "rename"
+  /\ movePhase' = "locked"
+  /\ moveExcluded' = ("A" \in excludeList)
+  /\ addedB' = FALSE
+  /\ UNCHANGED <<slots, excludeList, trashWasExcl, snapPhase, snapExcl, leakedExcluded>>
+
+MoveBeginTrash ==
+  /\ movePhase = "idle"
+  /\ slots["A"] = "exclNote"
+  /\ (Mut = "noLock" \/ vaultLock = "none")
+  /\ movedWhileBusy' = (movedWhileBusy \/ vaultLock = "snap")
+  /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "move"
+  /\ moveOp' = "trash"
+  /\ movePhase' = "locked"
+  /\ moveExcluded' = ("A" \in excludeList)
+  /\ addedB' = FALSE
+  /\ UNCHANGED <<slots, excludeList, trashWasExcl, snapPhase, snapExcl, leakedExcluded>>
+
+MoveBeginRestore ==
+  /\ movePhase = "idle"
+  /\ slots["Trash"] = "exclNote"
+  /\ (Mut = "noLock" \/ vaultLock = "none")
+  /\ movedWhileBusy' = (movedWhileBusy \/ vaultLock = "snap")
+  /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "move"
+  /\ moveOp' = "restore"
+  /\ movePhase' = "locked"
+  /\ moveExcluded' = TRUE   \* restore always excludes destination
+  /\ addedB' = FALSE
+  /\ UNCHANGED <<slots, excludeList, trashWasExcl, snapPhase, snapExcl, leakedExcluded>>
+
+(* Destination pre-check (`ops.rs:366-370` for restore, FixPreCheck for move_note) *)
+MoveCheckDest ==
+  /\ movePhase = "locked"
+  /\ moveOp \in {"rename", "restore"}
+  /\ IF (FixPreCheck \/ moveOp = "restore") /\ slots["B"] # "none" THEN
+       \* Refused with NameTaken BEFORE touching excludeList; release lock.
+       /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "none"
+       /\ moveOp' = "idle"
+       /\ movePhase' = "idle"
+       /\ moveExcluded' = FALSE
+       /\ addedB' = FALSE
+     ELSE
+       /\ movePhase' = "checked"
+       /\ UNCHANGED <<vaultLock, moveOp, moveExcluded, addedB>>
+  /\ UNCHANGED <<slots, excludeList, trashWasExcl, snapPhase, snapExcl,
+                 leakedExcluded, movedWhileBusy>>
+
+(* NoteMove::cover / NoteMove::exclude (`meta.rs:130-152`)                *)
+MoveCover ==
+  /\ movePhase = "checked"
+  /\ moveOp \in {"rename", "restore"}
+  /\ IF Mut = "noPreCover" THEN
+       \* Mut: skips pre-cover before the filesystem move
+       /\ movePhase' = "covered"
+       /\ UNCHANGED <<excludeList, addedB, vaultLock, moveOp, moveExcluded>>
+     ELSE IF ~moveExcluded \/ ("B" \in excludeList) THEN
+       /\ movePhase' = "covered"
+       /\ addedB' = FALSE
+       /\ UNCHANGED <<excludeList, vaultLock, moveOp, moveExcluded>>
+     ELSE
+       /\ excludeList' = excludeList \cup {"B"}
+       /\ addedB' = TRUE
+       /\ movePhase' = "covered"
+       /\ UNCHANGED <<vaultLock, moveOp, moveExcluded>>
+  /\ UNCHANGED <<slots, trashWasExcl, snapPhase, snapExcl, leakedExcluded, movedWhileBusy>>
+
+MoveCoverFail ==
+  /\ movePhase = "checked"
+  /\ moveOp \in {"rename", "restore"}
+  /\ Mut # "noPreCover"
+  /\ moveExcluded /\ "B" \notin excludeList
+  \* Writing `.agentnotes/agent-exclude.json` failed -> note stays put, lock released
+  /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "none"
+  /\ moveOp' = "idle"
+  /\ movePhase' = "idle"
+  /\ moveExcluded' = FALSE
+  /\ addedB' = FALSE
+  /\ UNCHANGED <<slots, excludeList, trashWasExcl, snapPhase, snapExcl,
+                 leakedExcluded, movedWhileBusy>>
+
+(* Filesystem move (`ops.rs:222-231` move_bound, `245-259` trash)          *)
+MoveFsOk ==
+  /\ ( (moveOp \in {"rename", "restore"} /\ movePhase = "covered")
+       \/ (moveOp = "trash" /\ movePhase = "locked") )
+  /\ IF moveOp = "rename" THEN
+       IF slots["B"] # "none" THEN
+         /\ movePhase' = "fsFailed"
+         /\ UNCHANGED <<slots, trashWasExcl>>
+       ELSE
+         /\ slots' = [slots EXCEPT !["A"] = "none", !["B"] = slots["A"]]
+         /\ movePhase' = "moved"
+         /\ UNCHANGED trashWasExcl
+     ELSE IF moveOp = "restore" THEN
+       IF slots["B"] # "none" THEN
+         /\ movePhase' = "fsFailed"
+         /\ UNCHANGED <<slots, trashWasExcl>>
+       ELSE
+         /\ slots' = [slots EXCEPT !["Trash"] = "none", !["B"] = slots["Trash"]]
+         /\ movePhase' = "moved"
+         /\ UNCHANGED trashWasExcl
+     ELSE \* trash
+       /\ slots' = [slots EXCEPT !["A"] = "none", !["Trash"] = slots["A"]]
+       /\ trashWasExcl' = moveExcluded
+       /\ movePhase' = "moved"
+  /\ UNCHANGED <<vaultLock, excludeList, moveOp, moveExcluded, addedB,
+                 snapPhase, snapExcl, leakedExcluded, movedWhileBusy>>
+
+MoveFsFail ==
+  /\ AllowFsFail
+  /\ ( (moveOp \in {"rename", "restore"} /\ movePhase = "covered")
+       \/ (moveOp = "trash" /\ movePhase = "locked") )
+  /\ movePhase' = "fsFailed"
+  /\ UNCHANGED <<vaultLock, slots, excludeList, trashWasExcl, moveOp,
+                 moveExcluded, addedB, snapPhase, snapExcl, leakedExcluded,
+                 movedWhileBusy>>
+
+(* NoteMove::abort (`meta.rs` rollback on move failure)                    *)
+MoveAbort ==
+  /\ movePhase = "fsFailed"
+  /\ IF FixRollback /\ addedB THEN
+       excludeList' = excludeList \ {"B"}
+     ELSE
+       UNCHANGED excludeList
+  /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "none"
+  /\ moveOp' = "idle"
+  /\ movePhase' = "idle"
+  /\ moveExcluded' = FALSE
+  /\ addedB' = FALSE
+  /\ UNCHANGED <<slots, trashWasExcl, snapPhase, snapExcl, leakedExcluded, movedWhileBusy>>
+
+(* NoteMove::finish (`meta.rs:158-168`) / NoteMove::keep (`meta.rs:176`)   *)
+MoveFinish ==
+  /\ movePhase = "moved"
+  /\ IF moveOp = "rename" THEN
+       excludeList' = excludeList \ {"A"}
+     ELSE
+       \* trash keeps "A" in excludeList; restore had nothing in Trash in excludeList
+       UNCHANGED excludeList
+  /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "none"
+  /\ moveOp' = "idle"
+  /\ movePhase' = "idle"
+  /\ moveExcluded' = FALSE
+  /\ addedB' = FALSE
+  /\ UNCHANGED <<slots, trashWasExcl, snapPhase, snapExcl, leakedExcluded, movedWhileBusy>>
+
+-----------------------------------------------------------------------------
+(* RunWorkspace::from_vault snapshot (`crates/run_workspace/src/snapshot.rs`) *)
+
+SnapBegin ==
+  /\ snapPhase = "idle"
+  /\ (Mut = "noLock" \/ vaultLock = "none")
+  /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "snap"
+  /\ snapPhase' = "reading"
+  /\ snapExcl' = excludeList
+  /\ UNCHANGED <<slots, excludeList, trashWasExcl, moveOp, movePhase,
+                 moveExcluded, addedB, leakedExcluded, movedWhileBusy>>
+
+SnapRead(p) ==
+  /\ snapPhase = "reading"
+  /\ p \in {"A", "B"}
+  /\ IF slots[p] = "exclNote" /\ p \notin snapExcl THEN
+       leakedExcluded' = TRUE
+     ELSE
+       UNCHANGED leakedExcluded
+  /\ UNCHANGED <<vaultLock, slots, excludeList, trashWasExcl, moveOp,
+                 movePhase, moveExcluded, addedB, snapPhase, snapExcl, movedWhileBusy>>
+
+SnapEnd ==
+  /\ snapPhase = "reading"
+  /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "none"
+  /\ snapPhase' = "idle"
+  /\ UNCHANGED <<slots, excludeList, trashWasExcl, moveOp, movePhase,
+                 moveExcluded, addedB, snapExcl, leakedExcluded, movedWhileBusy>>
+
+Next ==
+  \/ MoveBeginRename
+  \/ MoveBeginTrash
+  \/ MoveBeginRestore
+  \/ MoveCheckDest
+  \/ MoveCover
+  \/ MoveCoverFail
+  \/ MoveFsOk
+  \/ MoveFsFail
+  \/ MoveAbort
+  \/ MoveFinish
+  \/ SnapBegin
+  \/ \E p \in {"A", "B"} : SnapRead(p)
+  \/ SnapEnd
+
+Spec == Init /\ [][Next]_vars
+
+-----------------------------------------------------------------------------
+(* Invariants                                                              *)
+
+(* No snapshot ever copies the excluded note. *)
+ExcludedNeverInSnapshot == ~leakedExcluded
+
+(* Residual 25: an unexcluded note holding "B" is never added to excludeList by a refused rename. *)
+RefusedRenameNeverExcludesOther ==
+  (slots["B"] = "otherNote") => ("B" \notin excludeList)
+
+(* When a move is idle and "B" is empty, no phantom exclusion entry remains at "B". *)
+FailedMoveLeavesListClean ==
+  (movePhase = "idle" /\ slots["B"] = "none") => ("B" \notin excludeList)
+
+(* Whenever idle, the excluded note's current vault slot is covered by excludeList. *)
+ExcludedNoteStaysCovered ==
+  (movePhase = "idle") =>
+    (\A p \in {"A", "B"} : slots[p] = "exclNote" => p \in excludeList)
+
+=============================================================================

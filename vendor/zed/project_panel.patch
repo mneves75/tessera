@@ -1,0 +1,1011 @@
+diff --git a/src/project_panel.rs b/src/project_panel.rs
+index cc8b23d..b8c6c58 100644
+--- a/src/project_panel.rs
++++ b/src/project_panel.rs
+@@ -66,11 +66,11 @@ use ui::{
+     ScrollAxes, ScrollableHandle, Scrollbars, StickyCandidate, Tooltip, WithScrollbar, prelude::*,
+ };
+ use util::{
+-    ResultExt, TryFutureExt,
++    ResultExt,
+     markdown::MarkdownInlineCode,
+     maybe,
+     paths::{PathExt, PathStyle, compare_paths},
+-    rel_path::{RelPath, RelPathBuf},
++    rel_path::RelPath,
+ };
+ use workspace::{
+     DraggedSelection, OpenInTerminal, OpenMode, OpenOptions, OpenVisible, PreviewTabsSettings,
+@@ -88,10 +88,32 @@ use zed_actions::{
+ 
+ use crate::{
+     project_panel_settings::ProjectPanelScrollbarProxy,
+-    undo::{Change, UndoManager, already_exists_error, project_path_display},
++    undo::{Change, UndoManager, already_exists_error},
+ };
+ 
+ const PROJECT_PANEL_KEY: &str = "ProjectPanel";
++
++/// Tessera (07-panels, FAW-LINK-1): while set, the panel lists no symbolic link below a root, and
++/// nothing under a linked folder, as Notepad++'s Folder as Workspace does with
++/// `isFawSymlinkAllowed="no"` (`fileBrowser.cpp:1009`).
++pub struct HideLinks;
++
++impl gpui::Global for HideLinks {}
++
++/// Tessera (07-panels, FAW-MENU-2): appends Notepad++'s FileBrowser entries to an entry's menu,
++/// given the entry's absolute path, whether it is a root and whether it is a folder
++/// (`fileBrowser.cpp:400-448`).
++pub struct ExtraMenu(pub std::rc::Rc<dyn Fn(ContextMenu, &Path, bool, bool) -> ContextMenu>);
++
++impl gpui::Global for ExtraMenu {}
++
++/// Tessera (07-panels, FAW-MENU-2): while set, a right click below the last entry shows this
++/// menu, built from an empty one, in place of the last root's: Notepad++'s empty-area menu
++/// (`_hGlobalMenu`, `fileBrowser.cpp:415-417`), with Add and Remove All.
++pub struct EmptyAreaMenu(pub std::rc::Rc<dyn Fn(ContextMenu) -> ContextMenu>);
++
++impl gpui::Global for EmptyAreaMenu {}
++
+ const NEW_ENTRY_ID: ProjectEntryId = ProjectEntryId::MAX;
+ 
+ struct VisibleEntriesForWorktree {
+@@ -258,12 +280,16 @@ impl EditState {
+ }
+ 
+ #[derive(Clone, Debug)]
++// Tessera (FAW-MOVE-1): Cut and Copy no longer fill the clipboard.
++#[allow(dead_code)]
+ enum ClipboardEntry {
+     Copied(BTreeSet<SelectedEntry>),
+     Cut(BTreeSet<SelectedEntry>),
+ }
+ 
+ #[derive(Clone, Copy)]
++// Tessera (FAW-MOVE-1): nothing transfers entries.
++#[allow(dead_code)]
+ enum EntryTransferOperation {
+     Copy,
+     Move,
+@@ -1156,16 +1182,7 @@ impl ProjectPanel {
+             let is_remote = project.is_remote();
+             let is_collab = project.is_via_collab();
+             let is_local = project.is_local() || project.is_via_wsl_with_host_interop(cx);
+-            let file_name = Path::new(entry_file_name(entry, worktree.root_name()));
+-            let is_markdown =
+-                !is_dir && MarkdownPreviewView::is_markdown_path(file_name, project.languages());
+-            let is_svg = !is_dir && SvgPreviewView::is_svg_path(file_name);
+-
+-            let settings = ProjectPanelSettings::get_global(cx);
+-            let visible_worktrees_count = project.visible_worktrees(cx).count();
+-            let should_hide_rename = is_root
+-                && (cfg!(target_os = "windows")
+-                    || (settings.hide_root && visible_worktrees_count == 1));
++
+             let should_show_compare = !is_dir && self.file_abs_paths_to_diff(cx).is_some();
+ 
+             let (has_git_repo, has_history) = {
+@@ -1184,39 +1201,27 @@ impl ProjectPanel {
+                 (has_git_repo, has_history)
+             };
+ 
+-            let has_pasteable_content = self.has_pasteable_content(cx);
++            let abs_path = worktree.absolutize(&entry.path);
++            let extra = cx.try_global::<ExtraMenu>().map(|extra| extra.0.clone());
+             let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
+                 menu.context(self.focus_handle.clone()).map(|menu| {
+                     if is_read_only {
+-                        menu.when(is_markdown, |menu| {
+-                            menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
+-                        })
+-                        .when(is_svg, |menu| {
+-                            menu.action("Open SVG Preview", Box::new(OpenSvgPreview))
+-                        })
+-                        .when(is_dir, |menu| {
++                        // Tessera (FAW-MENU-1): no Open Markdown Preview or Open SVG Preview;
++                        // Tessera does not offer Zed's previews.
++                        menu.when(is_dir, |menu| {
+                             menu.action("Search Inside", Box::new(NewSearchInDirectory))
+                         })
+                     } else {
+-                        menu.action("New File", Box::new(NewFile))
+-                            .action("New Folder", Box::new(NewDirectory))
+-                            .separator()
+-                            .when(is_local, |menu| {
+-                                menu.action(
+-                                    ui::utils::reveal_in_file_manager_label(is_remote),
+-                                    Box::new(RevealInFileManager),
+-                                )
+-                            })
+-                            .when(is_local, |menu| {
++                        // Tessera (FAW-MOVE-1): no New File or New Folder; Notepad++'s
++                        // FileBrowser creates no entry (fileBrowser.cpp:400-448).
++                        // Tessera (FAW-MENU-2): no Reveal in Finder here; ExtraMenu adds
++                        // Notepad++'s Explorer here in its place.
++                        menu.when(is_local, |menu| {
+                                 menu.action("Open in Default App", Box::new(OpenWithSystem))
+                             })
+-                            .action("Open in Terminal", Box::new(OpenInTerminal))
+-                            .when(is_markdown, |menu| {
+-                                menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
+-                            })
+-                            .when(is_svg, |menu| {
+-                                menu.action("Open SVG Preview", Box::new(OpenSvgPreview))
+-                            })
++                            // Tessera (FAW-MENU-1): no Open in Terminal, Open Markdown Preview
++                            // or Open SVG Preview; Tessera links no terminal and offers no
++                            // Zed previews.
+                             .when(is_dir, |menu| {
+                                 menu.separator()
+                                     .action("Find in Folder…", Box::new(NewSearchInDirectory))
+@@ -1231,18 +1236,10 @@ impl ProjectPanel {
+                                 menu.separator()
+                                     .action("Compare Marked Files", Box::new(CompareMarkedFiles))
+                             })
+-                            .separator()
+-                            .action("Cut", Box::new(Cut))
+-                            .action("Copy", Box::new(Copy))
+-                            .action("Duplicate", Box::new(Duplicate))
+-                            .action_disabled_when(!has_pasteable_content, "Paste", Box::new(Paste))
+-                            .when(!is_collab, |menu| {
+-                                let can_undo = self.undo_manager.can_undo();
+-                                let can_redo = self.undo_manager.can_redo();
+-
+-                                menu.action_disabled_when(!can_undo, "Undo", Box::new(Undo))
+-                                    .action_disabled_when(!can_redo, "Redo", Box::new(Redo))
+-                            })
++                            // Tessera (FAW-MOVE-1): no Cut, Copy, Duplicate or Paste; Notepad++'s
++                            // FileBrowser moves and copies no entry (fileBrowser.cpp:400-448).
++                            // Tessera (FAW-MENU-1): no Undo or Redo; Tessera refuses them, since
++                            // undoing a creation trashes it.
+                             .when(is_remote, |menu| {
+                                 menu.separator()
+                                     .action("Download...", Box::new(DownloadFromRemote))
+@@ -1280,21 +1277,14 @@ impl ProjectPanel {
+                                         )
+                                     })
+                             })
+-                            .when(!should_hide_rename, |menu| {
+-                                menu.separator().action("Rename", Box::new(Rename))
+-                            })
+-                            .when(!is_root && !is_collab, |menu| {
+-                                menu.action("Trash", Box::new(Trash { skip_prompt: false }))
+-                            })
+-                            .when(!is_root, |menu| {
+-                                menu.action("Delete", Box::new(Delete { skip_prompt: false }))
+-                            })
++                            // Tessera (FAW-MOVE-1): no Rename; Notepad++'s FileBrowser renames
++                            // no file (fileBrowser.cpp:400-448, :601-643 edits the label only).
++                            // Tessera (FAW-MENU-1): no Trash or Delete; Notepad++'s FileBrowser
++                            // removes no file, and File > Move to Recycle Bin is Tessera's one way.
++                            // Tessera (FAW-MENU-2): no Add Folders to Project; Notepad++'s
++                            // root menu has Remove alone, and Add is the empty area's.
+                             .when(!is_collab && is_root, |menu| {
+                                 menu.separator()
+-                                    .action(
+-                                        "Add Folders to Project…",
+-                                        Box::new(workspace::AddFolderToProject),
+-                                    )
+                                     .action("Remove from Project", Box::new(RemoveFromProject))
+                             })
+                             .when(is_dir && !is_root, |menu| {
+@@ -1310,6 +1300,11 @@ impl ProjectPanel {
+                                     .action("Expand All", Box::new(ExpandAllEntries))
+                                     .action("Collapse All", Box::new(CollapseAllEntries))
+                             })
++                            // Tessera (FAW-MENU-2): Notepad++'s FileBrowser entries.
++                            .map(|menu| match &extra {
++                                Some(extra) => extra(menu, &abs_path, is_root, is_dir),
++                                None => menu,
++                            })
+                     }
+                 })
+             });
+@@ -1350,6 +1345,32 @@ impl ProjectPanel {
+         cx.notify();
+     }
+ 
++    /// Tessera (FAW-MENU-2): `EmptyAreaMenu`'s menu at `position`, with no entry selected.
++    fn deploy_empty_area_menu(
++        &mut self,
++        empty: std::rc::Rc<dyn Fn(ContextMenu) -> ContextMenu>,
++        position: Point<Pixels>,
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) {
++        self.selection = None;
++        let focus = self.focus_handle.clone();
++        let context_menu =
++            ContextMenu::build(window, cx, |menu, _, _| empty(menu.context(focus)));
++        window.focus(&context_menu.focus_handle(cx), cx);
++        let subscription = cx.subscribe(&context_menu, |this, _, _: &DismissEvent, cx| {
++            this.context_menu.take();
++            cx.notify();
++        });
++        self.context_menu = Some(DeployedContextMenu {
++            menu: context_menu,
++            position,
++            anchor: None,
++            _subscription: subscription,
++        });
++        cx.notify();
++    }
++
+     fn open_context_menu(
+         &mut self,
+         _: &OpenContextMenu,
+@@ -2449,14 +2470,18 @@ impl ProjectPanel {
+         });
+     }
+ 
+-    fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
+-        self.add_entry(false, window, cx)
++    fn new_file(&mut self, _: &NewFile, _: &mut Window, _: &mut Context<Self>) {
++        // Tessera (FAW-MOVE-1): Folder as Workspace moves, copies, renames and creates no
++        // entry; Notepad++'s FileBrowser has no such command (fileBrowser.cpp:400-448).
+     }
+ 
+-    fn new_directory(&mut self, _: &NewDirectory, window: &mut Window, cx: &mut Context<Self>) {
+-        self.add_entry(true, window, cx)
++    fn new_directory(&mut self, _: &NewDirectory, _: &mut Window, _: &mut Context<Self>) {
++        // Tessera (FAW-MOVE-1): Folder as Workspace moves, copies, renames and creates no
++        // entry; Notepad++'s FileBrowser has no such command (fileBrowser.cpp:400-448).
+     }
+ 
++    // Tessera (FAW-MOVE-1): left unused by the handlers that no longer move or create entries.
++    #[allow(dead_code)]
+     fn add_entry(&mut self, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) {
+         let Some((worktree_id, entry_id)) = self
+             .selection
+@@ -2539,6 +2564,8 @@ impl ProjectPanel {
+         cx.notify();
+     }
+ 
++    // Tessera (FAW-MOVE-1): left unused by the handlers that no longer move or create entries.
++    #[allow(dead_code)]
+     fn unflatten_entry_id(&self, leaf_entry_id: ProjectEntryId) -> ProjectEntryId {
+         if let Some(ancestors) = self.state.ancestors.get(&leaf_entry_id) {
+             ancestors
+@@ -2559,6 +2586,8 @@ impl ProjectPanel {
+         self.undo_manager.redo().log_err();
+     }
+ 
++    // Tessera (FAW-MOVE-1): left unused by the handlers that no longer move or create entries.
++    #[allow(dead_code)]
+     fn rename_impl(
+         &mut self,
+         selection: Option<Range<usize>>,
+@@ -2624,8 +2653,9 @@ impl ProjectPanel {
+         }
+     }
+ 
+-    fn rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
+-        self.rename_impl(None, window, cx);
++    fn rename(&mut self, _: &Rename, _: &mut Window, _: &mut Context<Self>) {
++        // Tessera (FAW-MOVE-1): Folder as Workspace moves, copies, renames and creates no
++        // entry; Notepad++'s FileBrowser has no such command (fileBrowser.cpp:400-448).
+     }
+ 
+     fn trash(&mut self, action: &Trash, window: &mut Window, cx: &mut Context<Self>) {
+@@ -3585,24 +3615,18 @@ impl ProjectPanel {
+         }
+     }
+ 
+-    fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
+-        let entries = self.disjoint_effective_entries_excluding_roots(cx);
+-        if !entries.is_empty() {
+-            self.write_entries_to_system_clipboard(&entries, cx);
+-            self.clipboard = Some(ClipboardEntry::Cut(entries));
+-            cx.notify();
+-        }
++    fn cut(&mut self, _: &Cut, _: &mut Window, _: &mut Context<Self>) {
++        // Tessera (FAW-MOVE-1): Folder as Workspace moves, copies, renames and creates no
++        // entry; Notepad++'s FileBrowser has no such command (fileBrowser.cpp:400-448).
+     }
+ 
+-    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+-        let entries = self.disjoint_effective_entries_excluding_roots(cx);
+-        if !entries.is_empty() {
+-            self.write_entries_to_system_clipboard(&entries, cx);
+-            self.clipboard = Some(ClipboardEntry::Copied(entries));
+-            cx.notify();
+-        }
++    fn copy(&mut self, _: &Copy, _: &mut Window, _: &mut Context<Self>) {
++        // Tessera (FAW-MOVE-1): Folder as Workspace moves, copies, renames and creates no
++        // entry; Notepad++'s FileBrowser has no such command (fileBrowser.cpp:400-448).
+     }
+ 
++    // Tessera (FAW-MOVE-1): left unused by the handlers that no longer move or create entries.
++    #[allow(dead_code)]
+     fn create_paste_path(
+         &self,
+         source: &SelectedEntry,
+@@ -3667,21 +3691,13 @@ impl ProjectPanel {
+         Some((new_path.as_rel_path().into(), disambiguation_range))
+     }
+ 
+-    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+-        if let Some(external_paths) = self.external_paths_from_system_clipboard(cx) {
+-            let target_entry_id = self
+-                .selection
+-                .map(|s| s.entry_id)
+-                .or(self.state.last_worktree_root_id);
+-            if let Some(entry_id) = target_entry_id {
+-                self.drop_external_files(external_paths.paths(), entry_id, window, cx);
+-            }
+-            return;
+-        }
+-
+-        self.paste_from_internal_clipboard(window, cx);
++    fn paste(&mut self, _: &Paste, _: &mut Window, _: &mut Context<Self>) {
++        // Tessera (FAW-MOVE-1): Folder as Workspace moves, copies, renames and creates no
++        // entry; Notepad++'s FileBrowser has no such command (fileBrowser.cpp:400-448).
+     }
+ 
++    // Tessera (FAW-MOVE-1): left unused by the handlers that no longer move or create entries.
++    #[allow(dead_code)]
+     fn paste_from_internal_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+         let Some(clipboard_entry) = self
+             .clipboard
+@@ -3705,6 +3721,8 @@ impl ProjectPanel {
+         }
+     }
+ 
++    // Tessera (FAW-MOVE-1): left unused by the handlers that no longer move or create entries.
++    #[allow(dead_code)]
+     fn transfer_entries(
+         &mut self,
+         entries: BTreeSet<SelectedEntry>,
+@@ -4010,13 +4028,9 @@ impl ProjectPanel {
+         .detach();
+     }
+ 
+-    fn duplicate(&mut self, _: &Duplicate, window: &mut Window, cx: &mut Context<Self>) {
+-        let entries = self.disjoint_effective_entries_excluding_roots(cx);
+-        if entries.is_empty() {
+-            return;
+-        }
+-
+-        self.transfer_entries(entries, EntryTransferOperation::Copy, window, cx);
++    fn duplicate(&mut self, _: &Duplicate, _: &mut Window, _: &mut Context<Self>) {
++        // Tessera (FAW-MOVE-1): Folder as Workspace moves, copies, renames and creates no
++        // entry; Notepad++'s FileBrowser has no such command (fileBrowser.cpp:400-448).
+     }
+ 
+     fn copy_path(
+@@ -4274,6 +4288,8 @@ impl ProjectPanel {
+         }
+     }
+ 
++    // Tessera (FAW-MOVE-1): left unused by the handlers that no longer move or create entries.
++    #[allow(dead_code)]
+     fn move_worktree_root(
+         &mut self,
+         entry_to_move: ProjectEntryId,
+@@ -4297,6 +4313,8 @@ impl ProjectPanel {
+         });
+     }
+ 
++    // Tessera (FAW-MOVE-1): left unused by the handlers that no longer move or create entries.
++    #[allow(dead_code)]
+     fn move_worktree_entry(
+         &mut self,
+         entry_to_move: ProjectEntryId,
+@@ -4458,6 +4476,66 @@ impl ProjectPanel {
+         Some((worktree.read(cx), entry))
+     }
+ 
++    /// Tessera (FAW-SESSION-2): the folders shown expanded, roots included, as absolute paths,
++    /// for Notepad++'s `<expanded path>` (`FileBrowser::getExpandedPathsFromFaW`).
++    pub fn expanded_paths(&self, cx: &App) -> Vec<std::path::PathBuf> {
++        let mut paths = Vec::new();
++        for worktree in self.project.read(cx).visible_worktrees(cx) {
++            let worktree = worktree.read(cx);
++            let Some(ids) = self.state.expanded_dir_ids.get(&worktree.id()) else {
++                continue;
++            };
++            for id in ids {
++                if let Some(entry) = worktree.entry_for_id(*id).filter(|entry| entry.is_dir()) {
++                    paths.push(worktree.absolutize(&entry.path));
++                }
++            }
++        }
++        paths
++    }
++
++    /// Tessera (FAW-SESSION-2): shows exactly the folders of `paths` expanded in every visible
++    /// worktree, as Notepad++'s `applyExpandState` folds every other node; a path no worktree
++    /// holds a folder entry for is skipped.
++    pub fn set_expanded_paths(
++        &mut self,
++        paths: &[std::path::PathBuf],
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) {
++        let project = self.project.read(cx);
++        let mut expanded: HashMap<WorktreeId, Vec<ProjectEntryId>> = project
++            .visible_worktrees(cx)
++            .map(|worktree| (worktree.read(cx).id(), Vec::new()))
++            .collect();
++        for path in paths {
++            let Some(project_path) = project.find_project_path(path, cx) else {
++                continue;
++            };
++            let Some(entry) = project
++                .entry_for_path(&project_path, cx)
++                .filter(|entry| entry.is_dir())
++            else {
++                continue;
++            };
++            if let Some(ids) = expanded.get_mut(&project_path.worktree_id)
++                && let Err(ix) = ids.binary_search(&entry.id)
++            {
++                ids.insert(ix, entry.id);
++            }
++        }
++        for (worktree_id, ids) in &expanded {
++            for id in ids {
++                self.project.update(cx, |project, cx| {
++                    project.expand_entry(*worktree_id, *id, cx);
++                });
++            }
++        }
++        self.state.expanded_dir_ids.extend(expanded);
++        self.update_visible_entries(None, false, false, window, cx);
++        cx.notify();
++    }
++
+     pub fn selected_entry_project_path(&self, cx: &App) -> Option<ProjectPath> {
+         let (worktree, entry) = self.selected_sub_entry(cx)?;
+         Some(ProjectPath {
+@@ -4495,6 +4573,8 @@ impl ProjectPanel {
+         Some(worktree.absolutize(&root_entry.path))
+     }
+ 
++    // Tessera (FAW-MOVE-1): left unused by the handlers that no longer move or create entries.
++    #[allow(dead_code)]
+     fn write_entries_to_system_clipboard(&self, entries: &BTreeSet<SelectedEntry>, cx: &mut App) {
+         let project = self.project.read(cx);
+         let paths: Vec<String> = entries
+@@ -4517,6 +4597,8 @@ impl ProjectPanel {
+         }
+     }
+ 
++    // Tessera (FAW-MOVE-1): left unused by the handlers that no longer move or create entries.
++    #[allow(dead_code)]
+     fn external_paths_from_system_clipboard(&self, cx: &App) -> Option<ExternalPaths> {
+         let clipboard_item = cx.read_from_clipboard()?;
+         for entry in clipboard_item.entries() {
+@@ -4529,6 +4611,8 @@ impl ProjectPanel {
+         None
+     }
+ 
++    // Tessera (FAW-MOVE-1): left unused by the handlers that no longer move or create entries.
++    #[allow(dead_code)]
+     fn has_pasteable_content(&self, cx: &App) -> bool {
+         if self
+             .clipboard
+@@ -4635,6 +4719,7 @@ impl ProjectPanel {
+             .collect();
+         let hide_root = settings.hide_root && visible_worktrees.len() == 1;
+         let hide_hidden = settings.hide_hidden;
++        let hide_links = cx.has_global::<HideLinks>();
+ 
+         let visible_entries_task = cx.spawn_in(window, async move |this, cx| {
+             let new_state = cx
+@@ -4674,6 +4759,16 @@ impl ProjectPanel {
+                                 entry_iter.advance();
+                                 continue;
+                             }
++                            // Tessera (FAW-LINK-1): a link, and a linked folder's entries, stay out.
++                            if hide_links
++                                && entry.canonical_path.is_some()
++                                && Some(entry.entry) != worktree_snapshot.root_entry()
++                            {
++                                if !entry_iter.advance_to_sibling() {
++                                    entry_iter.advance();
++                                }
++                                continue;
++                            }
+                             if auto_collapse_dirs && entry.kind.is_dir() {
+                                 auto_folded_ancestors.push(entry.id);
+                                 if !new_state.is_unfolded(&entry.id)
+@@ -5034,129 +5129,9 @@ impl ProjectPanel {
+         });
+     }
+ 
+-    fn drop_external_files(
+-        &mut self,
+-        paths: &[PathBuf],
+-        entry_id: ProjectEntryId,
+-        window: &mut Window,
+-        cx: &mut Context<Self>,
+-    ) {
+-        let mut paths: Vec<Arc<Path>> = paths.iter().map(|path| Arc::from(path.clone())).collect();
+-
+-        let open_file_after_drop = paths.len() == 1 && paths[0].is_file();
+-
+-        let Some((target_directory, worktree, fs)) = maybe!({
+-            let project = self.project.read(cx);
+-            let fs = project.fs().clone();
+-            let worktree = project.worktree_for_entry(entry_id, cx)?;
+-            let entry = worktree.read(cx).entry_for_id(entry_id)?;
+-            let path = entry.path.clone();
+-            let target_directory = if entry.is_dir() {
+-                path
+-            } else {
+-                path.parent()?.into()
+-            };
+-            Some((target_directory, worktree, fs))
+-        }) else {
+-            return;
+-        };
+-
+-        let mut paths_to_replace = Vec::new();
+-        for path in &paths {
+-            if let Some(name) = path.file_name()
+-                && let Some(name) = name.to_str()
+-            {
+-                let target_path = target_directory.join(RelPath::from_unix_str(name).unwrap());
+-                if worktree.read(cx).entry_for_path(&target_path).is_some() {
+-                    paths_to_replace.push((name.to_string(), path.clone()));
+-                }
+-            }
+-        }
+-
+-        cx.spawn_in(window, async move |this, cx| {
+-            async move {
+-                for (filename, original_path) in &paths_to_replace {
+-                    let prompt_message = format!(
+-                        concat!(
+-                            "A file or folder with name {} ",
+-                            "already exists in the destination folder. ",
+-                            "Do you want to replace it?"
+-                        ),
+-                        MarkdownInlineCode(filename)
+-                    );
+-                    let answer = cx
+-                        .update(|window, cx| {
+-                            window.prompt(
+-                                PromptLevel::Info,
+-                                &prompt_message,
+-                                None,
+-                                &["Replace", "Cancel"],
+-                                cx,
+-                            )
+-                        })?
+-                        .await?;
+-
+-                    if answer == 1
+-                        && let Some(item_idx) = paths.iter().position(|p| p == original_path)
+-                    {
+-                        paths.remove(item_idx);
+-                    }
+-                }
+-
+-                if paths.is_empty() {
+-                    return Ok(());
+-                }
+-
+-                let (worktree_id, task) = worktree.update(cx, |worktree, cx| {
+-                    (
+-                        worktree.id(),
+-                        worktree.copy_external_entries(target_directory, paths, fs, cx),
+-                    )
+-                });
+-
+-                let opened_entries: Vec<_> = task
+-                    .await
+-                    .with_context(|| "failed to copy external paths")?;
+-                this.update_in(cx, |this, window, cx| {
+-                    let mut did_open = false;
+-                    if open_file_after_drop && !opened_entries.is_empty() {
+-                        let settings = ProjectPanelSettings::get_global(cx);
+-                        if settings.auto_open.should_open_on_drop() {
+-                            this.open_entry(opened_entries[0], true, false, cx);
+-                            did_open = true;
+-                        }
+-                    }
+-
+-                    if !did_open {
+-                        let new_selection = opened_entries
+-                            .last()
+-                            .map(|&entry_id| (worktree_id, entry_id));
+-                        for &entry_id in &opened_entries {
+-                            this.expand_entry(worktree_id, entry_id, cx);
+-                        }
+-                        this.marked_entries.clear();
+-                        this.update_visible_entries(new_selection, false, false, window, cx);
+-                    }
+-
+-                    let changes: Vec<Change> = opened_entries
+-                        .iter()
+-                        .filter_map(|entry_id| {
+-                            worktree.read(cx).entry_for_id(*entry_id).map(|entry| {
+-                                Change::Created(ProjectPath {
+-                                    worktree_id,
+-                                    path: entry.path.clone(),
+-                                })
+-                            })
+-                        })
+-                        .collect();
+-
+-                    this.undo_manager.record(changes).log_err();
+-                })
+-            }
+-            .log_err()
+-            .await
+-        })
+-        .detach();
++    fn drop_external_files(&mut self, _: &[PathBuf], _: ProjectEntryId, _: &mut Window, _: &mut Context<Self>) {
++        // Tessera (FAW-MOVE-1): Folder as Workspace moves, copies, renames and creates no
++        // entry; Notepad++'s FileBrowser has no such command (fileBrowser.cpp:400-448).
+     }
+ 
+     fn refresh_drag_cursor_style(
+@@ -5242,289 +5217,9 @@ impl ProjectPanel {
+         Self::file_drag_paths_for_selections(&self.project, entries, cx)
+     }
+ 
+-    fn drag_onto(
+-        &mut self,
+-        selections: &DraggedSelection,
+-        target_entry_id: ProjectEntryId,
+-        is_file: bool,
+-        window: &mut Window,
+-        cx: &mut Context<Self>,
+-    ) {
+-        let resolved_selections = selections
+-            .items()
+-            .map(|entry| SelectedEntry {
+-                entry_id: self.resolve_entry(entry.entry_id),
+-                worktree_id: entry.worktree_id,
+-            })
+-            .collect::<BTreeSet<SelectedEntry>>();
+-        let entries = self.disjoint_entries(resolved_selections, cx);
+-
+-        let root_entries: Vec<ProjectEntryId> = {
+-            let project = self.project.read(cx);
+-            entries
+-                .iter()
+-                .filter(|entry| project.entry_is_worktree_root(entry.entry_id, cx))
+-                .map(|entry| entry.entry_id)
+-                .collect()
+-        };
+-        if !root_entries.is_empty() {
+-            for entry_id in root_entries {
+-                self.move_worktree_root(entry_id, target_entry_id, cx);
+-            }
+-            return;
+-        }
+-
+-        if Self::is_copy_modifier_set(&window.modifiers()) {
+-            let _ = maybe!({
+-                let project = self.project.read(cx);
+-                let target_worktree = project.worktree_for_entry(target_entry_id, cx)?;
+-                let worktree_id = target_worktree.read(cx).id();
+-                let target_entry = target_worktree
+-                    .read(cx)
+-                    .entry_for_id(target_entry_id)?
+-                    .clone();
+-
+-                let mut copy_tasks = Vec::new();
+-                let mut disambiguation_range = None;
+-                for selection in &entries {
+-                    let (new_path, new_disambiguation_range) = self.create_paste_path(
+-                        selection,
+-                        (target_worktree.clone(), &target_entry),
+-                        cx,
+-                    )?;
+-
+-                    let task = self.project.update(cx, |project, cx| {
+-                        project.copy_entry(selection.entry_id, (worktree_id, new_path).into(), cx)
+-                    });
+-                    copy_tasks.push(task);
+-                    disambiguation_range = new_disambiguation_range.or(disambiguation_range);
+-                }
+-
+-                let item_count = copy_tasks.len();
+-
+-                cx.spawn_in(window, async move |project_panel, cx| {
+-                    let mut last_succeed = None;
+-                    let mut changes = Vec::new();
+-                    for task in copy_tasks.into_iter() {
+-                        if let Some(Some(entry)) = task.await.log_err() {
+-                            last_succeed = Some(entry.id);
+-                            changes.push(Change::Created((worktree_id, entry.path).into()));
+-                        }
+-                    }
+-                    // update selection
+-                    if let Some(entry_id) = last_succeed {
+-                        project_panel
+-                            .update_in(cx, |project_panel, window, cx| {
+-                                project_panel.selection = Some(SelectedEntry {
+-                                    worktree_id,
+-                                    entry_id,
+-                                });
+-                                // if only one entry was dragged and it was disambiguated, open the rename editor
+-                                if item_count == 1 && disambiguation_range.is_some() {
+-                                    project_panel.rename_impl(disambiguation_range, window, cx);
+-                                }
+-
+-                                project_panel.undo_manager.record(changes)
+-                            })?
+-                            .log_err();
+-                    }
+-
+-                    std::result::Result::Ok::<(), anyhow::Error>(())
+-                })
+-                .detach();
+-                Some(())
+-            });
+-        } else {
+-            let update_marks = !self.marked_entries.is_empty();
+-            let active_selection = selections.active_selection;
+-
+-            // For folded selections, track the leaf suffix relative to the resolved
+-            // entry so we can refresh it after the move completes.
+-            let (folded_selection_info, folded_selection_entries): (
+-                Vec<(ProjectEntryId, RelPathBuf)>,
+-                HashSet<SelectedEntry>,
+-            ) = {
+-                let project = self.project.read(cx);
+-                let mut info = Vec::new();
+-                let mut folded_entries = HashSet::default();
+-
+-                for selection in selections.items() {
+-                    let resolved_id = self.resolve_entry(selection.entry_id);
+-                    if resolved_id == selection.entry_id {
+-                        continue;
+-                    }
+-                    folded_entries.insert(*selection);
+-                    let Some(source_path) = project.path_for_entry(resolved_id, cx) else {
+-                        continue;
+-                    };
+-                    let Some(leaf_path) = project.path_for_entry(selection.entry_id, cx) else {
+-                        continue;
+-                    };
+-                    let Ok(suffix) = leaf_path.path.strip_prefix(source_path.path.as_ref()) else {
+-                        continue;
+-                    };
+-                    if suffix.as_unix_str().is_empty() {
+-                        continue;
+-                    }
+-
+-                    info.push((resolved_id, suffix.to_rel_path_buf()));
+-                }
+-                (info, folded_entries)
+-            };
+-
+-            // Capture old paths before moving so we can record undo operations.
+-            let old_paths: HashMap<ProjectEntryId, ProjectPath> = {
+-                let project = self.project.read(cx);
+-                entries
+-                    .iter()
+-                    .filter_map(|entry| {
+-                        let path = project.path_for_entry(entry.entry_id, cx)?;
+-                        Some((entry.entry_id, path))
+-                    })
+-                    .collect()
+-            };
+-            let destination_worktree_id = self
+-                .project
+-                .read(cx)
+-                .worktree_for_entry(target_entry_id, cx)
+-                .map(|wt| wt.read(cx).id());
+-
+-            let path_style = self.project.read(cx).path_style(cx);
+-
+-            let mut move_tasks: Vec<(
+-                ProjectEntryId,
+-                Option<(String, String)>,
+-                Task<Result<CreatedEntry>>,
+-            )> = Vec::new();
+-            for entry in entries {
+-                if let Some((destination, task)) =
+-                    self.move_worktree_entry(entry.entry_id, target_entry_id, is_file, cx)
+-                {
+-                    let names = old_paths.get(&entry.entry_id).map(|from| {
+-                        let project = self.project.read(cx);
+-                        (
+-                            project_path_display(project, from, path_style, cx),
+-                            project_path_display(project, &destination, path_style, cx),
+-                        )
+-                    });
+-                    move_tasks.push((entry.entry_id, names, task));
+-                }
+-            }
+-
+-            if move_tasks.is_empty() {
+-                return;
+-            }
+-
+-            let workspace = self.workspace.clone();
+-            if folded_selection_info.is_empty() {
+-                cx.spawn_in(window, async move |project_panel, mut cx| {
+-                    let mut changes = Vec::new();
+-                    for (entry_id, names, task) in move_tasks {
+-                        if let Some(CreatedEntry::Included(new_entry)) = task
+-                            .await
+-                            .map_err(|err| explain_move_error(err, names.as_ref()))
+-                            .notify_workspace_async_err(workspace.clone(), &mut cx)
+-                        {
+-                            if let (Some(old_path), Some(worktree_id)) =
+-                                (old_paths.get(&entry_id), destination_worktree_id)
+-                            {
+-                                changes.push(Change::Renamed(
+-                                    old_path.clone(),
+-                                    (worktree_id, new_entry.path).into(),
+-                                ));
+-                            }
+-                        }
+-                    }
+-                    project_panel
+-                        .update(cx, |this, _| {
+-                            this.undo_manager.record(changes).log_err();
+-                        })
+-                        .ok();
+-                })
+-                .detach();
+-            } else {
+-                cx.spawn_in(window, async move |project_panel, mut cx| {
+-                    // Await all move tasks and collect successful results
+-                    let mut move_results: Vec<(ProjectEntryId, Entry)> = Vec::new();
+-                    let mut operations = Vec::new();
+-                    for (entry_id, names, task) in move_tasks {
+-                        if let Some(CreatedEntry::Included(new_entry)) = task
+-                            .await
+-                            .map_err(|err| explain_move_error(err, names.as_ref()))
+-                            .notify_workspace_async_err(workspace.clone(), &mut cx)
+-                        {
+-                            if let (Some(old_path), Some(worktree_id)) =
+-                                (old_paths.get(&entry_id), destination_worktree_id)
+-                            {
+-                                operations.push(Change::Renamed(
+-                                    old_path.clone(),
+-                                    (worktree_id, new_entry.path.clone()).into(),
+-                                ));
+-                            }
+-                            move_results.push((entry_id, new_entry));
+-                        }
+-                    }
+-
+-                    if move_results.is_empty() {
+-                        return;
+-                    }
+-
+-                    project_panel
+-                        .update(cx, |this, _| {
+-                            this.undo_manager.record(operations).log_err();
+-                        })
+-                        .ok();
+-
+-                    // For folded selections, we need to refresh the leaf paths (with suffixes)
+-                    // because they may not be indexed yet after the parent directory was moved.
+-                    // First collect the paths to refresh, then refresh them.
+-                    let paths_to_refresh: Vec<(Entity<Worktree>, Arc<RelPath>)> = project_panel
+-                        .update(cx, |project_panel, cx| {
+-                            let project = project_panel.project.read(cx);
+-                            folded_selection_info
+-                                .iter()
+-                                .filter_map(|(resolved_id, suffix)| {
+-                                    let (_, new_entry) =
+-                                        move_results.iter().find(|(id, _)| id == resolved_id)?;
+-                                    let worktree = project.worktree_for_entry(new_entry.id, cx)?;
+-                                    let leaf_path = new_entry.path.join(suffix);
+-                                    Some((worktree, leaf_path.into()))
+-                                })
+-                                .collect()
+-                        })
+-                        .ok()
+-                        .unwrap_or_default();
+-
+-                    let refresh_tasks: Vec<_> = paths_to_refresh
+-                        .into_iter()
+-                        .filter_map(|(worktree, leaf_path)| {
+-                            worktree.update(cx, |worktree, cx| {
+-                                worktree
+-                                    .as_local_mut()
+-                                    .map(|local| local.refresh_entry(leaf_path, None, cx))
+-                            })
+-                        })
+-                        .collect();
+-
+-                    for task in refresh_tasks {
+-                        task.await.log_err();
+-                    }
+-
+-                    if update_marks && !folded_selection_entries.is_empty() {
+-                        project_panel
+-                            .update(cx, |project_panel, cx| {
+-                                project_panel.marked_entries.retain(|entry| {
+-                                    !folded_selection_entries.contains(entry)
+-                                        || *entry == active_selection
+-                                });
+-                                cx.notify();
+-                            })
+-                            .ok();
+-                    }
+-                })
+-                .detach();
+-            }
+-        }
++    fn drag_onto(&mut self, _: &DraggedSelection, _: ProjectEntryId, _: bool, _: &mut Window, _: &mut Context<Self>) {
++        // Tessera (FAW-MOVE-1): Folder as Workspace moves, copies, renames and creates no
++        // entry; Notepad++'s FileBrowser has no such command (fileBrowser.cpp:400-448).
+     }
+ 
+     fn index_for_entry(
+@@ -7959,6 +7654,8 @@ impl Render for ProjectPanel {
+                         .child(
+                             div()
+                                 .id("project-panel-blank-area")
++                                // Tessera (FAW-MENU-2): tests find the empty area by it.
++                                .debug_selector(|| "project-panel-blank-area".to_owned())
+                                 .block_mouse_except_scroll()
+                                 // `block_mouse_except_scroll` prevents the dock's own
+                                 // focus-follows-mouse hover handler from seeing this area,
+@@ -8076,6 +7773,18 @@ impl Render for ProjectPanel {
+                                 .on_mouse_down(
+                                     MouseButton::Right,
+                                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
++                                        // Tessera (FAW-MENU-2): Notepad++'s empty-area menu.
++                                        if let Some(empty) =
++                                            cx.try_global::<EmptyAreaMenu>().map(|menu| menu.0.clone())
++                                        {
++                                            this.deploy_empty_area_menu(
++                                                empty,
++                                                event.position,
++                                                window,
++                                                cx,
++                                            );
++                                            return;
++                                        }
+                                         // When deploying the context menu anywhere below the last project entry,
+                                         // act as if the user clicked the root of the last worktree.
+                                         if let Some(entry_id) = this.state.last_worktree_root_id {
+@@ -8365,6 +8074,8 @@ impl ClipboardEntry {
+         }
+     }
+ 
++    // Tessera (FAW-MOVE-1): left unused by the handlers that no longer move or create entries.
++    #[allow(dead_code)]
+     fn into_copy_entry(self) -> Self {
+         match self {
+             ClipboardEntry::Copied(_) => self,
+@@ -8426,6 +8137,8 @@ fn git_status_indicator(git_status: GitSummary) -> Option<(&'static str, Color)>
+     None
+ }
+ 
++// Tessera (FAW-MOVE-1): nothing moves entries.
++#[allow(dead_code)]
+ fn explain_move_error(err: anyhow::Error, names: Option<&(String, String)>) -> anyhow::Error {
+     match names {
+         Some((from, to)) if already_exists_error(&err) => err.context(format!(
+diff --git a/src/undo.rs b/src/undo.rs
+index e325fb4..4a3a649 100644
+--- a/src/undo.rs
++++ b/src/undo.rs
+@@ -348,6 +348,8 @@ struct Inner {
+ 
+ /// pls arc this
+ #[derive(Clone)]
++// Tessera (FAW-MENU-1): the context menu no longer asks `can_undo` or `can_redo`.
++#[allow(dead_code)]
+ pub struct UndoManager {
+     tx: mpsc::Sender<UndoMessage>,
+     is_via_collab: bool,
+@@ -406,11 +408,13 @@ impl UndoManager {
+     }
+     /// just for the UI, an undo may still fail if there are concurrent file
+     /// operations happening.
++    #[allow(dead_code)]
+     pub fn can_undo(&self) -> bool {
+         self.can_undo.load(Ordering::Relaxed)
+     }
+     /// just for the UI, an undo may still fail if there are concurrent file
+     /// operations happening.
++    #[allow(dead_code)]
+     pub fn can_redo(&self) -> bool {
+         self.can_redo.load(Ordering::Relaxed)
+     }

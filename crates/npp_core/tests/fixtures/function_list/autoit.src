@@ -1,0 +1,5 @@
+Func Main()
+EndFunc
+; Func Hidden()
+Func _Add($a, $b)
+EndFunc

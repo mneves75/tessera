@@ -1,0 +1,83 @@
+[package]
+name = "agentnotes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+agent_panel.workspace = true
+anyhow.workspace = true
+async-tar.workspace = true
+async-trait.workspace = true
+env_logger.workspace = true
+futures.workspace = true
+image.workspace = true
+libc.workspace = true
+log.workspace = true
+menu.workspace = true
+notes_core.workspace = true
+pulldown-cmark.workspace = true
+resvg.workspace = true
+run_workspace.workspace = true
+serde_json.workspace = true
+safe_save.workspace = true
+rquickjs.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+unicode-normalization.workspace = true
+url.workspace = true
+smol.workspace = true
+tessera_features.workspace = true
+uuid.workspace = true
+
+assets.workspace = true
+client.workspace = true
+db.workspace = true
+editor.workspace = true
+fs.workspace = true
+git.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+http_client.workspace = true
+language.workspace = true
+# Tessera dropped Zed's grammars (CHANGELOG 0.5.0); notes still need Markdown highlighting.
+languages = { workspace = true, features = ["load-grammars"] }
+markdown_preview.workspace = true
+node_runtime.workspace = true
+paths.workspace = true
+project.workspace = true
+release_channel.workspace = true
+reqwest_client.workspace = true
+rope.workspace = true
+session.workspace = true
+settings.workspace = true
+text.workspace = true
+theme.workspace = true
+theme_settings.workspace = true
+ui.workspace = true
+util.workspace = true
+watch.workspace = true
+workspace.workspace = true
+
+# Linux windows: GPUI's Wayland backend, and X11 for XWayland (KTD2). Only this crate turns them on.
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+
+[dev-dependencies]
+proptest.workspace = true
+http_client = { workspace = true, features = ["test-support"] }
+safe_save = { workspace = true, features = ["fault"] }
+tempfile.workspace = true
+notes_core = { workspace = true, features = ["test-support"] }
+editor = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+language = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+workspace = { workspace = true, features = ["test-support"] }

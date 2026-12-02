@@ -1,0 +1,27 @@
+name: Feature request
+description: Propose an improvement or Notepad++ / MiaoYan parity gap
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: app
+    attributes:
+      label: Application
+      options:
+        - Tessera (macOS)
+        - Agents Notes (macOS / Linux)
+        - Both / shared crates
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or parity gap
+      description: What workflow is missing or differs from Notepad++ v8.9.9 / MiaoYan?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+    validations:
+      required: true

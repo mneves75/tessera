@@ -1,0 +1,20 @@
+{
+  "id": "SRCH-EXT-01",
+  "rule": "SRCH-EXT-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:132-223",
+  "why": "the five single escapes",
+  "checks": [
+    {
+      "kind": "extended",
+      "query": "\\r\\n\\t\\0\\\\",
+      "units": [
+        13,
+        10,
+        9,
+        0,
+        92
+      ]
+    }
+  ]
+}

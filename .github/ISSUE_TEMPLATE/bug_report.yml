@@ -1,0 +1,52 @@
+name: Bug report
+description: Report a bug in Tessera or Agents Notes
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: app
+    attributes:
+      label: Application
+      options:
+        - Tessera (macOS)
+        - Agents Notes (macOS)
+        - Agents Notes (Linux)
+        - tessera-cli
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Version shown in About or commit SHA
+      placeholder: "1.0.0-beta"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating System
+      placeholder: "macOS 26.x (Apple Silicon) / Arch Linux x86_64"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open...
+        2. Run...
+        3. Observe...
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context / Notepad++ reference
+      description: File encoding, line endings, or relevant Notepad++ v8.9.9 behavior (do not attach private notes or secrets).

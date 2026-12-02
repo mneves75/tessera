@@ -1,0 +1,1596 @@
+diff --git a/src/app.rs b/src/app.rs
+index e017195..fd5e81d 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -878,6 +878,13 @@ enum PlatformOwnedDragState {
+     RestoredInSourceWindow,
+ }
+ 
++/// Tessera: while set, [`App::open_url`] opens only `http` and `https` URLs and
++/// [`App::open_with_system`] opens nothing: a link in a document from anyone must not reach the
++/// system's launcher. Unset, upstream's.
++pub struct WebLinksOnly;
++
++impl Global for WebLinksOnly {}
++
+ /// Contains the state of the full application, and passed as a reference to a variety of callbacks.
+ /// Other [Context] derefs to this type.
+ /// You need a reference to an `App` to access the state of a [Entity].
+@@ -2095,9 +2102,15 @@ impl App {
+         self.platform.delete_credentials(url)
+     }
+ 
+-    /// Directs the platform's default browser to open the given URL.
++    /// Directs the platform's default browser to open the given URL. While [`WebLinksOnly`] is
++    /// set, only an `http` or `https` URL is opened, and none with a space or a control
++    /// character: the parser drops those, the platform launcher gets the raw string.
+     pub fn open_url(&self, url: &str) {
+-        self.platform.open_url(url);
++        let web = !url.contains(|c: char| c.is_whitespace() || c.is_control())
++            && url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
++        if web || !self.has_global::<WebLinksOnly>() {
++            self.platform.open_url(url);
++        }
+     }
+ 
+     /// Registers the given URL scheme (e.g. `zed` for `zed://` urls) to be
+@@ -2212,9 +2225,12 @@ impl App {
+         self.platform.reveal_path(path)
+     }
+ 
+-    /// Opens the specified path with the system's default application.
++    /// Opens the specified path with the system's default application. While [`WebLinksOnly`]
++    /// is set, nothing is opened.
+     pub fn open_with_system(&self, path: &Path) {
+-        self.platform.open_with_system(path)
++        if !self.has_global::<WebLinksOnly>() {
++            self.platform.open_with_system(path)
++        }
+     }
+ 
+     /// Returns whether the user has configured scrollbars to auto-hide at the platform level.
+diff --git a/src/platform.rs b/src/platform.rs
+index ae10f6d..fcf3375 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -38,12 +38,13 @@ pub(crate) type PlatformScreenCaptureFrame =
+ 
+ use crate::{
+     Action, AnyWindowHandle, App, AsyncWindowContext, BackgroundExecutor, Bounds, Corners,
+-    DEFAULT_WINDOW_SIZE, DevicePixels, DispatchEventResult, Edges, ExternalDragPayload, Font,
+-    FontId, FontMetrics, FontRun, ForegroundExecutor, GlyphId, GpuSpecs, Hsla, ImageSource, Keymap,
+-    LineLayout, MissingGlyphSink, Pixels, PlatformGestures, PlatformInput, Point, Priority,
+-    RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Scene, ShapedGlyph,
+-    ShapedRun, SharedString, Size, SvgRenderer, SystemWindowTab, Task, Window, WindowControlArea,
+-    hash, point, px, size,
++    DEFAULT_WINDOW_SIZE, DevicePixels, DirectionalLineLayout, DispatchEventResult, Edges,
++    ExternalDragPayload, FixedAdvance, Font, FontId, FontMetrics, FontRun, ForegroundExecutor,
++    GlyphId, GpuSpecs, Hsla, ImageSource, Keymap, LineLayout, MissingGlyphSink, Pixels,
++    PlatformGestures, PlatformInput, Point, Priority, RenderGlyphParams, RenderImage,
++    RenderImageParams, RenderSvgParams, Scene, ShapedGlyph, ShapedRun, SharedString, Size,
++    SvgRenderer, SystemWindowTab, Task, TextDirection, Window, WindowControlArea, hash, point, px,
++    size,
+ };
+ #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+ use anyhow::bail;
+@@ -1663,6 +1664,32 @@ pub trait PlatformTextSystem: Send + Sync {
+     ) -> Result<(Size<DevicePixels>, Vec<u8>)>;
+     /// Layout a line of text with the given font runs.
+     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout;
++    /// Whether layouts from this backend honor one font size per run.
++    fn supports_mixed_font_sizes(&self) -> bool {
++        false
++    }
++    /// Layout a line with one font size per run on backends that support it.
++    fn layout_line_with_sizes(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        runs: &[FontRun],
++        _sizes: &[Pixels],
++    ) -> LineLayout {
++        self.layout_line(text, font_size, runs)
++    }
++    /// Shape a row with an explicit base direction and the native visual caret edges.
++    fn layout_directional_line(
++        &self,
++        _text: &str,
++        _font_size: Pixels,
++        _runs: &[FontRun],
++        _sizes: &[Pixels],
++        _fixed_advances: &[FixedAdvance],
++        _direction: TextDirection,
++    ) -> Option<DirectionalLineLayout> {
++        None
++    }
+     /// Returns the recommended text rendering mode for the given font and size.
+     fn recommended_rendering_mode(&self, _font_id: FontId, _font_size: Pixels)
+     -> TextRenderingMode;
+diff --git a/src/text_system.rs b/src/text_system.rs
+index 2db72fe..f388c2c 100644
+--- a/src/text_system.rs
++++ b/src/text_system.rs
+@@ -1,9 +1,11 @@
++mod directional_line;
+ mod font_fallbacks;
+ mod font_features;
+ mod line;
+ mod line_layout;
+ mod line_wrapper;
+ 
++pub use directional_line::*;
+ pub use font_fallbacks::*;
+ pub use font_features::*;
+ pub use line::*;
+@@ -429,6 +431,53 @@ impl TextSystem {
+             .width
+     }
+ 
++    /// Shapes one line for measurement without requiring a window.
++    /// `sizes` contains one absolute pixel size per font run, or is empty to use `font_size`.
++    pub fn measure_line_with_sizes(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        runs: &[FontRun],
++        sizes: &[Pixels],
++    ) -> LineLayout {
++        let (font_size, sizes) = self.resolve_line_sizes(font_size, runs.len(), sizes);
++        if sizes.is_empty() {
++            self.platform_text_system.layout_line(text, font_size, runs)
++        } else {
++            self.platform_text_system
++                .layout_line_with_sizes(text, font_size, runs, sizes)
++        }
++    }
++
++    /// Measure the same native clusters as the window shaper without requiring a window.
++    pub fn measure_directional_line(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        runs: &[FontRun],
++        sizes: &[Pixels],
++        advances: &[FixedAdvance],
++        direction: TextDirection,
++    ) -> Option<DirectionalLineLayout> {
++        let (font_size, sizes) = self.resolve_line_sizes(font_size, runs.len(), sizes);
++        self.platform_text_system
++            .layout_directional_line(text, font_size, runs, sizes, advances, direction)
++    }
++
++    fn resolve_line_sizes<'a>(
++        &self,
++        font_size: Pixels,
++        run_count: usize,
++        sizes: &'a [Pixels],
++    ) -> (Pixels, &'a [Pixels]) {
++        assert!(sizes.is_empty() || run_count == sizes.len());
++        match sizes.first() {
++            Some(&size) if sizes.iter().all(|&other| other == size) => (size, &[]),
++            Some(_) if self.platform_text_system.supports_mixed_font_sizes() => (font_size, sizes),
++            _ => (font_size, &[]),
++        }
++    }
++
+     /// Returns the width of an `em`.
+     ///
+     /// Uses the width of the `m` character in the given font and size.
+@@ -639,6 +688,29 @@ pub struct WindowTextSystem {
+     text_system: Arc<TextSystem>,
+ }
+ 
++fn decoration_runs(runs: &[TextRun]) -> SmallVec<[DecorationRun; 32]> {
++    let mut decorations = SmallVec::<[DecorationRun; 32]>::new();
++    for run in runs {
++        if let Some(last) = decorations.last_mut()
++            && last.color == run.color
++            && last.underline == run.underline
++            && last.strikethrough == run.strikethrough
++            && last.background_color == run.background_color
++        {
++            last.len += run.len as u32;
++            continue;
++        }
++        decorations.push(DecorationRun {
++            len: run.len as u32,
++            color: run.color,
++            background_color: run.background_color,
++            underline: run.underline,
++            strikethrough: run.strikethrough,
++        });
++    }
++    decorations
++}
++
+ impl WindowTextSystem {
+     /// Create a new WindowTextSystem with the given TextSystem.
+     pub fn new(text_system: Arc<TextSystem>) -> Self {
+@@ -686,38 +758,83 @@ impl WindowTextSystem {
+         font_size: Pixels,
+         runs: &[TextRun],
+         force_width: Option<Pixels>,
++    ) -> ShapedLine {
++        self.shape_line_at_sizes(text, font_size, runs, &[], force_width)
++    }
++
++    /// Shape and decorate a line using one absolute size in pixels per text run.
++    /// Empty sizes and backends without mixed-size shaping use the given base size.
++    pub fn shape_line_with_sizes(
++        &self,
++        text: SharedString,
++        font_size: Pixels,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        force_width: Option<Pixels>,
++    ) -> ShapedLine {
++        let (font_size, sizes) = self
++            .text_system
++            .resolve_line_sizes(font_size, runs.len(), sizes);
++        self.shape_line_at_sizes(text, font_size, runs, sizes, force_width)
++    }
++
++    /// Shape one display row in an explicit direction. A backend without native directional
++    /// geometry returns none. Use `ShapedLine::directional_layout` for caret affinity and visual
++    /// ranges. Fixed advances must be sorted and disjoint. The layout reserves their widths
++    /// without painting their text or adding caret edges inside them.
++    pub fn shape_directional_line(
++        &self,
++        text: SharedString,
++        font_size: Pixels,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        fixed_advances: &[FixedAdvance],
++        direction: TextDirection,
++    ) -> Option<ShapedLine> {
++        debug_assert!(!text.contains('\n'), "shape one display row at a time");
++        let (font_size, sizes) = self
++            .text_system
++            .resolve_line_sizes(font_size, runs.len(), sizes);
++        let layout = self.with_font_runs(runs, sizes, |runs, sizes| {
++            self.line_layout_cache.layout_directional_line(
++                &text,
++                font_size,
++                runs,
++                sizes,
++                fixed_advances,
++                direction,
++            )
++        })?;
++        Some(ShapedLine {
++            layout: layout.line().clone(),
++            text,
++            decoration_runs: decoration_runs(runs),
++            font_sizes: FontSizeSpans::new(runs, sizes),
++            directional_layout: Some(layout),
++        })
++    }
++
++    fn shape_line_at_sizes(
++        &self,
++        text: SharedString,
++        font_size: Pixels,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        force_width: Option<Pixels>,
+     ) -> ShapedLine {
+         debug_assert!(
+             text.find('\n').is_none(),
+             "text argument should not contain newlines"
+         );
+ 
+-        let mut decoration_runs = SmallVec::<[DecorationRun; 32]>::new();
+-        for run in runs {
+-            if let Some(last_run) = decoration_runs.last_mut()
+-                && last_run.color == run.color
+-                && last_run.underline == run.underline
+-                && last_run.strikethrough == run.strikethrough
+-                && last_run.background_color == run.background_color
+-            {
+-                last_run.len += run.len as u32;
+-                continue;
+-            }
+-            decoration_runs.push(DecorationRun {
+-                len: run.len as u32,
+-                color: run.color,
+-                background_color: run.background_color,
+-                underline: run.underline,
+-                strikethrough: run.strikethrough,
+-            });
+-        }
+-
+-        let layout = self.layout_line(&text, font_size, runs, force_width);
++        let layout = self.layout_line_at_sizes(&text, font_size, runs, sizes, force_width);
+ 
+         ShapedLine {
+             layout,
+             text,
+-            decoration_runs,
++            decoration_runs: decoration_runs(runs),
++            font_sizes: FontSizeSpans::new(runs, sizes),
++            directional_layout: None,
+         }
+     }
+ 
+@@ -871,20 +988,87 @@ impl WindowTextSystem {
+         Text: AsRef<str>,
+         SharedString: From<Text>,
+     {
+-        let font_runs = self.font_runs(runs);
+-        let layout = self
+-            .line_layout_cache
+-            .layout_line(text, font_size, &font_runs, force_width);
+-        self.font_runs_buffer.set(font_runs);
+-        layout
++        self.layout_line_at_sizes(text, font_size, runs, &[], force_width)
+     }
+ 
+-    fn font_runs(&self, runs: &[TextRun]) -> Vec<FontRun> {
++    /// Measure a line using one absolute size in pixels per text run, or the base size if empty.
++    /// For painting, use [`Self::shape_line_with_sizes`] to retain the glyph sizes.
++    pub fn layout_line_with_sizes(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        force_width: Option<Pixels>,
++    ) -> Arc<LineLayout> {
++        let (font_size, sizes) = self
++            .text_system
++            .resolve_line_sizes(font_size, runs.len(), sizes);
++        self.layout_line_at_sizes(text, font_size, runs, sizes, force_width)
++    }
++
++    /// Lay out one display row in an explicit direction, retaining its visual caret edges.
++    /// Fixed advances must be sorted and disjoint.
++    pub fn layout_directional_line(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        fixed_advances: &[FixedAdvance],
++        direction: TextDirection,
++    ) -> Option<Arc<DirectionalLineLayout>> {
++        debug_assert!(!text.contains('\n'), "lay out one display row at a time");
++        let (font_size, sizes) = self
++            .text_system
++            .resolve_line_sizes(font_size, runs.len(), sizes);
++        self.with_font_runs(runs, sizes, |runs, sizes| {
++            self.line_layout_cache.layout_directional_line(
++                text,
++                font_size,
++                runs,
++                sizes,
++                fixed_advances,
++                direction,
++            )
++        })
++    }
++
++    fn layout_line_at_sizes<Text>(
++        &self,
++        text: Text,
++        font_size: Pixels,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        force_width: Option<Pixels>,
++    ) -> Arc<LineLayout>
++    where
++        Text: AsRef<str>,
++        SharedString: From<Text>,
++    {
++        self.with_font_runs(runs, sizes, |runs, sizes| {
++            self.line_layout_cache.layout_line_at_sizes(
++                text,
++                font_size,
++                runs,
++                sizes,
++                force_width,
++            )
++        })
++    }
++
++    fn with_font_runs<R>(
++        &self,
++        runs: &[TextRun],
++        sizes: &[Pixels],
++        layout: impl FnOnce(&[FontRun], &[Pixels]) -> R,
++    ) -> R {
+         let mut last_run = None::<&TextRun>;
+         let mut font_runs = self.font_runs_buffer.take();
++        let mut font_run_sizes = SmallVec::<[Pixels; 16]>::new();
+         font_runs.clear();
+ 
+-        for run in runs.iter() {
++        for (index, run) in runs.iter().enumerate() {
+             let decoration_changed = if let Some(last_run) = last_run
+                 && last_run.color == run.color
+                 && last_run.underline == run.underline
+@@ -902,6 +1086,7 @@ impl WindowTextSystem {
+             if let Some(font_run) = font_runs.last_mut()
+                 && font_id == font_run.font_id
+                 && !decoration_changed
++                && sizes.get(index) == font_run_sizes.last()
+             {
+                 font_run.len += run.len;
+             } else {
+@@ -909,10 +1094,15 @@ impl WindowTextSystem {
+                     len: run.len,
+                     font_id,
+                 });
++                if let Some(&size) = sizes.get(index) {
++                    font_run_sizes.push(size);
++                }
+             }
+         }
+ 
+-        font_runs
++        let layout = layout(&font_runs, &font_run_sizes);
++        self.font_runs_buffer.set(font_runs);
++        layout
+     }
+ 
+     /// Returns the shaped layout width of for the given character, in the given font and size.
+diff --git a/src/text_system/directional_line.rs b/src/text_system/directional_line.rs
+new file mode 100644
+index 0000000..2b2e5e3
+--- /dev/null
++++ b/src/text_system/directional_line.rs
+@@ -0,0 +1,231 @@
++use std::{
++    ops::{Deref, Range},
++    sync::Arc,
++};
++
++use crate::{LineLayout, Pixels, px};
++
++/// The paragraph direction passed to the native text shaper.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++pub enum TextDirection {
++    /// A paragraph with a left-to-right base direction.
++    LeftToRight,
++    /// A paragraph with a right-to-left base direction.
++    RightToLeft,
++}
++
++/// A range of display text that occupies a fixed width as one bidirectional unit.
++#[derive(Clone, Debug, PartialEq, Eq, Hash)]
++pub struct FixedAdvance {
++    /// A nonempty range on UTF-8 boundaries in the caller's display text.
++    pub bytes: Range<usize>,
++    /// The reserved width in pixels. Must be finite and nonnegative.
++    pub width: Pixels,
++}
++
++/// Which logical side contributes the caret at an insertion offset.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum CaretEdge {
++    /// The edge before the following character.
++    Leading,
++    /// The edge after the preceding character.
++    Trailing,
++}
++
++/// A native caret position in visual order, with its logical UTF-8 insertion offset.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct VisualCaret {
++    /// Logical byte offset in the shaped text.
++    pub index: usize,
++    /// Horizontal offset from the line origin.
++    pub x: Pixels,
++    /// The logical edge at this position.
++    pub edge: CaretEdge,
++}
++
++#[derive(Debug)]
++struct VisualSpan {
++    bytes: Range<usize>,
++    x: Range<Pixels>,
++}
++
++/// Shaped glyphs and caret geometry for one display row in an explicit paragraph direction.
++/// Shape each wrapped row independently. Indices refer to the caller's display text, including
++/// the original byte ranges of any fixed advances.
++#[derive(Debug)]
++pub struct DirectionalLineLayout {
++    line: Arc<LineLayout>,
++    carets: Box<[VisualCaret]>,
++    logical: Box<[VisualCaret]>,
++    spans: Box<[VisualSpan]>,
++}
++
++impl DirectionalLineLayout {
++    /// Construct a layout from native caret edges ordered from left to right.
++    pub fn new(line: LineLayout, mut carets: Vec<VisualCaret>) -> Self {
++        if carets.is_empty() {
++            carets.push(VisualCaret {
++                index: 0,
++                x: px(0.),
++                edge: CaretEdge::Leading,
++            });
++        }
++
++        let mut spans = carets
++            .windows(2)
++            .filter_map(|pair| {
++                let (left, right) = (pair[0], pair[1]);
++                let is_cluster = match (left.edge, right.edge) {
++                    (CaretEdge::Leading, CaretEdge::Trailing) => left.index < right.index,
++                    (CaretEdge::Trailing, CaretEdge::Leading) => right.index < left.index,
++                    _ => false,
++                };
++                (is_cluster && left.x < right.x).then(|| VisualSpan {
++                    bytes: left.index.min(right.index)..left.index.max(right.index),
++                    x: left.x..right.x,
++                })
++            })
++            .collect::<Vec<_>>();
++        spans.sort_unstable_by_key(|span| span.bytes.start);
++
++        let mut logical = carets.clone();
++        logical.sort_unstable_by_key(|caret| (caret.index, caret.edge == CaretEdge::Trailing));
++
++        Self {
++            line: Arc::new(line),
++            carets: carets.into_boxed_slice(),
++            logical: logical.into_boxed_slice(),
++            spans: spans.into_boxed_slice(),
++        }
++    }
++
++    /// The exact glyphs and metrics used to compute the visual edges.
++    pub fn line(&self) -> &Arc<LineLayout> {
++        &self.line
++    }
++
++    /// Caret edges ordered from left to right. Two edges may occupy one visual position.
++    pub fn carets(&self) -> &[VisualCaret] {
++        &self.carets
++    }
++
++    /// The nearest native caret, retaining the edge at a direction boundary.
++    pub fn caret_for_x(&self, x: Pixels) -> VisualCaret {
++        let right = self.carets.partition_point(|caret| caret.x < x);
++        match (
++            right.checked_sub(1).and_then(|i| self.carets.get(i)),
++            self.carets.get(right),
++        ) {
++            (Some(left), Some(right)) if x - left.x < right.x - x => *left,
++            (_, Some(right)) => *right,
++            (Some(left), None) => *left,
++            (None, None) => unreachable!("a directional line has a caret"),
++        }
++    }
++
++    /// The x coordinate of a logical offset. A boundary without the specified edge uses the
++    /// available edge. An offset inside a cluster uses the requested side of the cluster.
++    pub fn x_for_index(&self, index: usize, edge: CaretEdge) -> Pixels {
++        let first = self.logical.partition_point(|caret| caret.index < index);
++        if let Some(caret) = self.logical.get(first).filter(|caret| caret.index == index) {
++            return self.logical[first..]
++                .iter()
++                .take_while(|caret| caret.index == index)
++                .find(|caret| caret.edge == edge)
++                .unwrap_or(caret)
++                .x;
++        }
++        let nearest = match edge {
++            CaretEdge::Leading => first.saturating_sub(1),
++            CaretEdge::Trailing => first.min(self.logical.len() - 1),
++        };
++        self.x_for_index(self.logical[nearest].index, edge)
++    }
++
++    /// The logical character beneath x, or none beyond the line's right edge.
++    pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
++        let right = self.carets.partition_point(|caret| caret.x <= x);
++        let next = self.carets.get(right)?;
++        Some(
++            right
++                .checked_sub(1)
++                .map_or(next.index, |left| next.index.min(self.carets[left].index)),
++        )
++    }
++
++    /// The nearest different visual caret position when moving horizontally.
++    pub fn adjacent_caret(
++        &self,
++        index: usize,
++        edge: CaretEdge,
++        right: bool,
++    ) -> Option<VisualCaret> {
++        let x = self.x_for_index(index, edge);
++        let position = if right {
++            self.carets.partition_point(|caret| caret.x <= x)
++        } else {
++            self.carets
++                .partition_point(|caret| caret.x < x)
++                .checked_sub(1)?
++        };
++        self.carets.get(position).copied()
++    }
++
++    /// Width of each native caret cluster at its logical UTF-8 start, in source order.
++    pub fn logical_advances(&self) -> impl Iterator<Item = (usize, Pixels)> + '_ {
++        self.spans
++            .iter()
++            .map(|span| (span.bytes.start, span.x.end - span.x.start))
++    }
++
++    /// Choose the visual edge of the same logical offset nearest the requested x.
++    pub fn edge_nearest_x(&self, index: usize, x: Pixels) -> CaretEdge {
++        let leading = self.x_for_index(index, CaretEdge::Leading);
++        let trailing = self.x_for_index(index, CaretEdge::Trailing);
++        if (x - trailing).abs() < (x - leading).abs() {
++            CaretEdge::Trailing
++        } else {
++            CaretEdge::Leading
++        }
++    }
++
++    /// Visual intervals occupied by a logical byte range, ordered and merged along the x axis.
++    pub fn visual_ranges(&self, range: Range<usize>) -> Vec<Range<Pixels>> {
++        if range.is_empty() {
++            return Vec::new();
++        }
++        let start = self
++            .spans
++            .partition_point(|span| span.bytes.end <= range.start);
++        let end = self
++            .spans
++            .partition_point(|span| span.bytes.start < range.end);
++        let mut ranges = self
++            .spans
++            .get(start..end)
++            .unwrap_or_default()
++            .iter()
++            .map(|span| span.x.clone())
++            .collect::<Vec<_>>();
++        ranges.sort_unstable_by(|a, b| f32::from(a.start).total_cmp(&f32::from(b.start)));
++        let mut merged = Vec::<Range<Pixels>>::new();
++        for range in ranges {
++            if let Some(last) = merged.last_mut()
++                && range.start <= last.end
++            {
++                last.end = last.end.max(range.end);
++            } else {
++                merged.push(range);
++            }
++        }
++        merged
++    }
++}
++
++impl Deref for DirectionalLineLayout {
++    type Target = LineLayout;
++
++    fn deref(&self) -> &Self::Target {
++        &self.line
++    }
++}
+diff --git a/src/text_system/line.rs b/src/text_system/line.rs
+index 1b0c8e6..bc04873 100644
+--- a/src/text_system/line.rs
++++ b/src/text_system/line.rs
+@@ -1,7 +1,8 @@
+ use crate::{
+-    App, Bounds, DevicePixels, Half, Hsla, LineLayout, Pixels, Point, RenderGlyphParams, Result,
+-    SharedString, StrikethroughStyle, TextAlign, UnderlineStyle, Window, WrapBoundary,
+-    WrappedLineLayout, black, fill, point, px, size, underline_y_offset,
++    App, Bounds, CaretEdge, DevicePixels, DirectionalLineLayout, Half, Hsla, LineLayout, Pixels,
++    Point, RenderGlyphParams, Result, ShapedRun, SharedString, StrikethroughStyle, TextAlign,
++    TextRun, UnderlineStyle, Window, WrapBoundary, WrappedLineLayout, black, fill, point, px, size,
++    underline_y_offset,
+ };
+ use derive_more::{Deref, DerefMut};
+ use smallvec::SmallVec;
+@@ -47,11 +48,95 @@ pub struct ShapedLine {
+     /// The text that was shaped for this line.
+     pub text: SharedString,
+     pub(crate) decoration_runs: SmallVec<[DecorationRun; 32]>,
++    pub(crate) font_sizes: Option<FontSizeSpans>,
++    pub(crate) directional_layout: Option<Arc<DirectionalLineLayout>>,
++}
++
++#[derive(Clone, Debug)]
++pub(crate) struct FontSizeSpans {
++    spans: Arc<[(usize, Pixels)]>,
++    offset: usize,
++}
++
++impl FontSizeSpans {
++    pub(crate) fn new(runs: &[TextRun], sizes: &[Pixels]) -> Option<Self> {
++        if sizes.is_empty() {
++            return None;
++        }
++        let mut end = 0;
++        let spans = runs
++            .iter()
++            .zip(sizes)
++            .map(|(run, &size)| {
++                end += run.len;
++                (end, size)
++            })
++            .collect();
++        Some(Self { spans, offset: 0 })
++    }
++
++    fn shifted(&self, bytes: usize) -> Self {
++        Self {
++            spans: self.spans.clone(),
++            offset: self.offset + bytes,
++        }
++    }
++}
++
++fn font_size_at(font_sizes: Option<&FontSizeSpans>, index: usize, base: Pixels) -> Pixels {
++    let Some(sizes) = font_sizes else { return base };
++    let index = sizes.offset + index;
++    let span = sizes.spans.partition_point(|&(end, _)| end <= index);
++    sizes.spans.get(span).map_or(base, |&(_, size)| size)
++}
++
++fn run_font_size(font_sizes: Option<&FontSizeSpans>, run: &ShapedRun, base: Pixels) -> Pixels {
++    run.glyphs
++        .first()
++        .map_or(base, |glyph| font_size_at(font_sizes, glyph.index, base))
+ }
+ 
+ impl ShapedLine {
++    /// The native visual geometry of a line shaped with an explicit base direction.
++    pub fn directional_layout(&self) -> Option<&DirectionalLineLayout> {
++        self.directional_layout.as_deref()
++    }
++
++    /// The logical index of the character under x.
++    pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
++        match self.directional_layout() {
++            Some(layout) => layout.index_for_x(x),
++            None => self.layout.index_for_x(x),
++        }
++    }
++
++    /// The nearest caret's logical byte index. For affinity use the directional layout directly.
++    pub fn closest_index_for_x(&self, x: Pixels) -> usize {
++        match self.directional_layout() {
++            Some(layout) => layout.caret_for_x(x).index,
++            None => self.layout.closest_index_for_x(x),
++        }
++    }
++
++    /// The caret position at a byte index, using the following character's edge when ambiguous.
++    pub fn x_for_index(&self, index: usize) -> Pixels {
++        match self.directional_layout() {
++            Some(layout) => layout.x_for_index(index, CaretEdge::Leading),
++            None => self.layout.x_for_index(index),
++        }
++    }
++
++    /// The size used to draw the text at a logical byte offset.
++    pub fn font_size_at(&self, index: usize) -> Pixels {
++        font_size_at(self.font_sizes.as_ref(), index, self.font_size)
++    }
++
+     /// Returns a forward-only cursor for this shaped line.
+     pub fn cursor(&self) -> ShapedLineCursor<'_> {
++        debug_assert!(
++            self.directional_layout.is_none(),
++            "wrap before shaping directional text"
++        );
+         assert_eq!(
+             self.len(),
+             self.text.len(),
+@@ -88,18 +173,26 @@ impl ShapedLine {
+         self.layout.width
+     }
+ 
++    /// Give a line containing only the spaces of one tab its measured advance.
++    pub fn with_tab_width(mut self, width: Pixels) -> Self {
++        debug_assert!(
++            self.directional_layout.is_none(),
++            "map tabs before shaping directional text"
++        );
++        self.layout = Arc::new(self.layout.with_tab_width(width));
++        self.directional_layout = None;
++        self
++    }
++
+     /// Override the len, useful if you're rendering text a
+     /// as text b (e.g. rendering invisibles).
+     pub fn with_len(mut self, len: usize) -> Self {
+-        let layout = self.layout.as_ref();
+-        self.layout = Arc::new(LineLayout {
+-            font_size: layout.font_size,
+-            width: layout.width,
+-            ascent: layout.ascent,
+-            descent: layout.descent,
+-            runs: layout.runs.clone(),
+-            len,
+-        });
++        debug_assert!(
++            self.directional_layout.is_none(),
++            "map replacement text before shaping"
++        );
++        self.layout = Arc::new(self.layout.with_len(len));
++        self.directional_layout = None;
+         self
+     }
+ 
+@@ -141,9 +234,22 @@ impl ShapedLine {
+             &mut Window,
+         ),
+     ) -> Result<()> {
++        if let Some(layout) = self.directional_layout() {
++            return self.paint_directional(
++                layout,
++                origin,
++                line_height,
++                align,
++                align_width,
++                window,
++                cx,
++                &mut paint_underline,
++            );
++        }
+         paint_line(
+             origin,
+             &self.layout,
++            self.font_sizes.as_ref(),
+             line_height,
+             align,
+             align_width,
+@@ -168,9 +274,29 @@ impl ShapedLine {
+         if !has_background(&self.decoration_runs) {
+             return Ok(());
+         }
++        if let Some(layout) = self.directional_layout() {
++            let origin = directional_origin(layout, origin, align, align_width);
++            window.paint_layer(|window| {
++                for (bytes, style) in self.directional_decorations() {
++                    if let Some(color) = style.background_color {
++                        for span in layout.visual_ranges(bytes) {
++                            window.paint_quad(fill(
++                                Bounds::new(
++                                    origin + point(span.start, px(0.)),
++                                    size(span.end - span.start, line_height),
++                                ),
++                                color,
++                            ));
++                        }
++                    }
++                }
++            });
++            return Ok(());
++        }
+         paint_line_background(
+             origin,
+             &self.layout,
++            self.font_sizes.as_ref(),
+             line_height,
+             align,
+             align_width,
+@@ -183,6 +309,97 @@ impl ShapedLine {
+         Ok(())
+     }
+ 
++    fn directional_decorations(&self) -> impl Iterator<Item = (Range<usize>, &DecorationRun)> {
++        self.decoration_runs.iter().scan(0, |start, style| {
++            let end = *start + style.len as usize;
++            let bytes = *start..end;
++            *start = end;
++            Some((bytes, style))
++        })
++    }
++
++    fn paint_directional(
++        &self,
++        layout: &DirectionalLineLayout,
++        origin: Point<Pixels>,
++        line_height: Pixels,
++        align: TextAlign,
++        align_width: Option<Pixels>,
++        window: &mut Window,
++        cx: &mut App,
++        paint_underline: &mut dyn FnMut(
++            Range<usize>,
++            Point<Pixels>,
++            Pixels,
++            &UnderlineStyle,
++            &mut Window,
++        ),
++    ) -> Result<()> {
++        let origin = directional_origin(layout, origin, align, align_width);
++        let baseline = (line_height - layout.ascent - layout.descent) / 2. + layout.ascent;
++        let styles = self
++            .directional_decorations()
++            .collect::<SmallVec<[_; 32]>>();
++        let text_system = cx.text_system().clone();
++        window.paint_layer(|window| {
++            for run in &layout.runs {
++                let font_size = run_font_size(self.font_sizes.as_ref(), run, layout.font_size);
++                let glyph_size = text_system.bounding_box(run.font_id, font_size).size;
++                for glyph in &run.glyphs {
++                    let position = origin + point(glyph.position.x, px(0.));
++                    if !Bounds::new(position, glyph_size).intersects(&window.content_mask().bounds)
++                    {
++                        continue;
++                    }
++                    let position = position + point(px(0.), baseline + glyph.position.y);
++                    if glyph.is_emoji {
++                        window.paint_emoji(position, run.font_id, glyph.id, font_size)?;
++                    } else {
++                        let index = styles.partition_point(|(bytes, _)| bytes.end <= glyph.index);
++                        let color = styles
++                            .get(index)
++                            .map_or_else(black, |(_, style)| style.color);
++                        window.paint_glyph(position, run.font_id, glyph.id, font_size, color)?;
++                    }
++                }
++            }
++            let underline_y = underline_y_offset(line_height, layout.ascent, layout.descent);
++            for (bytes, style) in styles {
++                if style.underline.is_none() && style.strikethrough.is_none() {
++                    continue;
++                }
++                for span in layout.visual_ranges(bytes.clone()) {
++                    let width = span.end - span.start;
++                    if let Some(underline) = &style.underline {
++                        let underline = UnderlineStyle {
++                            color: Some(underline.color.unwrap_or(style.color)),
++                            ..*underline
++                        };
++                        paint_underline(
++                            bytes.clone(),
++                            origin + point(span.start, underline_y),
++                            width,
++                            &underline,
++                            window,
++                        );
++                    }
++                    if let Some(strike) = &style.strikethrough {
++                        let strike = StrikethroughStyle {
++                            color: Some(strike.color.unwrap_or(style.color)),
++                            ..*strike
++                        };
++                        window.paint_strikethrough(
++                            origin + point(span.start, baseline - layout.ascent / 2.),
++                            width,
++                            &strike,
++                        );
++                    }
++                }
++            }
++            Ok(())
++        })
++    }
++
+     /// Split this shaped line at a byte index, returning `(prefix, suffix)`.
+     ///
+     /// - `prefix` contains glyphs for bytes `[0, byte_index)` with original positions.
+@@ -193,6 +410,10 @@ impl ShapedLine {
+     ///   split into two with adjusted lengths.
+     /// - `font_size`, `ascent`, and `descent` are copied to both halves.
+     pub fn split_at(&self, byte_index: usize) -> (ShapedLine, ShapedLine) {
++        debug_assert!(
++            self.directional_layout.is_none(),
++            "wrap before shaping directional text"
++        );
+         let (left_layout, right_layout) = self.layout.split_at(byte_index);
+ 
+         // Partition decoration runs. A run straddling the boundary is split into two.
+@@ -246,12 +467,19 @@ impl ShapedLine {
+             layout: Arc::new(left_layout),
+             text: left_text,
+             decoration_runs: left_decorations,
++            font_sizes: self.font_sizes.clone(),
++            directional_layout: None,
+         };
+ 
+         let right = ShapedLine {
+             layout: Arc::new(right_layout),
+             text: right_text,
+             decoration_runs: right_decorations,
++            font_sizes: self
++                .font_sizes
++                .as_ref()
++                .map(|sizes| sizes.shifted(byte_index)),
++            directional_layout: None,
+         };
+ 
+         (left, right)
+@@ -372,6 +600,12 @@ impl<'a> ShapedLineCursor<'a> {
+             }),
+             text: SharedString::new(&self.line.text[previous_index..byte_index]),
+             decoration_runs: decorations,
++            font_sizes: self
++                .line
++                .font_sizes
++                .as_ref()
++                .map(|sizes| sizes.shifted(previous_index)),
++            directional_layout: None,
+         }
+     }
+ 
+@@ -400,6 +634,7 @@ impl LineLayout {
+         paint_line(
+             origin,
+             self,
++            None,
+             line_height,
+             align,
+             align_width,
+@@ -432,6 +667,7 @@ impl LineLayout {
+         paint_line_background(
+             origin,
+             self,
++            None,
+             line_height,
+             align,
+             align_width,
+@@ -478,6 +714,7 @@ impl WrappedLine {
+         paint_line(
+             origin,
+             &self.layout.unwrapped_layout,
++            None,
+             line_height,
+             align,
+             align_width,
+@@ -512,6 +749,7 @@ impl WrappedLine {
+         paint_line_background(
+             origin,
+             &self.layout.unwrapped_layout,
++            None,
+             line_height,
+             align,
+             align_width,
+@@ -528,6 +766,7 @@ impl WrappedLine {
+ fn paint_line(
+     origin: Point<Pixels>,
+     layout: &LineLayout,
++    font_sizes: Option<&FontSizeSpans>,
+     line_height: Pixels,
+     align: TextAlign,
+     align_width: Option<Pixels>,
+@@ -569,7 +808,8 @@ fn paint_line(
+         let mut max_glyph_size = size(px(0.), px(0.));
+         let mut first_glyph_x = origin.x;
+         for (run_ix, run) in layout.runs.iter().enumerate() {
+-            max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
++            let font_size = run_font_size(font_sizes, run, layout.font_size);
++            max_glyph_size = text_system.bounding_box(run.font_id, font_size).size;
+ 
+             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+                 glyph_origin.x += glyph.position.x - prev_glyph_position.x;
+@@ -735,14 +975,14 @@ fn paint_line(
+                             glyph_origin + baseline_offset + vertical_offset,
+                             run.font_id,
+                             glyph.id,
+-                            layout.font_size,
++                            font_size,
+                         )?;
+                     } else {
+                         window.paint_glyph(
+                             glyph_origin + baseline_offset + vertical_offset,
+                             run.font_id,
+                             glyph.id,
+-                            layout.font_size,
++                            font_size,
+                             color,
+                         )?;
+                     }
+@@ -798,6 +1038,7 @@ fn has_background(decoration_runs: &[DecorationRun]) -> bool {
+ fn paint_line_background(
+     origin: Point<Pixels>,
+     layout: &LineLayout,
++    font_sizes: Option<&FontSizeSpans>,
+     line_height: Pixels,
+     align: TextAlign,
+     align_width: Option<Pixels>,
+@@ -826,7 +1067,8 @@ fn paint_line_background(
+         let mut prev_glyph_position = Point::default();
+         let mut max_glyph_size = size(px(0.), px(0.));
+         for (run_ix, run) in layout.runs.iter().enumerate() {
+-            max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
++            let font_size = run_font_size(font_sizes, run, layout.font_size);
++            max_glyph_size = text_system.bounding_box(run.font_id, font_size).size;
+ 
+             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+                 glyph_origin.x += glyph.position.x - prev_glyph_position.x;
+@@ -937,6 +1179,24 @@ fn paint_line_background(
+     })
+ }
+ 
++fn directional_origin(
++    layout: &LineLayout,
++    origin: Point<Pixels>,
++    align: TextAlign,
++    align_width: Option<Pixels>,
++) -> Point<Pixels> {
++    point(
++        aligned_origin_x(
++            origin,
++            align_width.unwrap_or(layout.width),
++            px(0.),
++            &align,
++            layout,
++            None,
++        ),
++        origin.y,
++    )
++}
+ fn aligned_origin_x(
+     origin: Point<Pixels>,
+     align_width: Pixels,
+@@ -1001,6 +1261,8 @@ mod tests {
+             }),
+             text: SharedString::new(text),
+             decoration_runs: SmallVec::from(decorations.to_vec()),
++            font_sizes: None,
++            directional_layout: None,
+         }
+     }
+ 
+@@ -1283,6 +1545,7 @@ mod tests {
+                 paint_line(
+                     origin,
+                     &wrapped.unwrapped_layout,
++                    None,
+                     line_height,
+                     TextAlign::Left,
+                     Some(px(16.)),
+@@ -1429,6 +1692,8 @@ mod tests {
+             }),
+             text: "abcdef".into(),
+             decoration_runs: SmallVec::new(),
++            font_sizes: None,
++            directional_layout: None,
+         };
+ 
+         // First split at byte 2 — mid-run in run A
+@@ -1669,6 +1934,8 @@ mod tests {
+             }),
+             text: "a😀bcdef".into(),
+             decoration_runs: SmallVec::new(),
++            font_sizes: None,
++            directional_layout: None,
+         };
+         let mut cursor = line.cursor();
+         let first = cursor.take_until(5);
+diff --git a/src/text_system/line_layout.rs b/src/text_system/line_layout.rs
+index 1b9ccc4..0086597 100644
+--- a/src/text_system/line_layout.rs
++++ b/src/text_system/line_layout.rs
+@@ -1,4 +1,7 @@
+-use crate::{FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, point, px};
++use crate::{
++    DirectionalLineLayout, FixedAdvance, FontId, GlyphId, Pixels, PlatformTextSystem, Point,
++    SharedString, Size, TextDirection, point, px,
++};
+ use collections::{FxHashMap, FxHashSet};
+ use itertools::Itertools;
+ use smallvec::SmallVec;
+@@ -58,6 +61,51 @@ pub struct ShapedGlyph {
+ }
+ 
+ impl LineLayout {
++    /// Append an independently shaped section after this layout, preserving its metrics.
++    pub fn append(&mut self, suffix: &Self) {
++        let x = self.width;
++        let index = self.len;
++        self.runs.extend(suffix.runs.iter().cloned().map(|mut run| {
++            for glyph in &mut run.glyphs {
++                glyph.position.x += x;
++                glyph.index += index;
++            }
++            run
++        }));
++        self.width += suffix.width;
++        self.len += suffix.len;
++        self.ascent = self.ascent.max(suffix.ascent);
++        self.descent = self.descent.max(suffix.descent);
++    }
++
++    /// Set the logical byte length of a layout shaped from replacement text.
++    pub fn with_len(&self, len: usize) -> Self {
++        Self {
++            font_size: self.font_size,
++            width: self.width,
++            ascent: self.ascent,
++            descent: self.descent,
++            runs: self.runs.clone(),
++            len,
++        }
++    }
++
++    /// Give a separately shaped run of ASCII spaces the width of its source tab.
++    pub fn with_tab_width(&self, width: Pixels) -> Self {
++        let mut runs = self.runs.clone();
++        for glyph in runs.iter_mut().flat_map(|run| &mut run.glyphs) {
++            glyph.position.x = width * (glyph.index as f32 / self.len as f32);
++        }
++        Self {
++            width,
++            runs,
++            font_size: self.font_size,
++            ascent: self.ascent,
++            descent: self.descent,
++            len: self.len,
++        }
++    }
++
+     /// The index for the character at the given x coordinate
+     pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
+         if x >= self.width {
+@@ -474,13 +522,32 @@ impl WrappedLineLayout {
+     }
+ }
+ 
++trait HeldLayout {
++    fn is_held(&self) -> bool;
++}
++
++impl<V> HeldLayout for Arc<V> {
++    fn is_held(&self) -> bool {
++        Arc::strong_count(self) > 1
++    }
++}
++
++impl HeldLayout for CachedLine {
++    fn is_held(&self) -> bool {
++        match self {
++            CachedLine::Natural(layout) => Arc::strong_count(layout) > 1,
++            CachedLine::Directional(layout) => Arc::strong_count(layout) > 1,
++        }
++    }
++}
++
+ /// Moves the layouts in `unused` that are held outside the cache into `cache`, and drops
+ /// the rest. The two never share a key, so only the smaller map's entries are moved.
+-fn keep_held_layouts<V>(
+-    cache: &mut FxHashMap<Arc<CacheKey>, Arc<V>>,
+-    unused: &mut FxHashMap<Arc<CacheKey>, Arc<V>>,
++fn keep_held_layouts<V: HeldLayout>(
++    cache: &mut FxHashMap<Arc<CacheKey>, V>,
++    unused: &mut FxHashMap<Arc<CacheKey>, V>,
+ ) {
+-    unused.retain(|_, layout| Arc::strong_count(layout) > 1);
++    unused.retain(|_, layout| layout.is_held());
+     if unused.len() > cache.len() {
+         std::mem::swap(cache, unused);
+     }
+@@ -511,12 +578,18 @@ struct LineLayoutCacheState {
+ 
+ #[derive(Default)]
+ struct FrameCache {
+-    lines: FxHashMap<Arc<CacheKey>, Arc<LineLayout>>,
++    lines: FxHashMap<Arc<CacheKey>, CachedLine>,
+     wrapped_lines: FxHashMap<Arc<CacheKey>, Arc<WrappedLineLayout>>,
+     used_lines: Vec<Arc<CacheKey>>,
+     used_wrapped_lines: Vec<Arc<CacheKey>>,
+ }
+ 
++#[derive(Clone)]
++enum CachedLine {
++    Natural(Arc<LineLayout>),
++    Directional(Arc<DirectionalLineLayout>),
++}
++
+ #[derive(Clone, Default)]
+ pub(crate) struct LineLayoutIndex {
+     font_generation: usize,
+@@ -633,9 +706,11 @@ impl LineLayoutCache {
+             text: text.as_ref(),
+             font_size,
+             runs,
++            sizes: &[],
+             wrap_width,
+             max_lines,
+             force_width: None,
++            direction: None,
+         } as &dyn AsCacheKeyRef;
+ 
+         let state = self.state.borrow();
+@@ -676,9 +751,11 @@ impl LineLayoutCache {
+                 text,
+                 font_size,
+                 runs: SmallVec::from(runs),
++                sizes: SmallVec::new(),
+                 wrap_width,
+                 max_lines,
+                 force_width: None,
++                direction: None,
+             });
+ 
+             let mut state = self.state.borrow_mut();
+@@ -699,6 +776,62 @@ impl LineLayoutCache {
+         runs: &[FontRun],
+         force_width: Option<Pixels>,
+     ) -> Arc<LineLayout>
++    where
++        Text: AsRef<str>,
++        SharedString: From<Text>,
++    {
++        self.layout_line_at_sizes(text, font_size, runs, &[], force_width)
++    }
++
++    pub(crate) fn layout_line_at_sizes<Text>(
++        &self,
++        text: Text,
++        font_size: Pixels,
++        runs: &[FontRun],
++        sizes: &[Pixels],
++        force_width: Option<Pixels>,
++    ) -> Arc<LineLayout>
++    where
++        Text: AsRef<str>,
++        SharedString: From<Text>,
++    {
++        match self.cached_line(text, font_size, runs, sizes, force_width, None) {
++            Some(CachedLine::Natural(layout)) => layout,
++            _ => unreachable!("natural lines always have a layout"),
++        }
++    }
++
++    pub(crate) fn layout_directional_line(
++        &self,
++        text: &str,
++        font_size: Pixels,
++        runs: &[FontRun],
++        sizes: &[Pixels],
++        fixed_advances: &[FixedAdvance],
++        direction: TextDirection,
++    ) -> Option<Arc<DirectionalLineLayout>> {
++        match self.cached_line(
++            text,
++            font_size,
++            runs,
++            sizes,
++            None,
++            Some((direction, fixed_advances)),
++        ) {
++            Some(CachedLine::Directional(layout)) => Some(layout),
++            _ => None,
++        }
++    }
++
++    fn cached_line<Text>(
++        &self,
++        text: Text,
++        font_size: Pixels,
++        runs: &[FontRun],
++        sizes: &[Pixels],
++        force_width: Option<Pixels>,
++        direction: Option<(TextDirection, &[FixedAdvance])>,
++    ) -> Option<CachedLine>
+     where
+         Text: AsRef<str>,
+         SharedString: From<Text>,
+@@ -708,14 +841,16 @@ impl LineLayoutCache {
+             text: text.as_ref(),
+             font_size,
+             runs,
++            sizes,
+             wrap_width: None,
+             max_lines: None,
+             force_width,
++            direction,
+         } as &dyn AsCacheKeyRef;
+ 
+         let state = self.state.borrow();
+         if let Some(layout) = state.current_frame.lines.get(key) {
+-            return layout.clone();
++            return Some(layout.clone());
+         }
+         drop(state);
+ 
+@@ -727,29 +862,48 @@ impl LineLayoutCache {
+         if let Some((key, layout)) = previous_frame.lines.remove_entry(key) {
+             current_frame.lines.insert(key.clone(), layout.clone());
+             current_frame.used_lines.push(key);
+-            layout
++            Some(layout)
+         } else {
+             let text = SharedString::from(text);
+-            let mut layout = self
+-                .platform_text_system
+-                .layout_line(&text, font_size, runs);
++            let layout = if let Some((direction, fixed_advances)) = direction {
++                CachedLine::Directional(Arc::new(
++                    self.platform_text_system.layout_directional_line(
++                        &text,
++                        font_size,
++                        runs,
++                        sizes,
++                        fixed_advances,
++                        direction,
++                    )?,
++                ))
++            } else {
++                let mut layout = if sizes.is_empty() {
++                    self.platform_text_system
++                        .layout_line(&text, font_size, runs)
++                } else {
++                    self.platform_text_system
++                        .layout_line_with_sizes(&text, font_size, runs, sizes)
++                };
+ 
+-            if let Some(force_width) = force_width {
+-                apply_force_width_to_layout(&mut layout, force_width);
+-            }
++                if let Some(force_width) = force_width {
++                    apply_force_width_to_layout(&mut layout, force_width);
++                }
++                CachedLine::Natural(Arc::new(layout))
++            };
+ 
+             let key = Arc::new(CacheKey {
+                 text,
+                 font_size,
+                 runs: SmallVec::from(runs),
++                sizes: SmallVec::from(sizes),
+                 wrap_width: None,
+                 max_lines: None,
+                 force_width,
++                direction: direction.map(|(direction, advances)| (direction, advances.into())),
+             });
+-            let layout = Arc::new(layout);
+             current_frame.lines.insert(key.clone(), layout.clone());
+             current_frame.used_lines.push(key);
+-            layout
++            Some(layout)
+         }
+     }
+ 
+@@ -818,9 +972,11 @@ struct CacheKey {
+     text: SharedString,
+     font_size: Pixels,
+     runs: SmallVec<[FontRun; 1]>,
++    sizes: SmallVec<[Pixels; 1]>,
+     wrap_width: Option<Pixels>,
+     max_lines: Option<usize>,
+     force_width: Option<Pixels>,
++    direction: Option<(TextDirection, Box<[FixedAdvance]>)>,
+ }
+ 
+ #[derive(Copy, Clone, PartialEq, Eq, Hash)]
+@@ -828,9 +984,11 @@ struct CacheKeyRef<'a> {
+     text: &'a str,
+     font_size: Pixels,
+     runs: &'a [FontRun],
++    sizes: &'a [Pixels],
+     wrap_width: Option<Pixels>,
+     max_lines: Option<usize>,
+     force_width: Option<Pixels>,
++    direction: Option<(TextDirection, &'a [FixedAdvance])>,
+ }
+ 
+ impl PartialEq for dyn AsCacheKeyRef + '_ {
+@@ -853,9 +1011,14 @@ impl AsCacheKeyRef for CacheKey {
+             text: &self.text,
+             font_size: self.font_size,
+             runs: self.runs.as_slice(),
++            sizes: self.sizes.as_slice(),
+             wrap_width: self.wrap_width,
+             max_lines: self.max_lines,
+             force_width: self.force_width,
++            direction: self
++                .direction
++                .as_ref()
++                .map(|(direction, advances)| (*direction, advances.as_ref())),
+         }
+     }
+ }
+diff --git a/src/text_system/line_wrapper.rs b/src/text_system/line_wrapper.rs
+index 1ee93d9..4545442 100644
+--- a/src/text_system/line_wrapper.rs
++++ b/src/text_system/line_wrapper.rs
+@@ -79,6 +79,18 @@ impl LineWrapper {
+         fragments: &'a [LineFragment],
+         wrap_width: Pixels,
+         indent_adjustment: IndentAdjustment,
++    ) -> impl Iterator<Item = Boundary> + 'a {
++        self.wrap_line_with_advances(fragments, wrap_width, indent_adjustment, |_, _| None)
++    }
++
++    /// Wraps using measured advances indexed by each character's starting UTF-8 byte.
++    /// Missing advances use the wrapper's font. Elements retain their explicit widths.
++    pub fn wrap_line_with_advances<'a>(
++        &'a mut self,
++        fragments: &'a [LineFragment],
++        wrap_width: Pixels,
++        indent_adjustment: IndentAdjustment,
++        mut advance: impl FnMut(usize, char) -> Option<Pixels> + 'a,
+     ) -> impl Iterator<Item = Boundary> + 'a {
+         let mut width = px(0.);
+         let mut first_non_whitespace_ix = None;
+@@ -104,6 +116,9 @@ impl LineWrapper {
+                 LineFragment::Element { len_utf8, .. } => {
+                     text.extend(iter::repeat_n('a', *len_utf8));
+                 }
++                LineFragment::Tab { len_utf8, .. } => {
++                    text.extend(iter::repeat_n(' ', *len_utf8));
++                }
+             }
+         }
+         let mut break_indices = Self::break_indices(text).peekable();
+@@ -132,6 +147,7 @@ impl LineWrapper {
+                     grapheme_index = ix;
+                     width_before_grapheme = width;
+                 }
++                while break_indices.next_if(|position| *position < ix).is_some() {}
+                 if break_indices.next_if_eq(&ix).is_some()
+                     && is_grapheme_boundary
+                     && first_non_whitespace_ix.is_some()
+@@ -149,8 +165,9 @@ impl LineWrapper {
+                             first_non_whitespace_ix = Some(ix);
+                         }
+ 
+-                        width_for_char(c)
++                        advance(ix, c).unwrap_or_else(|| width_for_char(c))
+                     }
++                    WrapBoundaryCandidate::Tab { width, .. } => width,
+                     WrapBoundaryCandidate::Element {
+                         width: element_width,
+                         ..
+@@ -694,6 +711,13 @@ pub enum LineFragment<'a> {
+         /// The UTF-8 encoded length of the element.
+         len_utf8: usize,
+     },
++    /// The expanded bytes of one tab, with a width measured on its physical line.
++    Tab {
++        /// The fixed advance in pixels.
++        width: Pixels,
++        /// The number of spaces representing the source tab.
++        len_utf8: usize,
++    },
+ }
+ 
+ impl<'a> LineFragment<'a> {
+@@ -710,17 +734,18 @@ impl<'a> LineFragment<'a> {
+     fn wrap_boundary_candidates(&self) -> impl Iterator<Item = WrapBoundaryCandidate> {
+         let text = match self {
+             LineFragment::Text { text } => text,
+-            LineFragment::Element { .. } => "\0",
++            LineFragment::Element { .. } | LineFragment::Tab { .. } => "\0",
+         };
+-        text.chars().map(move |character| {
+-            if let LineFragment::Element { width, len_utf8 } = self {
+-                WrapBoundaryCandidate::Element {
+-                    width: *width,
+-                    len_utf8: *len_utf8,
+-                }
+-            } else {
+-                WrapBoundaryCandidate::Char { character }
+-            }
++        text.chars().map(move |character| match self {
++            LineFragment::Text { .. } => WrapBoundaryCandidate::Char { character },
++            LineFragment::Element { width, len_utf8 } => WrapBoundaryCandidate::Element {
++                width: *width,
++                len_utf8: *len_utf8,
++            },
++            LineFragment::Tab { width, len_utf8 } => WrapBoundaryCandidate::Tab {
++                width: *width,
++                len_utf8: *len_utf8,
++            },
+         })
+     }
+ }
+@@ -728,13 +753,15 @@ impl<'a> LineFragment<'a> {
+ enum WrapBoundaryCandidate {
+     Char { character: char },
+     Element { width: Pixels, len_utf8: usize },
++    Tab { width: Pixels, len_utf8: usize },
+ }
+ 
+ impl WrapBoundaryCandidate {
+     pub fn len_utf8(&self) -> usize {
+         match self {
+             WrapBoundaryCandidate::Char { character } => character.len_utf8(),
+-            WrapBoundaryCandidate::Element { len_utf8: len, .. } => *len,
++            WrapBoundaryCandidate::Element { len_utf8, .. }
++            | WrapBoundaryCandidate::Tab { len_utf8, .. } => *len_utf8,
+         }
+     }
+ }

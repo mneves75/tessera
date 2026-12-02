@@ -1,0 +1,8 @@
+module Main where
+-- helper :: Int
+add :: Int -> Int -> Int
+add a b = a + b
+{- old :: Int
+-}
+main :: IO ()
+main = print (add 1 2)

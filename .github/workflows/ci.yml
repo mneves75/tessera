@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  GIT_NO_LAZY_FETCH: "1"
+
+jobs:
+  pure-crates:
+    name: Pure Rust crates (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: pure-crates
+      - name: Format check
+        run: cargo fmt --all --check
+      - name: Clippy & test pure crates
+        run: |
+          cargo clippy --locked -p safe_save -p pi_rpc -p npp_core -p npp_regex -p uchardet -p lexilla -p run_workspace -p notes_core -p plugin_rpc -p shortcuts_text --all-targets -- -D warnings
+          cargo test --locked -p safe_save -p pi_rpc -p npp_core -p npp_regex -p uchardet -p lexilla -p run_workspace -p notes_core -p plugin_rpc -p shortcuts_text
+
+  vendor-and-formal:
+    name: Vendored Zed, formal models & ACP refusals (macOS)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: macos-tessera
+      - name: Verify vendored Zed patches
+        run: |
+          cargo fetch --locked
+          python3 -I tools/vendor_zed.py --check
+      - name: Run TLA+ formal model checks
+        run: |
+          npm install --prefix .scratch/tools everystate@0.4.1
+          EVERYSTATE="$PWD/.scratch/tools/node_modules/everystate/native/darwin-arm64/everystate" docs/formal/check.sh
+      - name: Check workspace clippy & ACP refusals
+        run: |
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked -p agent_panel --test refusals
