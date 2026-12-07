@@ -451,14 +451,7 @@ proptest! {
         kind_idx in 0usize..6,
     ) {
         let refs: Vec<&str> = raw_lines.iter().map(String::as_str).collect();
-        let columns = if to == 0 {
-            Columns { from, to: 0 }
-        } else {
-            Columns {
-                from: from.min(to),
-                to: from.max(to),
-            }
-        };
+        let columns = Columns { from, to };
         let kind = match kind_idx {
             0 => SortKind::Integer,
             1 => SortKind::DecimalDot,

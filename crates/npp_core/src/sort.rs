@@ -49,7 +49,7 @@ pub struct NotANumber(pub usize);
 fn sort_key(line: &[u16], columns: Columns) -> &[u16] {
     if columns.to == 0 {
         line
-    } else if line.len() < columns.from {
+    } else if line.len() < columns.from || columns.from > columns.to {
         &[]
     } else if columns.from == columns.to {
         &line[columns.from..]
