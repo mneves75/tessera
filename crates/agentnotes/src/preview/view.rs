@@ -30,6 +30,7 @@ use crate::preview::{
 };
 
 const RASTER_SCALE: f32 = 2.0;
+const MAX_VIEW_MATH_CACHE: usize = 256;
 
 /// Shared MathJax QuickJS engine for every preview tab in the process.
 pub fn shared_math_renderer() -> MathRenderer {
@@ -176,6 +177,7 @@ pub struct NotePreviewView {
     toc_open: bool,
     index: Option<Arc<Index>>,
     backlinks: Vec<BacklinkEntry>,
+    index_task: Option<Task<()>>,
     math_cache: HashMap<MathCacheKey, MathState>,
     image_cache: HashMap<String, ImageState>,
     scroll: ScrollHandle,
@@ -287,8 +289,13 @@ impl NotePreviewView {
                 |this, editor_entity, event: &EditorEvent, window, cx| match event {
                     EditorEvent::BufferEdited => {
                         (this.doc, this.doc_snapshot) = parse_editor(editor_entity, cx);
-                        this.reload_index(cx);
+                        if this.math_cache.len() > MAX_VIEW_MATH_CACHE {
+                            this.math_cache.clear();
+                        }
                         cx.notify();
+                    }
+                    EditorEvent::Saved => {
+                        this.reload_index(cx);
                     }
                     EditorEvent::ScrollPositionChanged { local: true, .. } => {
                         if this.suppress_editor_scroll_sync {
@@ -327,6 +334,7 @@ impl NotePreviewView {
             toc_open: false,
             index: None,
             backlinks: Vec::new(),
+            index_task: None,
             math_cache: HashMap::new(),
             image_cache: HashMap::new(),
             scroll: ScrollHandle::new(),
@@ -526,16 +534,16 @@ impl NotePreviewView {
                 .unwrap_or_default();
             Some((Arc::new(index), backlinks))
         });
-        cx.spawn(async move |this, cx| {
+        self.index_task = Some(cx.spawn(async move |this, cx| {
             if let Some((index, backlinks)) = task.await {
                 let _ = this.update(cx, |this, cx| {
                     this.index = Some(index);
                     this.backlinks = backlinks;
+                    this.index_task = None;
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        }));
     }
 
     fn schedule_preview_to_editor_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {

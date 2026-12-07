@@ -2,6 +2,51 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.0.0-beta.3 — 2026-12-07
+
+Dedicated **Agents Notes** parity, performance, security, and real Linux verification release built
+on **Zed v1.31.0** and **Rust 1.100.0**.
+
+### Agents Notes — MiaoYan `V4.12.0` Parity (`crates/agentnotes`)
+- **Markdown formatting actions (`src/format.rs`, `src/app.rs`):** Added 8 single-undo,
+  UTF-8-boundary-safe formatting toggles matching `tw93/MiaoYan` `V4.12.0`
+  (`Helpers/TextFormatter.swift:49-380`, `Views/EditTextView.swift:384-415`): Bold (`⌘B`/`Ctrl+B`),
+  Italic (`⌘I`/`Ctrl+I`), Strikethrough (`⌘⇧X`/`Ctrl+Shift+X`), Inline Code (`⌘E`/`Ctrl+E`),
+  Fenced Code Block (`⌥⌘C`/`Alt+Ctrl+C`), Link (`⌘K`/`Ctrl+K`), Blockquote (`⌘⇧9`/`Ctrl+Shift+9`),
+  and Task Toggle (`⌘⇧T`/`Ctrl+Shift+T`).
+- **Library & shortcut parity (`src/library.rs`, `src/ops.rs`, `src/routes.rs`, `src/app.rs`):**
+  Added `DuplicarNota` (`⌘D`/`Ctrl+D`, atomic `safe_save` numbered `<stem> (cópia).md` with symlink
+  and size-cap refusal), `CopiarLinkNota` (`agentnotes://abrir?nota=...` round-trip verified),
+  `CopiarCaminhoNota`, `FocarBuscaBiblioteca` (`⌘F`/`Ctrl+F`), and `AlternarAgente` (`⌘L`/`Ctrl+L`).
+
+### Agents Notes — Performance (Empirical Hillclimb, `--release` median of 7 runs)
+- **Keystroke vault-index storm eliminated (`crates/agentnotes/src/preview/view.rs`):** Stopped
+  spawning uncancellable full-vault `Index::build(&vault)` disk walks on every
+  `EditorEvent::BufferEdited`; moved refreshes to `EditorEvent::Saved` + note open with a stored
+  cancellable `index_task` and bounded `math_cache` (`256` entries).
+- **MathJax renderer LRU cache (`crates/agentnotes/src/preview/math.rs`):** Added bounded
+  `256`-entry LRU SVG cache on `MathRenderer` (never caches errors; clears on engine limit/restart)
+  — `90.761 ms` -> `0.011 ms` (**8,251× faster** on repeated formulas).
+- **PNG export system font database cache (`crates/agentnotes/src/export/png.rs`):** Cached
+  `resvg::usvg::fontdb::Database` in `OnceLock` instead of reloading system fonts per export —
+  `133.797 ms` -> `67.233 ms` (**1.99× faster**, `-49.75%`).
+- **PDF export zero-copy ASCII & direct byte emission (`crates/agentnotes/src/export/pdf.rs`):**
+  Added `nfc_cow` ASCII fast path and direct `Vec<u8>` command writer — `5.959 ms` -> `5.158 ms`
+  (**1.16× faster**, `-13.4%` on 400-section ASCII export).
+
+### Security & Linux Portability Fixes
+- **HTML / Apple Notes importer (`crates/notes_core/src/import/html.rs`):** Added
+  `MAX_EXTRACTED_IMAGE_BYTES = 16 MiB` pre-allocation cap on base64 image extraction; hardened
+  `is_unsafe_uri` to strip ASCII control characters (`java\tscript:`, `java\nscript:`) and reject
+  `file:` and `data:` links (including `data:image/svg+xml`).
+- **CLI hardening (`crates/agentnotes/src/cli.rs`):** Enforced `MAX_NOTE_BYTES` cap on
+  `agentnotes new --text` and created `import-apple-notes --dry-run` probe directories with
+  `run_workspace::create_private_dir` (`0700`).
+- **Linux `-D warnings` fix (`crates/run_workspace/src/dir.rs`):** Removed duplicate
+  `libc::ENOTSUP` arm in `#[cfg(target_os = "linux")]` `has_allow_acl_fd` (`ENOTSUP == EOPNOTSUPP`
+  on Linux); verified all 8 Linux workspace crates (`clippy --all-targets -- -D warnings` + full
+  `cargo test`, including `bwrap` sandbox tests) on real Arch/Omarchy Linux `x86_64`.
+
 ## 1.0.0-beta.2 — 2026-12-07
 
 Performance, formal verification, Nextpad++ macOS parity, property testing, CI acceleration, and

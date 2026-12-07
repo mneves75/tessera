@@ -5,7 +5,9 @@
 //! `/Encoding /WinAnsiEncoding` so Portuguese characters (`áéíóúâêôãõç...`) render and copy
 //! cleanly.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::io::Write as _;
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use unicode_normalization::UnicodeNormalization as _;
@@ -110,21 +112,7 @@ impl PageBuilder {
         if text.is_empty() {
             return;
         }
-        let mut cmd = String::new();
-        let _ = write!(
-            cmd,
-            "BT {} {:.2} Tf {:.3} {:.3} {:.3} rg 1 0 0 1 {:.2} {:.2} Tm ",
-            font.resource_name(),
-            size,
-            rgb[0],
-            rgb[1],
-            rgb[2],
-            x,
-            y
-        );
-        self.current.extend_from_slice(cmd.as_bytes());
-        self.current.extend_from_slice(&encode_pdf_string(text));
-        self.current.extend_from_slice(b" Tj ET\n");
+        append_text_cmd(&mut self.current, x, y, font, size, rgb, text);
     }
 
     fn draw_spans_line(&mut self, x: f32, y: f32, size: f32, rgb: [f32; 3], spans: &[Span]) {
@@ -139,23 +127,19 @@ impl PageBuilder {
     }
 
     fn draw_rect(&mut self, x: f32, y: f32, w: f32, h: f32, fill_rgb: [f32; 3]) {
-        let mut cmd = String::new();
         let _ = writeln!(
-            cmd,
+            self.current,
             "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q",
             fill_rgb[0], fill_rgb[1], fill_rgb[2], x, y, w, h
         );
-        self.current.extend_from_slice(cmd.as_bytes());
     }
 
     fn draw_line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, rgb: [f32; 3]) {
-        let mut cmd = String::new();
         let _ = writeln!(
-            cmd,
+            self.current,
             "q {:.2} w {:.3} {:.3} {:.3} RG {:.2} {:.2} m {:.2} {:.2} l S Q",
             width, rgb[0], rgb[1], rgb[2], x1, y1, x2, y2
         );
-        self.current.extend_from_slice(cmd.as_bytes());
     }
 
     fn finish(mut self) -> Vec<Vec<u8>> {
@@ -172,14 +156,22 @@ pub struct PdfExport {
     pub unsupported: Vec<char>,
 }
 
+fn nfc_cow(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.nfc().collect())
+    }
+}
+
 /// Exports `markdown` as a PDF. Text is composed (NFC) first, so decomposed accents such as
 /// `c` + U+0327 print as `ç`; characters WinAnsi still lacks print as `?` and are reported.
 pub fn export_pdf(markdown: &str, title: &str) -> PdfExport {
-    let markdown: String = markdown.nfc().collect();
-    let title: String = title.nfc().collect();
+    let markdown = nfc_cow(markdown);
+    let title = nfc_cow(title);
     PdfExport {
         bytes: render_pdf(&markdown, &title),
-        unsupported: unsupported_chars([markdown.as_str(), title.as_str()]),
+        unsupported: unsupported_chars([markdown.as_ref(), title.as_ref()]),
     }
 }
 
@@ -189,16 +181,16 @@ pub fn export_slides_pdf(slides: &[Slide], title: &str) -> PdfExport {
     let slides: Vec<Slide> = slides
         .iter()
         .map(|slide| Slide {
-            title: slide.title.as_deref().map(|t| t.nfc().collect()),
-            body: slide.body.nfc().collect(),
+            title: slide.title.as_deref().map(|t| nfc_cow(t).into_owned()),
+            body: nfc_cow(&slide.body).into_owned(),
             notes: slide.notes.clone(),
         })
         .collect();
-    let title: String = title.nfc().collect();
+    let title = nfc_cow(title);
     let shown = slides
         .iter()
         .flat_map(|slide| [slide.title.as_deref().unwrap_or(""), slide.body.as_str()])
-        .chain([title.as_str()]);
+        .chain([title.as_ref()]);
     PdfExport {
         unsupported: unsupported_chars(shown),
         bytes: render_slides_pdf(&slides, &title),
@@ -208,13 +200,18 @@ pub fn export_slides_pdf(slides: &[Slide], title: &str) -> PdfExport {
 /// Distinct characters, in first-seen order, that [`unicode_to_winansi`] turns into `?`.
 fn unsupported_chars<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<char> {
     let mut unsupported = Vec::new();
-    for ch in texts.into_iter().flat_map(str::chars) {
-        if ch != '?'
-            && !ch.is_control()
-            && unicode_to_winansi(ch) == b'?'
-            && !unsupported.contains(&ch)
-        {
-            unsupported.push(ch);
+    for text in texts {
+        if text.is_ascii() {
+            continue;
+        }
+        for ch in text.chars() {
+            if ch != '?'
+                && !ch.is_control()
+                && unicode_to_winansi(ch) == b'?'
+                && !unsupported.contains(&ch)
+            {
+                unsupported.push(ch);
+            }
         }
     }
     unsupported
@@ -384,9 +381,8 @@ fn append_text_cmd(
     rgb: [f32; 3],
     text: &str,
 ) {
-    let mut cmd = String::new();
     let _ = write!(
-        cmd,
+        stream,
         "BT {} {:.2} Tf {:.3} {:.3} {:.3} rg 1 0 0 1 {:.2} {:.2} Tm ",
         font.resource_name(),
         size,
@@ -396,8 +392,7 @@ fn append_text_cmd(
         x,
         y
     );
-    stream.extend_from_slice(cmd.as_bytes());
-    stream.extend_from_slice(&encode_pdf_string(text));
+    encode_pdf_string_into(stream, text);
     stream.extend_from_slice(b" Tj ET\n");
 }
 
@@ -1062,7 +1057,7 @@ fn serialize_pdf(width: f32, height: f32, title: &str, page_streams: &[Vec<u8>])
     // 3: Info
     offsets[3] = out.len();
     out.extend_from_slice(b"3 0 obj\n<< /Title ");
-    out.extend_from_slice(&encode_pdf_string(title));
+    encode_pdf_string_into(&mut out, title);
     out.extend_from_slice(b" /Producer (Agents Notes) >>\nendobj\n");
 
     // 4..=7: Built-in Type1 fonts with WinAnsiEncoding.
@@ -1116,22 +1111,34 @@ fn serialize_pdf(width: f32, height: f32, title: &str, page_streams: &[Vec<u8>])
     out
 }
 
-/// Encodes `text` as a PDF literal string `(...)` using WinAnsi byte codes and PDF escaping.
-fn encode_pdf_string(text: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len() + 4);
+/// Appends `text` as a PDF literal string `(...)` using WinAnsi byte codes and PDF escaping.
+fn encode_pdf_string_into(out: &mut Vec<u8>, text: &str) {
+    out.reserve(text.len() + 2);
     out.push(b'(');
-    for ch in text.chars() {
-        let byte = unicode_to_winansi(ch);
-        match byte {
-            b'(' => out.extend_from_slice(b"\\("),
-            b')' => out.extend_from_slice(b"\\)"),
-            b'\\' => out.extend_from_slice(b"\\\\"),
-            0x00..=0x1F => out.push(b' '),
-            b => out.push(b),
+    if text.is_ascii() {
+        for &byte in text.as_bytes() {
+            match byte {
+                b'(' => out.extend_from_slice(b"\\("),
+                b')' => out.extend_from_slice(b"\\)"),
+                b'\\' => out.extend_from_slice(b"\\\\"),
+                0x00..=0x1F => out.push(b' '),
+                0x7F => out.push(b'?'),
+                b => out.push(b),
+            }
+        }
+    } else {
+        for ch in text.chars() {
+            let byte = unicode_to_winansi(ch);
+            match byte {
+                b'(' => out.extend_from_slice(b"\\("),
+                b')' => out.extend_from_slice(b"\\)"),
+                b'\\' => out.extend_from_slice(b"\\\\"),
+                0x00..=0x1F => out.push(b' '),
+                b => out.push(b),
+            }
         }
     }
     out.push(b')');
-    out
 }
 
 /// Maps Unicode codepoints (notably pt-BR accented letters and punctuation) to WinAnsi (CP1252).

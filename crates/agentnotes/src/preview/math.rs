@@ -8,11 +8,15 @@
 //! stopped, the engine is rebuilt for the next one, and the caller shows the source instead.
 
 use std::cell::Cell;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use rquickjs::{CatchResultExt as _, Context, Ctx, Function, Promise, Runtime};
+
+/// Maximum number of rendered MathJax SVGs kept in the process-wide LRU cache.
+const MAX_MATH_CACHE_ENTRIES: usize = 256;
 
 include!(concat!(env!("OUT_DIR"), "/mathjax_files.rs"));
 
@@ -99,10 +103,50 @@ enum Job {
     },
 }
 
-/// A handle on the math thread; clones share it. The thread ends with the last handle.
+#[derive(Default)]
+struct MathCache {
+    entries: HashMap<(bool, String), Rendered>,
+    order: VecDeque<(bool, String)>,
+}
+
+impl MathCache {
+    fn get(&mut self, display: bool, tex: &str) -> Option<Rendered> {
+        let key = (display, tex.to_owned());
+        let hit = self.entries.get(&key)?.clone();
+        if let Some(pos) = self.order.iter().position(|k| k == &key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key);
+        Some(hit)
+    }
+
+    fn insert(&mut self, display: bool, tex: String, rendered: Rendered) {
+        let key = (display, tex);
+        if self.entries.contains_key(&key) {
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                self.order.remove(pos);
+            }
+            self.order.push_back(key.clone());
+            self.entries.insert(key, rendered);
+            return;
+        }
+        while self.entries.len() >= MAX_MATH_CACHE_ENTRIES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, rendered);
+    }
+}
+
+/// A handle on the math thread; clones share it and its bounded rendered-SVG cache.
+/// The thread ends with the last handle.
 #[derive(Clone)]
 pub struct MathRenderer {
     jobs: mpsc::Sender<Job>,
+    cache: Arc<Mutex<MathCache>>,
 }
 
 impl MathRenderer {
@@ -116,19 +160,45 @@ impl MathRenderer {
         if let Err(error) = spawned {
             log::error!("o motor de fórmulas não pôde iniciar: {error}");
         }
-        Self { jobs }
+        Self {
+            jobs,
+            cache: Arc::new(Mutex::new(MathCache::default())),
+        }
     }
 
     /// Renders `tex` (no `$` delimiters), as a display block or inline. Blocks the calling
-    /// thread, so call it off the UI thread.
+    /// thread on a cache miss, so call it off the UI thread.
     pub fn render(&self, tex: &str, display: bool) -> Result<Rendered, MathError> {
+        if let Some(cached) = self
+            .cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(display, tex)
+        {
+            return Ok(cached);
+        }
         let (reply, answer) = mpsc::sync_channel(1);
         self.send(Job::Render {
             tex: tex.to_owned(),
             display,
             reply,
         })?;
-        answer.recv().map_err(|_| gone())?
+        let result = answer.recv().map_err(|_| gone())?;
+        match &result {
+            Ok(rendered) => {
+                self.cache
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(display, tex.to_owned(), rendered.clone());
+            }
+            Err(MathError::Limit | MathError::Engine(_)) => {
+                let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+                cache.entries.clear();
+                cache.order.clear();
+            }
+            Err(MathError::Tex(_)) => {}
+        }
+        result
     }
 
     fn send(&self, job: Job) -> Result<(), MathError> {
@@ -143,7 +213,13 @@ impl MathRenderer {
             code: code.to_owned(),
             reply,
         })?;
-        answer.recv().map_err(|_| gone())?
+        let result = answer.recv().map_err(|_| gone())?;
+        if matches!(result, Err(MathError::Limit | MathError::Engine(_))) {
+            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            cache.entries.clear();
+            cache.order.clear();
+        }
+        result
     }
 }
 
@@ -482,5 +558,26 @@ mod tests {
         for thread in threads {
             assert!(thread.join().expect("thread").is_ok());
         }
+    }
+
+    #[test]
+    fn cache_returns_identical_svg_and_never_caches_errors() {
+        let math = MathRenderer::start();
+        let first = math.render("a^2 + b^2 = c^2", false).expect("first");
+        let second = math.render("a^2 + b^2 = c^2", false).expect("cached");
+        assert_eq!(first, second);
+        let display = math.render("a^2 + b^2 = c^2", true).expect("display");
+        assert_ne!(
+            first.svg, display.svg,
+            "inline and display keys must not collide"
+        );
+        assert!(math.render(r"\unknowncmd", false).is_err());
+        let len = math
+            .cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entries
+            .len();
+        assert_eq!(len, 2, "only successful renders are cached");
     }
 }

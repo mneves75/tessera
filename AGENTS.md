@@ -1,4 +1,4 @@
-# AGENTS.md — Tessera (`1.0.0-beta.2`)
+# AGENTS.md — Tessera (`1.0.0-beta.3`)
 
 Tessera (working name) is a GPL-3.0-or-later native macOS text editor compatible with Notepad++
 v8.9.9: it reads and writes Notepad++'s configuration and data formats and matches its editing,
@@ -11,9 +11,9 @@ Linux, with its own [AGENTS.md](crates/agentnotes/AGENTS.md)) plus sandboxed ACP
 ([ADR 0022](docs/adr/0022-acp-agents.md), [docs/SECURITY.md](docs/SECURITY.md)).
 The product name never contains "Notepad++" (a trademark).
 
-## Release status (`1.0.0-beta.2`)
+## Release status (`1.0.0-beta.3`)
 
-Tessera and Agents Notes are preparing for public `1.0.0-beta.2` release. Compatibility with
+Tessera and Agents Notes are preparing for public `1.0.0-beta.3` release. Compatibility with
 *Notepad++ v8.9.9* formats is the product contract and is strictly preserved; internal crate
 interfaces may evolve cleanly when all workspace callers are migrated together.
 

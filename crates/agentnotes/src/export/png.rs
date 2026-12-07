@@ -4,6 +4,7 @@
 //! rasterizes it through `resvg::usvg` and `resvg::tiny_skia`.
 
 use std::fmt::Write as _;
+use std::sync::{Arc, OnceLock};
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -18,18 +19,24 @@ const MAX_SVG_HEIGHT: f32 = 4000.0;
 const SANS_STACK: &str = "Helvetica, Arial, Liberation Sans, DejaVu Sans, Noto Sans, sans-serif";
 const MONO_STACK: &str = "Menlo, Monaco, Consolas, Liberation Mono, DejaVu Sans Mono, monospace";
 
-/// Builds hardened `usvg` options that never resolve external files or `data:` image hrefs.
+/// Builds hardened `usvg` options that never resolve external files or `data:` image hrefs,
+/// reusing a process-wide cached system font database.
 fn usvg_options() -> resvg::usvg::Options<'static> {
-    let mut options = resvg::usvg::Options {
+    static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    let fontdb = FONTS.get_or_init(|| {
+        let mut fonts = resvg::usvg::fontdb::Database::new();
+        fonts.load_system_fonts();
+        Arc::new(fonts)
+    });
+    resvg::usvg::Options {
         resources_dir: None,
         image_href_resolver: resvg::usvg::ImageHrefResolver {
             resolve_data: Box::new(|_, _, _| None),
             resolve_string: Box::new(|_, _| None),
         },
+        fontdb: Arc::clone(fontdb),
         ..Default::default()
-    };
-    options.fontdb_mut().load_system_fonts();
-    options
+    }
 }
 
 /// Exports `markdown` to a PNG image byte buffer via SVG + `resvg`.

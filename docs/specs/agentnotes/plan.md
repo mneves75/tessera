@@ -897,6 +897,11 @@ Waits on: PR3 merged, or stacked on its branch. Only U15's Find step waits on `p
 
 MiaoYan's Mac shortcuts carry over. On Linux, ⌘ becomes Ctrl, except where Hyprland already binds the key. Agente is ⌘L, or Ctrl+L on Linux.
 
+Upstream parity citations (`tw93/MiaoYan`, tag `V4.12.0`):
+
+- **Formatting toggles (`crates/agentnotes/src/format.rs`):** Bold `⌘B`/`Ctrl+B` (`Helpers/TextFormatter.swift:49-55`), Italic `⌘I`/`Ctrl+I` (`Helpers/TextFormatter.swift:57-63`), Strikethrough `⌘⇧X`/`Ctrl+Shift+X` (`Helpers/TextFormatter.swift:73-79`), Link `⌘K`/`Ctrl+K` (`Helpers/TextFormatter.swift:199-207`), Task toggle `⌘⇧T`/`Ctrl+Shift+T` (`Helpers/TextFormatter.swift:221-241`), Inline code `⌘E`/`Ctrl+E` (`Helpers/TextFormatter.swift:323-336`), Fenced code block `⌥⌘C`/`Alt+Ctrl+C` (`Helpers/TextFormatter.swift:338-357`), Blockquote `⌘⇧9`/`Ctrl+Shift+9` (`Helpers/TextFormatter.swift:359-380`), and editor bindings (`Views/EditTextView.swift:384-415`).
+- **Library actions (`crates/agentnotes/src/{library,ops,routes}.rs`):** Duplicate note `⌘D`/`Ctrl+D` (`ViewController.swift`, `safe_save` numbered `<stem> (cópia).md` / `<stem> (cópia N).md`), Focus library search `⌘F`/`Ctrl+F`, Copy note link (`agentnotes://abrir?nota=...`), and Copy path.
+
 ### C. Facts checked on 2026-11-27
 
 | Fact | Result |

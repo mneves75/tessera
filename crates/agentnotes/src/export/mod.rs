@@ -479,4 +479,93 @@ mod tests {
             "must render safe fallback code element: {html}"
         );
     }
+
+    #[test]
+    #[ignore = "empirical Hillclimb micro-benchmark; run with --release -- --ignored --nocapture"]
+    fn perf_hillclimb_agentnotes_export_and_math() {
+        use std::time::Instant;
+
+        fn median_ms(mut f: impl FnMut()) -> f64 {
+            f(); // warmup
+            let mut times = Vec::with_capacity(7);
+            for _ in 0..7 {
+                let t0 = Instant::now();
+                f();
+                times.push(t0.elapsed().as_secs_f64() * 1000.0);
+            }
+            times.sort_by(|a, b| a.total_cmp(b));
+            times[3]
+        }
+
+        // Workload 1 (H-AN2): PNG export of a rich note (5 repeated exports)
+        let rich_note = concat!(
+            "# Relatório de Arquitetura\n\n",
+            "Texto com **negrito**, *itálico*, `código` e acentuação (ação, coração, café).\n\n",
+            "| Coluna A | Coluna B | Valor |\n|---|---|---|\n",
+            "| Alpha | Beta | 123 |\n| Gama | Delta | 456 |\n\n",
+            "```rust\nfn main() {\n    println!(\"olá mundo\");\n}\n```\n\n",
+            "- [x] Item concluído\n- [ ] Item pendente\n\n",
+            "Fórmula inline $E = mc^2$ e bloco:\n\n$$\\int_0^1 x^2 \\, dx = \\frac{1}{3}$$\n",
+        );
+        let math = math_renderer();
+        let _ = math.render("E = mc^2", false);
+        let png_ms = median_ms(|| {
+            for _ in 0..3 {
+                let bytes = png::export_png(rich_note, "Relatório", Some(math)).expect("png");
+                assert!(bytes.starts_with(b"\x89PNG"));
+            }
+        });
+
+        // Workload 2 (H-AN3): 10 formulas rendered 5 times each (simulating re-renders / slides / exports)
+        let formulas = [
+            ("E = mc^2", false),
+            (r"\frac{a+b}{c+d}", false),
+            (r"\sum_{i=1}^n i = \frac{n(n+1)}{2}", true),
+            (r"\int_0^\infty e^{-x^2} dx = \frac{\sqrt{\pi}}{2}", true),
+            (r"\alpha + \beta = \gamma", false),
+            (r"x_{1,2} = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}", true),
+            (
+                r"\nabla \cdot \mathbf{E} = \frac{\rho}{\varepsilon_0}",
+                true,
+            ),
+            (r"\det(A - \lambda I) = 0", false),
+            (r"f'(x) = \lim_{h \to 0} \frac{f(x+h)-f(x)}{h}", true),
+            (r"\forall x \in \mathbb{R}, x^2 \ge 0", false),
+        ];
+        let math_ms = median_ms(|| {
+            for _ in 0..5 {
+                for &(tex, display) in &formulas {
+                    let rendered = math.render(tex, display).expect("math");
+                    assert!(rendered.svg.contains("<svg"));
+                }
+            }
+        });
+
+        // Workload 3 (H-AN4): Large 400-section ASCII + pt-BR note PDF export
+        let mut big_ascii = String::with_capacity(120_000);
+        for i in 0..400 {
+            big_ascii.push_str(&format!(
+                "## Section {i}\n\nParagraph {i} with **bold text**, *italic text*, and `inline_code({i})` for realistic layout wrapping across multiple lines in the PDF export.\n\n- First bullet point for item {i}\n- Second bullet point for item {i}\n\n```rust\nlet value_{i} = {i} * 2;\n```\n\n"
+            ));
+        }
+        let pdf_ascii_ms = median_ms(|| {
+            let out = pdf::export_pdf(&big_ascii, "Big ASCII Report");
+            assert!(out.bytes.starts_with(b"%PDF-1.4"));
+        });
+
+        let mut big_pt = String::with_capacity(120_000);
+        for i in 0..400 {
+            big_pt.push_str(&format!(
+                "## Seção {i} — Ação e Coração\n\nParágrafo {i} com **negrito**, *itálico*, `código_{i}` e revisão técnica de documentação em português.\n\n- Primeiro item da seção {i}\n- Segundo item com observação {i}\n\n"
+            ));
+        }
+        let pdf_pt_ms = median_ms(|| {
+            let out = pdf::export_pdf(&big_pt, "Relatório Português");
+            assert!(out.bytes.starts_with(b"%PDF-1.4"));
+        });
+
+        println!(
+            "HILLCLIMB_AGENTNOTES png_3x_ms={png_ms:.3} math_50x_ms={math_ms:.3} pdf_ascii_ms={pdf_ascii_ms:.3} pdf_pt_ms={pdf_pt_ms:.3}"
+        );
+    }
 }
