@@ -835,9 +835,10 @@ fn is_unsafe_uri(uri: &str) -> bool {
         .map(|b| (b as char).to_ascii_lowercase())
         .collect();
     let trimmed = normalized.trim_start().trim_start_matches('<').trim_start();
-    if trimmed.starts_with("&#")
-        || trimmed.contains("&colon;")
-        || trimmed
+    let scheme_prefix = trimmed.split(['/', '?']).next().unwrap_or(trimmed);
+    if scheme_prefix.starts_with("&#")
+        || scheme_prefix.contains("&colon;")
+        || scheme_prefix
             .split_once(':')
             .is_some_and(|(scheme, _)| scheme.contains('&'))
     {
@@ -1453,5 +1454,6 @@ mod tests {
         assert!(is_unsafe_uri("java&#x73;cript:alert(1)"));
         assert!(is_unsafe_uri("javascript&colon;alert(1)"));
         assert!(!is_unsafe_uri("https://example.com/search?a=1&b=2"));
+        assert!(!is_unsafe_uri("https://example.com/docs?q=a&colon;b"));
     }
 }

@@ -177,6 +177,7 @@ pub struct NotePreviewView {
     toc_open: bool,
     index: Option<Arc<Index>>,
     backlinks: Vec<BacklinkEntry>,
+    index_generation: u64,
     index_task: Option<Task<()>>,
     nav_task: Option<Task<()>>,
     math_cache: HashMap<MathCacheKey, MathState>,
@@ -337,6 +338,7 @@ impl NotePreviewView {
             toc_open: false,
             index: None,
             backlinks: Vec::new(),
+            index_generation: 0,
             index_task: None,
             nav_task: None,
             math_cache: HashMap::new(),
@@ -528,6 +530,8 @@ impl NotePreviewView {
         let Some(vault_root) = self.vault.clone() else {
             return;
         };
+        self.index_generation = self.index_generation.wrapping_add(1);
+        let generation = self.index_generation;
         let rel_path = self.note_rel_path.clone();
         let task = cx.background_executor().spawn(async move {
             let vault = Vault::open(&vault_root).ok()?;
@@ -542,7 +546,9 @@ impl NotePreviewView {
             let built = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.index_task = None;
-                if let Some((index, backlinks)) = built {
+                if this.index_generation == generation
+                    && let Some((index, backlinks)) = built
+                {
                     this.index = Some(index);
                     this.backlinks = backlinks;
                     cx.notify();
@@ -631,11 +637,14 @@ impl NotePreviewView {
             (resolved, Some((Arc::new(fresh), backlinks)))
         });
         let target_for_ui = target.to_owned();
+        let start_gen = self.index_generation;
         self.nav_task = Some(cx.spawn_in(window, async move |this, cx| {
             let (resolved, refreshed) = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.nav_task = None;
-                if let Some((index, backlinks)) = refreshed {
+                if this.index_generation == start_gen
+                    && let Some((index, backlinks)) = refreshed
+                {
                     this.index = Some(index);
                     this.backlinks = backlinks;
                 }
@@ -675,11 +684,14 @@ impl NotePreviewView {
             (resolved, Some((Arc::new(fresh), backlinks)))
         });
         let url_for_ui = url.to_owned();
+        let start_gen = self.index_generation;
         self.nav_task = Some(cx.spawn_in(window, async move |this, cx| {
             let (resolved, refreshed) = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.nav_task = None;
-                if let Some((index, backlinks)) = refreshed {
+                if this.index_generation == start_gen
+                    && let Some((index, backlinks)) = refreshed
+                {
                     this.index = Some(index);
                     this.backlinks = backlinks;
                 }
@@ -811,7 +823,7 @@ impl NotePreviewView {
                 let results = task.await;
                 let _ = this.update(cx, |this, cx| {
                     for (key, outcome) in results {
-                        if !this.math_cache.contains_key(&key) {
+                        if !matches!(this.math_cache.get(&key), Some(MathState::Pending)) {
                             continue;
                         }
                         let state = match outcome {
