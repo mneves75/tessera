@@ -18,8 +18,8 @@ env:
   GIT_NO_LAZY_FETCH: "1"
 
 jobs:
-  pure-crates:
-    name: Pure Rust crates (Linux)
+  fmt:
+    name: Format check (Linux)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -27,11 +27,25 @@ jobs:
           persist-credentials: false
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain
+      - name: Format check
+        run: cargo fmt --all --check
+
+  pure-crates:
+    name: Pure Rust crates (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check codepages & perf tools
+        run: |
+          python3 -I tools/gen_codepages.py --check
+          python3 -I tools/perf/perf_test.py
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: pure-crates
-      - name: Format check
-        run: cargo fmt --all --check
       - name: Clippy & test pure crates
         run: |
           cargo clippy --locked -p safe_save -p pi_rpc -p npp_core -p npp_regex -p uchardet -p lexilla -p run_workspace -p notes_core -p plugin_rpc -p shortcuts_text --all-targets -- -D warnings
@@ -44,6 +58,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Run Apple extension tests
+        run: tools/apple_tests.sh
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -53,10 +69,17 @@ jobs:
         run: |
           cargo fetch --locked
           python3 -I tools/vendor_zed.py --check
+          python3 -I tools/vendor_zed_test.py
+      - name: Cache everystate
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .scratch/tools/node_modules
+          key: everystate-0.4.1-${{ runner.os }}-${{ runner.arch }}
       - name: Run TLA+ formal model checks
         run: |
-          npm install --prefix .scratch/tools everystate@0.4.1
-          EVERYSTATE="$PWD/.scratch/tools/node_modules/everystate/native/darwin-arm64/everystate" docs/formal/check.sh
+          bin="$PWD/.scratch/tools/node_modules/everystate/native/darwin-arm64/everystate"
+          [ -x "$bin" ] || npm install --prefix .scratch/tools everystate@0.4.1
+          EVERYSTATE="$bin" docs/formal/check.sh
       - name: Check workspace clippy & ACP refusals
         run: |
           cargo clippy --locked --workspace --all-targets -- -D warnings

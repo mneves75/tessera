@@ -306,6 +306,7 @@ mv() {
             "": None,
             "clippy": "clippy",            # build lane
             "test": "test",                # run lane, after the sanitizers
+            "release": "release-build",    # run lane, parallel with test
             "sanitizers": "sanitizers",    # sanitizer lane
             "apple": "apple-tests",        # lane with no Cargo build
         }
@@ -322,6 +323,7 @@ mv() {
                      '[ "$BROKEN" = clippy ] && [ "$1" = clippy ] && exit 1\n'
                      'case "$*" in\n'
                      '  *--skip*) [ "$BROKEN" = test ] && exit 1;;\n'
+                     '  *--release*) [ "$BROKEN" = release ] && exit 1;;\n'
                      '  *--message-format=json*) echo \'{"reason":"compiler-artifact",'
                      '"executable":"/stub/t","profile":{"test":true}}\';;\n'
                      'esac\nexit 0')
@@ -348,7 +350,7 @@ mv() {
                 stub(bin_dir / "git",
                      'case "$*" in *describe*) echo v8.9.9;; *rev-parse*) echo ba940d2;; esac')
                 build = root / "build"
-                stub(build / "cargo-target" / "release" / "tessera", "exit 0")
+                stub(build / "cargo-target-release" / "release" / "tessera", "exit 0")
                 env = dict(os.environ)
                 env.pop("CARGO_TARGET_DIR", None)
                 env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
@@ -478,6 +480,81 @@ mv() {
                         os.kill(child_pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
+
+    def test_init_overlaps_test_and_release_build_after_save_orderings(self):
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            rustc = pinned_rustc(root)
+            events = root / "events.log"
+            stub(bin_dir / "rustup",
+                 f'case "$1" in which) echo "{rustc}";; run) shift 2; exec "$@";; esac')
+            stub(bin_dir / "cargo",
+                 f'case "$*" in\n'
+                 f'  *--message-format=json*)\n'
+                 f'    echo \'{{"reason":"compiler-artifact","executable":"/stub/t","profile":{{"test":true}}}}\'\n'
+                 f'    ;;\n'
+                 f'  *--skip*)\n'
+                 f'    echo "test-start:$CARGO_TARGET_DIR" >> "{events}"\n'
+                 f'    sleep 0.5\n'
+                 f'    echo "test-end" >> "{events}"\n'
+                 f'    ;;\n'
+                 f'  *"documents::one_rule_checker::"*)\n'
+                 f'    echo "save-start" >> "{events}"\n'
+                 f'    sleep 0.3\n'
+                 f'    echo "save-end" >> "{events}"\n'
+                 f'    ;;\n'
+                 f'  *--release*)\n'
+                 f'    echo "release-start:$CARGO_TARGET_DIR" >> "{events}"\n'
+                 f'    sleep 0.5\n'
+                 f'    echo "release-end" >> "{events}"\n'
+                 f'    ;;\n'
+                 f'esac\nexit 0')
+            stub(bin_dir / "nm",
+                 'case "$1" in\n'
+                 '  -gU) printf " T _tl_new\\n T _npp_regex_new\\n T _uchardet_new\\n";;\n'
+                 '  -u) printf "___asan_report_load4\\n___ubsan_handle_x\\n";;\n'
+                 'esac')
+            real_python = os.path.realpath(os.sys.executable)
+            stub(bin_dir / "python3",
+                 f'case "$*" in *" -c "*) exec "{real_python}" "$@";; esac\nexit 0')
+            stub(bin_dir / "xcrun",
+                 'if [ "$1" = swiftc ]; then\n'
+                 '  while [ $# -gt 0 ]; do\n'
+                 '    [ "$1" = -o ] && { printf "#!/bin/sh\\nexit 0\\n" > "$2"; chmod +x "$2"; }\n'
+                 '    shift\n'
+                 '  done\n'
+                 '  exit 0\n'
+                 'fi\n'
+                 'exec /usr/bin/xcrun "$@"')
+            stub(bin_dir / "git",
+                 'case "$*" in *describe*) echo v8.9.9;; *rev-parse*) echo ba940d2;; esac')
+            build = root / "build"
+            stub(build / "cargo-target-release" / "release" / "tessera", "exit 0")
+            env = dict(os.environ)
+            env.pop("CARGO_TARGET_DIR", None)
+            env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+            env["TESSERA_BUILD_ROOT"] = str(build)
+            json_path = root / "tests.json"
+            result = subprocess.run(
+                ["/bin/zsh", str(REPO / "init.sh"), "--json", str(json_path)],
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            lines = events.read_text().splitlines()
+            save_end = lines.index("save-end")
+            test_start = next(i for i, l in enumerate(lines) if l.startswith("test-start:"))
+            release_start = next(i for i, l in enumerate(lines) if l.startswith("release-start:"))
+            test_end = lines.index("test-end")
+            release_end = lines.index("release-end")
+            # save-orderings finishes before either test or release-build starts.
+            self.assertLess(save_end, test_start, lines)
+            self.assertLess(save_end, release_start, lines)
+            # test and release-build overlap (both start before either finishes) on separate dirs.
+            self.assertLess(test_start, release_end, lines)
+            self.assertLess(release_start, test_end, lines)
+            self.assertEqual(lines[test_start], f"test-start:{build / 'cargo-target'}")
+            self.assertEqual(lines[release_start], f"release-start:{build / 'cargo-target-release'}")
 
 
 if __name__ == "__main__":

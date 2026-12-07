@@ -17,8 +17,10 @@
 #
 # Stable Cargo locks a whole target folder, so the checks run in lanes on separate folders. The
 # builds on $CARGO_TARGET_DIR, the sanitizers (their own target folder) and the checks that build
-# nothing with Cargo run at once. The Rust tests run after the sanitizers finish, because the
-# real-filesystem tests need a quiet fseventsd. tests.json lists the checks in lane order.
+# nothing with Cargo run at once. After build and sanitizers finish, save-orderings runs alone so
+# real-filesystem tests get a quiet fseventsd; then test (on $CARGO_TARGET_DIR) and release-build ->
+# perf-probe-off -> app (on $CARGO_TARGET_DIR-release) run concurrently. tests.json lists the
+# checks in lane order.
 #
 # Exit status: 0 when every check passed, 1 otherwise, 2 for a usage error.
 set -u
@@ -58,6 +60,7 @@ else
 	json="${json:-$repo/tests.json}"
 fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/cargo-target}"
+release_target_dir="${CARGO_TARGET_DIR%/}-release"
 # Notepad++'s own test oracles (FunctionList, UrlDetection, xmlValidator, the model files) run
 # when the reference clone is in the main checkout; a worktree shares it from there.
 main_checkout="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
@@ -118,7 +121,8 @@ generated_table() {
 
 # The release binary carries none of the lag probe (`perf-probe` feature, src/perf_probe.rs).
 perf_probe_off() {
-	local binary="$CARGO_TARGET_DIR/release/tessera"
+	local target_dir="${1:-$CARGO_TARGET_DIR}"
+	local binary="$target_dir/release/tessera"
 	if [[ ! -x "$binary" ]]; then
 		print "no release binary at $binary"
 		return 1
@@ -157,15 +161,49 @@ lane_build() {
 	check clippy         "${cargo[@]}" clippy --locked --workspace --all-targets -- -D warnings
 	check test-build     "${cargo[@]}" test --locked --workspace --no-run
 }
+run_release_checks() {
+	# build.sh's package set, so --app finds every release artifact already built.
+	check release-build  env CARGO_TARGET_DIR="$release_target_dir" "${cargo[@]}" build --locked --release -p tessera -p tessera_cli -p shortcuts_text
+	check perf-probe-off perf_probe_off "$release_target_dir"
+	if (( with_app )); then
+		check app        env CARGO_TARGET_DIR="$release_target_dir" ./build.sh
+	fi
+}
 lane_run() {
 	check save-orderings "${cargo[@]}" test --locked --workspace "$save_orderings" -- --test-threads=1
-	check test           "${cargo[@]}" test --locked --workspace -- --skip "$save_orderings"
-	# build.sh's package set, so --app finds every release artifact already built.
-	check release-build  "${cargo[@]}" build --locked --release -p tessera -p tessera_cli -p shortcuts_text
-	check perf-probe-off perf_probe_off
-	if (( with_app )); then
-		check app        ./build.sh
+	if (( print_plan )); then
+		check test           "${cargo[@]}" test --locked --workspace -- --skip "$save_orderings"
+		run_release_checks
+		return
 	fi
+	local run_dir="${lane_results:-}.d"
+	(umask 077 && mkdir -m 0700 "$run_dir") || { failed=1; return 1 }
+	local test_slot="$run_dir/test" release_slot="$run_dir/release"
+	local test_pid release_pid slot
+	(
+		failed=0
+		check_out="$test_slot"
+		check test "${cargo[@]}" test --locked --workspace -- --skip "$save_orderings"
+		exit $failed
+	) &
+	test_pid="$!"
+	(
+		failed=0
+		check_out="$release_slot"
+		run_release_checks
+		exit $failed
+	) &
+	release_pid="$!"
+	wait "$test_pid" || failed=1
+	wait "$release_pid" || failed=1
+	for slot in "$test_slot" "$release_slot"; do
+		if [[ -f "$slot" ]]; then
+			cat "$slot" >>"$lane_results" || failed=1
+		else
+			failed=1
+		fi
+	done
+	rm -rf "$run_dir"
 }
 # The crates that compile vendored C and C++ (Lexilla, Boost regex, uchardet), again with that
 # code under AddressSanitizer and UndefinedBehaviorSanitizer, in its own target folder.
@@ -173,6 +211,9 @@ lane_sanitizers() {
 	check sanitizers     tools/native_sanitizers.sh
 }
 lane_other() {
+	# Concurrent git status/diff checks (vendor-zed, vendor-zed-test, diff-check) must not race on .git/index.lock.
+	local GIT_OPTIONAL_LOCKS=0
+	export GIT_OPTIONAL_LOCKS
 	local other_dir="${lane_results:-}.d"
 	local -a other_pids=() other_files=()
 	local other_seq=0 other_jobs="${INIT_OTHER_JOBS:-3}" sem_fd=""
@@ -191,7 +232,7 @@ lane_other() {
 		done
 	fi
 	other_step() {
-		local mode="$1" name="$2"; shift 2
+		local name="$1"; shift
 		if (( print_plan )); then
 			check "$name" "$@"
 			return
@@ -199,40 +240,36 @@ lane_other() {
 		(( other_seq++ ))
 		local slot="$other_dir/$other_seq"
 		other_files+=("$slot")
-		if [[ "$mode" == bg ]]; then
-			read -r -u $sem_fd
-			(
-				trap "print -u $sem_fd ok 2>/dev/null || true" EXIT
-				failed=0
-				check_out="$slot"
-				check "$name" "$@"
-				exit $failed
-			) &
-			other_pids+=("$!")
-		else
-			check_out="$slot" check "$name" "$@"
-		fi
+		read -r -u $sem_fd
+		(
+			trap "print -u $sem_fd ok 2>/dev/null || true" EXIT
+			failed=0
+			check_out="$slot"
+			check "$name" "$@"
+			exit $failed
+		) &
+		other_pids+=("$!")
 	}
-	other_step fg menu-table      generated_table gen_menu.py "menu table matches Notepad_plus.rc v8.9.9"
-	other_step fg shortcut-table  generated_table gen_shortcuts.py "shortcut and macro tables match Parameters.cpp, NppCommands.cpp, shortcut.cpp and Editor.cxx v8.9.9"
-	other_step fg char-category   generated_table gen_char_category.py "character categories match Scintilla's CharacterCategoryMap.cxx v8.9.9"
-	other_step fg udl-expected    generated_table gen_udl_expected.py "expected Markdown UDL model matches the shipped fixture"
-	other_step fg search-tables   generated_table gen_search_tables.py "search tables match Scintilla v8.9.9"
-	other_step fg codepages       python3 -I tools/gen_codepages.py --check
-	other_step bg lexer-goldens   python3 -I tools/gen_lexer_goldens.py --check
-	other_step bg vendor-zed      python3 -I tools/vendor_zed.py --check
-	other_step bg vendor-zed-test python3 -I tools/vendor_zed_test.py
-	other_step fg perf-tools      python3 -I tools/perf/perf_test.py
-	other_step fg sign-args       ./build.sh --print-sign-args
-	other_step bg scripts         python3 -I tests/scripts_test.py
-	other_step bg apple-tests     tools/apple_tests.sh
-	other_step fg diff-check      git diff --check
+	other_step menu-table      generated_table gen_menu.py "menu table matches Notepad_plus.rc v8.9.9"
+	other_step shortcut-table  generated_table gen_shortcuts.py "shortcut and macro tables match Parameters.cpp, NppCommands.cpp, shortcut.cpp and Editor.cxx v8.9.9"
+	other_step char-category   generated_table gen_char_category.py "character categories match Scintilla's CharacterCategoryMap.cxx v8.9.9"
+	other_step udl-expected    generated_table gen_udl_expected.py "expected Markdown UDL model matches the shipped fixture"
+	other_step search-tables   generated_table gen_search_tables.py "search tables match Scintilla v8.9.9"
+	other_step codepages       python3 -I tools/gen_codepages.py --check
+	other_step lexer-goldens   python3 -I tools/gen_lexer_goldens.py --check
+	other_step vendor-zed      python3 -I tools/vendor_zed.py --check
+	other_step vendor-zed-test python3 -I tools/vendor_zed_test.py
+	other_step perf-tools      python3 -I tools/perf/perf_test.py
+	other_step sign-args       ./build.sh --print-sign-args
+	other_step scripts         python3 -I tests/scripts_test.py
+	other_step apple-tests     tools/apple_tests.sh
+	other_step diff-check      git diff --check
 	if (( with_formal )); then
-		other_step bg formal      docs/formal/check.sh
+		other_step formal      docs/formal/check.sh
 	fi
 	# Opt-in, and never a fetch: a plain ./init.sh needs no network and no extra tool.
 	if (( with_advisories )); then
-		other_step bg advisories  tools/check-advisories.sh --no-fetch
+		other_step advisories  tools/check-advisories.sh --no-fetch
 	fi
 	if (( ! print_plan )); then
 		local pid slot
