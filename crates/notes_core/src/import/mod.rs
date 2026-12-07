@@ -441,8 +441,11 @@ pub fn import_notes(
 
         let folder = disk_spelling(root, &sanitize_folder_path(&raw.folder), &mut spellings)?;
         let stem = sanitize_title_stem(&raw.title);
-        let kept_rel_path = import_map.get(&raw.id).and_then(|entry| {
-            if path_matches_folder_and_stem(&entry.rel_path, &folder, &stem)
+        let kept_rel_path = if let Some(entry) = import_map.get(&raw.id) {
+            let existing_folder = entry.rel_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+            let existing_spelled = disk_spelling(root, existing_folder, &mut spellings)?;
+            if existing_spelled == folder
+                && path_matches_folder_and_stem(&entry.rel_path, existing_folder, &stem)
                 && !has_symlink_component(root, &entry.rel_path)
             {
                 used_paths.insert(path_key(&entry.rel_path));
@@ -450,7 +453,9 @@ pub fn import_notes(
             } else {
                 None
             }
-        });
+        } else {
+            None
+        };
 
         active.push(Prepared {
             position: index + 1,
@@ -2618,5 +2623,23 @@ mod tests {
             0o700,
             "a real import narrows a permissive .agentnotes to owner-only"
         );
+    }
+
+    #[test]
+    fn case_variant_folders_in_same_batch_remain_idempotent_on_reimport() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let notes = vec![
+            raw_note("id-0", "T0_a", "trash ", "<p>Um</p>"),
+            raw_note("id-1", "T1_b", "TrAsH", "<p>Dois</p>"),
+        ];
+        let first = import_notes(&vault, &notes, ImportOptions::default()).expect("first import");
+        assert_eq!(first.written, 2);
+
+        let second = import_notes(&vault, &notes, ImportOptions::default()).expect("second import");
+        assert_eq!(second.written, 0);
+        assert_eq!(second.updated, 0);
+        assert_eq!(second.conflicts, 0);
+        assert_eq!(second.unchanged, 2);
     }
 }
