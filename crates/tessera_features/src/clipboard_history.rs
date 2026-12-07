@@ -43,6 +43,14 @@ thread_local! {
     static REENTRANT_COPY: Cell<bool> = const { Cell::new(false) };
 }
 
+struct ReentrantCopyGuard;
+
+impl Drop for ReentrantCopyGuard {
+    fn drop(&mut self) {
+        REENTRANT_COPY.set(false);
+    }
+}
+
 /// Registers the shared Clipboard History panel and copy/cut capture hooks on `workspace`.
 pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if !cx.has_global::<History>() {
@@ -79,8 +87,9 @@ fn capture_copy(action: &dyn Action, window: &mut Window, cx: &mut App) {
     // (a Cut a read-only editor refused) and the text there is not this app's copy.
     let before = cx.read_from_clipboard();
     REENTRANT_COPY.set(true);
+    let guard = ReentrantCopyGuard;
     focused.dispatch_action(action, window, cx);
-    REENTRANT_COPY.set(false);
+    drop(guard);
     cx.stop_propagation();
     let after = cx.read_from_clipboard();
     if after != before
