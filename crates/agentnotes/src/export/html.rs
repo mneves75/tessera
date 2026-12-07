@@ -656,7 +656,10 @@ fn is_dangerous_url(url: &str) -> bool {
         .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
         .collect();
     let lower = cleaned.to_ascii_lowercase();
-    lower.starts_with("javascript:") || lower.starts_with("vbscript:") || lower.starts_with("data:")
+    lower.starts_with("javascript:")
+        || lower.starts_with("vbscript:")
+        || lower.starts_with("file:")
+        || lower.starts_with("data:")
 }
 
 fn percent_decode(input: &str) -> Option<String> {

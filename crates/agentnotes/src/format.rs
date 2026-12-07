@@ -69,6 +69,7 @@ pub fn apply_to_editor(
         .selections
         .newest::<MultiBufferOffset>(&display_snapshot);
     let (replace, replacement, new_sel) = format_range(&text, sel.start.0..sel.end.0, kind);
+    editor.finalize_last_transaction(cx);
     editor.transact(window, cx, |editor, window, cx| {
         buffer.update(cx, |buffer, cx| {
             buffer.edit([(replace, replacement)], None, cx);
@@ -77,6 +78,7 @@ pub fn apply_to_editor(
             s.select_ranges([MultiBufferOffset(new_sel.start)..MultiBufferOffset(new_sel.end)]);
         });
     });
+    editor.finalize_last_transaction(cx);
     true
 }
 
@@ -95,22 +97,37 @@ fn toggle_wrap(
 ) -> (Range<usize>, String, Range<usize>) {
     let dlen = delim.len();
     let selected = &text[range.clone()];
+    let is_italic = delim == "*";
+    let inner_is_bold_only = is_italic
+        && selected.starts_with("**")
+        && selected.ends_with("**")
+        && !(selected.starts_with("***") && selected.ends_with("***"));
     if !selected.is_empty()
         && selected.len() >= 2 * dlen
         && selected.starts_with(delim)
         && selected.ends_with(delim)
+        && !inner_is_bold_only
     {
         let inner = &selected[dlen..selected.len() - dlen];
         let new_end = range.start + inner.len();
         return (range.clone(), inner.to_owned(), range.start..new_end);
     }
-    if range.start >= dlen
+    let outer_matches = range.start >= dlen
         && text.is_char_boundary(range.start - dlen)
         && range.end + dlen <= text.len()
         && text.is_char_boundary(range.end + dlen)
         && &text[range.start - dlen..range.start] == delim
         && &text[range.end..range.end + dlen] == delim
-    {
+        && (!is_italic || {
+            let left_stars = text[..range.start]
+                .bytes()
+                .rev()
+                .take_while(|&b| b == b'*')
+                .count();
+            let right_stars = text[range.end..].bytes().take_while(|&b| b == b'*').count();
+            left_stars % 2 == 1 && right_stars % 2 == 1
+        });
+    if outer_matches {
         let outer = (range.start - dlen)..(range.end + dlen);
         let new_start = outer.start;
         let new_end = new_start + selected.len();
@@ -143,12 +160,18 @@ fn format_link(text: &str, range: Range<usize>) -> (Range<usize>, String, Range<
 
 fn format_code_block(text: &str, range: Range<usize>) -> (Range<usize>, String, Range<usize>) {
     let selected = &text[range.clone()];
+    let leading_nl = if range.start > 0 && !text[..range.start].ends_with('\n') {
+        "\n"
+    } else {
+        ""
+    };
     if selected.is_empty() {
-        let replacement = "```\n\n```\n".to_owned();
-        let caret = range.start + 4;
+        let replacement = format!("{leading_nl}```\n\n```\n");
+        let caret = range.start + leading_nl.len() + 4;
         return (range, replacement, caret..caret);
     }
-    let mut replacement = String::with_capacity(selected.len() + 10);
+    let mut replacement = String::with_capacity(leading_nl.len() + selected.len() + 10);
+    replacement.push_str(leading_nl);
     replacement.push_str("```\n");
     replacement.push_str(selected);
     if !selected.ends_with('\n') {
@@ -156,7 +179,7 @@ fn format_code_block(text: &str, range: Range<usize>) -> (Range<usize>, String, 
     }
     replacement.push_str("```\n");
     // Place caret right after opening ``` so the user can type a language identifier.
-    let caret = range.start + 3;
+    let caret = range.start + leading_nl.len() + 3;
     (range, replacement, caret..caret)
 }
 
@@ -306,6 +329,22 @@ mod tests {
         let (empty_block, caret) = apply_str("", 0..0, MarkdownFormat::CodeBlock);
         assert_eq!(empty_block, "```\n\n```\n");
         assert_eq!(caret, 4..4);
+
+        // Mid-line fenced code block inserts a leading newline so the fence starts on its own line.
+        let (mid_block, mid_caret) = apply_str("prefix code", 7..11, MarkdownFormat::CodeBlock);
+        assert_eq!(mid_block, "prefix \n```\ncode\n```\n");
+        assert_eq!(mid_caret, 11..11);
+
+        // Italic on bold text wraps to ***bold*** instead of stripping one bold star.
+        let (bold_italic, sel_bi) = apply_str("**bold**", 0..8, MarkdownFormat::Italic);
+        assert_eq!(bold_italic, "***bold***");
+        assert_eq!(&bold_italic[sel_bi], "**bold**");
+        let (inner_bi, sel_ibi) = apply_str("**bold**", 2..6, MarkdownFormat::Italic);
+        assert_eq!(inner_bi, "***bold***");
+        assert_eq!(&inner_bi[sel_ibi], "bold");
+        // Unwrapping italic from ***bold*** restores **bold**.
+        let (back_to_bold, _) = apply_str("***bold***", 3..7, MarkdownFormat::Italic);
+        assert_eq!(back_to_bold, "**bold**");
     }
 
     #[test]

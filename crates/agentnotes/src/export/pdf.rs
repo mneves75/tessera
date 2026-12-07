@@ -1121,8 +1121,8 @@ fn encode_pdf_string_into(out: &mut Vec<u8>, text: &str) {
                 b'(' => out.extend_from_slice(b"\\("),
                 b')' => out.extend_from_slice(b"\\)"),
                 b'\\' => out.extend_from_slice(b"\\\\"),
-                0x00..=0x1F => out.push(b' '),
-                0x7F => out.push(b'?'),
+                b'\n' | b'\r' | b'\t' => out.push(b' '),
+                0x00..=0x1F | 0x7F => out.push(b'?'),
                 b => out.push(b),
             }
         }

@@ -107,9 +107,16 @@ enum Job {
 struct MathCache {
     entries: HashMap<(bool, String), Rendered>,
     order: VecDeque<(bool, String)>,
+    generation: u64,
 }
 
 impl MathCache {
+    fn invalidate(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     fn get(&mut self, display: bool, tex: &str) -> Option<Rendered> {
         let key = (display, tex.to_owned());
         let hit = self.entries.get(&key)?.clone();
@@ -169,32 +176,47 @@ impl MathRenderer {
     /// Renders `tex` (no `$` delimiters), as a display block or inline. Blocks the calling
     /// thread on a cache miss, so call it off the UI thread.
     pub fn render(&self, tex: &str, display: bool) -> Result<Rendered, MathError> {
-        if let Some(cached) = self
-            .cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(display, tex)
-        {
-            return Ok(cached);
-        }
+        let start_gen = {
+            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(cached) = cache.get(display, tex) {
+                return Ok(cached);
+            }
+            cache.generation
+        };
         let (reply, answer) = mpsc::sync_channel(1);
-        self.send(Job::Render {
+        if let Err(err) = self.send(Job::Render {
             tex: tex.to_owned(),
             display,
             reply,
-        })?;
-        let result = answer.recv().map_err(|_| gone())?;
-        match &result {
-            Ok(rendered) => {
+        }) {
+            self.cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .invalidate();
+            return Err(err);
+        }
+        let result = match answer.recv() {
+            Ok(res) => res,
+            Err(_) => {
                 self.cache
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .insert(display, tex.to_owned(), rendered.clone());
+                    .invalidate();
+                return Err(gone());
+            }
+        };
+        match &result {
+            Ok(rendered) => {
+                let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+                if cache.generation == start_gen {
+                    cache.insert(display, tex.to_owned(), rendered.clone());
+                }
             }
             Err(MathError::Limit | MathError::Engine(_)) => {
-                let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-                cache.entries.clear();
-                cache.order.clear();
+                self.cache
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .invalidate();
             }
             Err(MathError::Tex(_)) => {}
         }
@@ -209,15 +231,31 @@ impl MathRenderer {
     #[cfg(test)]
     fn script(&self, code: &str) -> Result<Rendered, MathError> {
         let (reply, answer) = mpsc::sync_channel(1);
-        self.send(Job::Script {
+        if let Err(err) = self.send(Job::Script {
             code: code.to_owned(),
             reply,
-        })?;
-        let result = answer.recv().map_err(|_| gone())?;
+        }) {
+            self.cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .invalidate();
+            return Err(err);
+        }
+        let result = match answer.recv() {
+            Ok(res) => res,
+            Err(_) => {
+                self.cache
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .invalidate();
+                return Err(gone());
+            }
+        };
         if matches!(result, Err(MathError::Limit | MathError::Engine(_))) {
-            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            cache.entries.clear();
-            cache.order.clear();
+            self.cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .invalidate();
         }
         result
     }

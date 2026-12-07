@@ -507,8 +507,10 @@ fn bind_keys(cx: &mut App) {
             "ctrl-shift-t",
         ]
     };
-    // In "Workspace", after Zed's keymap, so they win over Zed's bindings there (cmd-n is
-    // Zed's New File); the library's own keys hold only while it has focus.
+    // Bound after Zed's default keymap so MiaoYan's Markdown shortcuts (plan.md Appendix B:
+    // cmd/ctrl-l Agente, cmd/ctrl-k Link, cmd/ctrl-e Inline Code, cmd/ctrl-n NovaNota) take
+    // precedence over Zed's code-editor defaults (SelectLine, cmd-k chords, UseSelectionForFind);
+    // the library's own keys hold only while it has focus.
     cx.bind_keys([
         KeyBinding::new(pasta, AbrirPasta, None),
         KeyBinding::new(ajustes, AbrirAjustes, None),

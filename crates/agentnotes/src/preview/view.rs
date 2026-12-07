@@ -322,6 +322,11 @@ impl NotePreviewView {
             subscriptions.push(sub);
         }
 
+        let focus = cx.focus_handle();
+        subscriptions.push(cx.on_focus_in(&focus, window, |this, _, cx| {
+            this.reload_index(cx);
+        }));
+
         let mut view = Self {
             workspace,
             editor,
@@ -343,7 +348,7 @@ impl NotePreviewView {
             last_synced_block: None,
             suppress_editor_scroll_sync: false,
             preview_scroll_sync_scheduled: false,
-            focus: cx.focus_handle(),
+            focus,
             _subscriptions: subscriptions,
         };
         view.reload_index(cx);
@@ -535,14 +540,15 @@ impl NotePreviewView {
             Some((Arc::new(index), backlinks))
         });
         self.index_task = Some(cx.spawn(async move |this, cx| {
-            if let Some((index, backlinks)) = task.await {
-                let _ = this.update(cx, |this, cx| {
+            let built = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.index_task = None;
+                if let Some((index, backlinks)) = built {
                     this.index = Some(index);
                     this.backlinks = backlinks;
-                    this.index_task = None;
                     cx.notify();
-                });
-            }
+                }
+            });
         }));
     }
 
@@ -599,20 +605,51 @@ impl NotePreviewView {
     }
 
     fn open_vault_target(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let resolved = self.vault.as_deref().and_then(|vault| {
+        let mut resolved = self.vault.as_deref().and_then(|vault| {
             self.index
                 .as_deref()
                 .and_then(|index| resolve_wikilink_path(index, vault, target))
         });
+        if resolved.is_none()
+            && let Some(vault_root) = self.vault.as_deref()
+            && let Ok(vault) = Vault::open(vault_root)
+            && let Ok(fresh) = Index::build(&vault)
+        {
+            resolved = resolve_wikilink_path(&fresh, vault_root, target);
+            self.backlinks = self
+                .note_rel_path
+                .as_deref()
+                .map(|rel| find_backlinks(&fresh, rel))
+                .unwrap_or_default();
+            self.index = Some(Arc::new(fresh));
+        }
         self.open_resolved(resolved, target, window, cx);
     }
 
     fn open_markdown_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         let note_dir = self.note_dir();
-        let resolved = self.vault.as_deref().and_then(|vault| {
+        let mut resolved = self.vault.as_deref().and_then(|vault| {
             let index = self.index.as_deref()?;
             resolve_markdown_link_path(index, vault, note_dir.as_deref().unwrap_or(vault), url)
         });
+        if resolved.is_none()
+            && let Some(vault_root) = self.vault.as_deref()
+            && let Ok(vault) = Vault::open(vault_root)
+            && let Ok(fresh) = Index::build(&vault)
+        {
+            resolved = resolve_markdown_link_path(
+                &fresh,
+                vault_root,
+                note_dir.as_deref().unwrap_or(vault_root),
+                url,
+            );
+            self.backlinks = self
+                .note_rel_path
+                .as_deref()
+                .map(|rel| find_backlinks(&fresh, rel))
+                .unwrap_or_default();
+            self.index = Some(Arc::new(fresh));
+        }
         self.open_resolved(resolved, url, window, cx);
     }
 
@@ -660,9 +697,11 @@ impl NotePreviewView {
                         display: true,
                         rgb: fg_rgb,
                     };
-                    if !self.math_cache.contains_key(&key) && seen_math.insert((tex.clone(), true))
+                    if !self.math_cache.contains_key(&key)
+                        && self.math_cache.len() < MAX_VIEW_MATH_CACHE
+                        && seen_math.insert((tex.clone(), true))
                     {
-                        self.math_cache.insert(key, MathState::Pending);
+                        insert_bounded_math(&mut self.math_cache, key, MathState::Pending);
                         math_jobs.push((tex.clone(), true));
                     }
                 }
@@ -733,7 +772,7 @@ impl NotePreviewView {
                             },
                             None => MathState::Failed,
                         };
-                        this.math_cache.insert(key, state);
+                        insert_bounded_math(&mut this.math_cache, key, state);
                     }
                     cx.notify();
                 });
@@ -1339,6 +1378,20 @@ impl Render for NotePreviewView {
     }
 }
 
+fn insert_bounded_math(
+    math_cache: &mut HashMap<MathCacheKey, MathState>,
+    key: MathCacheKey,
+    state: MathState,
+) {
+    if !math_cache.contains_key(&key)
+        && math_cache.len() >= MAX_VIEW_MATH_CACHE
+        && let Some(evict) = math_cache.keys().next().cloned()
+    {
+        math_cache.remove(&evict);
+    }
+    math_cache.insert(key, state);
+}
+
 fn collect_inline_math(
     math_cache: &mut HashMap<MathCacheKey, MathState>,
     runs: &[Inline],
@@ -1353,8 +1406,11 @@ fn collect_inline_math(
                 display: false,
                 rgb: fg_rgb,
             };
-            if !math_cache.contains_key(&key) && seen.insert((tex.clone(), false)) {
-                math_cache.insert(key, MathState::Pending);
+            if !math_cache.contains_key(&key)
+                && math_cache.len() < MAX_VIEW_MATH_CACHE
+                && seen.insert((tex.clone(), false))
+            {
+                insert_bounded_math(math_cache, key, MathState::Pending);
                 jobs.push((tex.clone(), false));
             }
         }

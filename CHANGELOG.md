@@ -15,8 +15,9 @@ on **Zed v1.31.0** and **Rust 1.100.0**.
   Fenced Code Block (`⌥⌘C`/`Alt+Ctrl+C`), Link (`⌘K`/`Ctrl+K`), Blockquote (`⌘⇧9`/`Ctrl+Shift+9`),
   and Task Toggle (`⌘⇧T`/`Ctrl+Shift+T`).
 - **Library & shortcut parity (`src/library.rs`, `src/ops.rs`, `src/routes.rs`, `src/app.rs`):**
-  Added `DuplicarNota` (`⌘D`/`Ctrl+D`, atomic `safe_save` numbered `<stem> (cópia).md` with symlink
-  and size-cap refusal), `CopiarLinkNota` (`agentnotes://abrir?nota=...` round-trip verified),
+  Added `DuplicarNota` (`⌘D`/`Ctrl+D`, descriptor-bound `Folder::read_at_most`/`Folder::create`
+  numbered `<stem> (cópia).md` with symlink/size refusal and pre-creation `NoteMove` agent
+  exclusion carry-over), `CopiarLinkNota` (`agentnotes://abrir?nota=...` round-trip verified),
   `CopiarCaminhoNota`, `FocarBuscaBiblioteca` (`⌘F`/`Ctrl+F`), and `AlternarAgente` (`⌘L`/`Ctrl+L`).
 
 ### Agents Notes — Performance (Empirical Hillclimb, `--release` median of 7 runs)
@@ -35,10 +36,11 @@ on **Zed v1.31.0** and **Rust 1.100.0**.
   (**1.16× faster**, `-13.4%` on 400-section ASCII export).
 
 ### Security & Linux Portability Fixes
-- **HTML / Apple Notes importer (`crates/notes_core/src/import/html.rs`):** Added
-  `MAX_EXTRACTED_IMAGE_BYTES = 16 MiB` pre-allocation cap on base64 image extraction; hardened
-  `is_unsafe_uri` to strip ASCII control characters (`java\tscript:`, `java\nscript:`) and reject
-  `file:` and `data:` links (including `data:image/svg+xml`).
+- **HTML / Apple Notes importer & HTML export (`crates/notes_core/src/import/html.rs`,
+  `crates/agentnotes/src/export/html.rs`):** Enforced exact `MAX_EXTRACTED_IMAGE_BYTES = 16 MiB`
+  decoded cap and strict padding checks on base64 image extraction; hardened `is_unsafe_uri` to
+  strip ASCII control characters and backslash escapes, block entity-obfuscated schemes, and reject
+  `file:` and `data:` links (and blocked `file:` in HTML export's `is_dangerous_url`).
 - **CLI hardening (`crates/agentnotes/src/cli.rs`):** Enforced `MAX_NOTE_BYTES` cap on
   `agentnotes new --text` and created `import-apple-notes --dry-run` probe directories with
   `run_workspace::create_private_dir` (`0700`).

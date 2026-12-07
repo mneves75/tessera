@@ -6,6 +6,7 @@
 //! Blocking: run them off the main thread. Errors are the pt-BR text the library shows.
 
 use std::{
+    ffi::OsStr,
     io::ErrorKind,
     path::{Component, Path, PathBuf},
     sync::Arc,
@@ -184,29 +185,25 @@ pub fn restore_version(fs: &NotesFs, path: &Path, bytes: &[u8]) -> Result<(), St
 
 /// Duplicates `from` in the same folder inside `vault` through `safe_save`
 /// (MiaoYan `V4.12.0` `Controllers/ViewController+Action.swift:549`), naming the copy
-/// `<stem> (cópia).md` or `<stem> (cópia N).md`. Refuses symlinks and oversized files.
-pub fn duplicate(fs: &NotesFs, vault: &Path, from: &Path) -> Result<PathBuf, String> {
+/// `<stem> (cópia).md` or `<stem> (cópia N).md`. Reads and creates strictly through the validated
+/// folder descriptor (`O_NOFOLLOW`) and carries over agent exclusion before the copy hits disk.
+pub fn duplicate(fs: &NotesFs, vault: &Path, from: &Path) -> Result<Moved, String> {
     let rel = in_vault(vault, from)?;
     let parent_rel = Path::new(&rel).parent().unwrap_or_else(|| Path::new(""));
     let folder = vault_folder(vault, parent_rel)?;
-    let source = folder.path().join(
-        from.file_name()
-            .ok_or_else(|| "A nota selecionada não tem nome válido.".to_owned())?,
-    );
-    let meta = source
-        .symlink_metadata()
-        .map_err(|error| format!("Não foi possível ler a nota: {error}"))?;
-    if !meta.file_type().is_file() {
-        return Err("Só é possível duplicar um arquivo regular.".to_owned());
-    }
-    let (bytes, _) = safe_save::read_bound_at_most(&source, crate::fs::MAX_NOTE_BYTES)
+    let file_name = from
+        .file_name()
+        .ok_or_else(|| "A nota selecionada não tem nome válido.".to_owned())?;
+    let (bytes, _) = folder
+        .read_at_most(file_name, crate::fs::MAX_NOTE_BYTES)
         .map_err(|error| message(&error))?;
-    let stem = source
+    let source_name = Path::new(file_name);
+    let stem = source_name
         .file_stem()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
         .unwrap_or(UNTITLED);
-    let ext = source
+    let ext = source_name
         .extension()
         .and_then(|e| e.to_str())
         .filter(|e| !e.is_empty())
@@ -229,10 +226,42 @@ pub fn duplicate(fs: &NotesFs, vault: &Path, from: &Path) -> Result<PathBuf, Str
         if notes_core::check_name(&name).is_err() {
             continue;
         }
-        let dest = folder.path().join(name);
-        if let Some((path, binding)) = write_new(&dest, &bytes)? {
-            fs.rebind(None, &path, binding);
-            return Ok(path);
+        let dest = folder.path().join(&name);
+        if dest.symlink_metadata().is_ok() {
+            continue;
+        }
+        let dest_rel = if parent_rel.as_os_str().is_empty() {
+            name.clone()
+        } else {
+            format!("{}/{name}", parent_rel.to_string_lossy())
+        };
+        let mut moving = NoteMove::begin(vault, &rel)
+            .map_err(|error| format!("A nota não foi duplicada. {error}"))?;
+        moving
+            .cover(&dest_rel)
+            .map_err(|error| format!("A nota não foi duplicada. {error}"))?;
+        match folder.create(OsStr::new(&name), &bytes) {
+            Ok(saved) => {
+                // Keep both the original and the copy covered when excluded.
+                let excluded = moving.keep();
+                fs.rebind(None, &dest, saved.binding);
+                return Ok(Moved { to: dest, excluded });
+            }
+            Err(SaveError::NameTaken { .. } | SaveError::FileChangedOnDisk { .. }) => {
+                moving.abort().map_err(|error| {
+                    format!("A exclusão do destino não pôde ser desfeita ({error}).")
+                })?;
+                continue;
+            }
+            Err(error) => {
+                let err_msg = message(&error);
+                if let Err(rollback_error) = moving.abort() {
+                    return Err(format!(
+                        "{err_msg} Aviso: a exclusão do destino não pôde ser desfeita ({rollback_error})."
+                    ));
+                }
+                return Err(err_msg);
+            }
         }
     }
     Err("Não há nome livre para duplicar a nota.".to_owned())
@@ -1186,14 +1215,28 @@ mod tests {
 
         let fs = fs(cx);
         let first = duplicate(&fs, &vault, &note).expect("first copy");
-        assert_eq!(first, vault.join("Café (cópia).md"));
+        assert_eq!(first.to, vault.join("Café (cópia).md"));
         assert_eq!(
-            std::fs::read_to_string(&first).expect("read copy"),
+            std::fs::read_to_string(&first.to).expect("read copy"),
             "# Café\nConteúdo.\n"
         );
 
         let second = duplicate(&fs, &vault, &note).expect("second copy");
-        assert_eq!(second, vault.join("Café (cópia 2).md"));
+        assert_eq!(second.to, vault.join("Café (cópia 2).md"));
+
+        // Excluded notes carry their agent exclusion over to the copy before creation.
+        let secret = vault.join("Segredo.md");
+        std::fs::write(&secret, "confidencial").expect("write secret");
+        let mut list = PathList::agent_exclude(&vault);
+        list.set("Segredo.md", true);
+        list.save(&vault).expect("save exclude");
+        let secret_copy = duplicate(&fs, &vault, &secret).expect("excluded copy");
+        assert_eq!(secret_copy.to, vault.join("Segredo (cópia).md"));
+        assert!(secret_copy.excluded.contains("Segredo.md"));
+        assert!(secret_copy.excluded.contains("Segredo (cópia).md"));
+        let reloaded = PathList::agent_exclude_checked(&vault).expect("reload exclude");
+        assert!(reloaded.contains("Segredo.md"));
+        assert!(reloaded.contains("Segredo (cópia).md"));
 
         let link = vault.join("Atalho.md");
         symlink(&note, &link).expect("ln -s");

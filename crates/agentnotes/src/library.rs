@@ -533,11 +533,15 @@ impl Library {
             return;
         };
         self.perform(Some(path.clone()), window, cx, move |fs, vault| {
-            let created = ops::duplicate(fs, vault, &path)?;
+            let ops::Moved {
+                to: created,
+                excluded,
+            } = ops::duplicate(fs, vault, &path)?;
             Ok(Done {
                 undo: Some(ops::Undo::Created(created.clone())),
                 changed: vec![created.clone()],
                 open: Some(created),
+                excluded: Some(excluded),
                 ..Done::default()
             })
         });

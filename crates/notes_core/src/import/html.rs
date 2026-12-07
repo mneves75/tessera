@@ -822,14 +822,23 @@ fn render_link(
 }
 
 fn is_unsafe_uri(uri: &str) -> bool {
-    // Strip ASCII control characters and leading whitespace before checking the scheme so
-    // `java\tscript:` or `java\nscript:` cannot bypass scheme filtering.
+    // Strip ASCII control characters, leading whitespace, and Markdown backslash escapes so
+    // `java\tscript:`, `java\nscript:`, `java\script:`, or HTML entity-obfuscated schemes cannot
+    // survive into Markdown links and be decoded later.
     let normalized: String = uri
         .bytes()
-        .filter(|b| !b.is_ascii_control())
+        .filter(|b| !b.is_ascii_control() && *b != b'\\')
         .map(|b| (b as char).to_ascii_lowercase())
         .collect();
     let trimmed = normalized.trim_start();
+    if trimmed.starts_with("&#")
+        || trimmed.contains("&colon;")
+        || trimmed
+            .split_once(':')
+            .is_some_and(|(scheme, _)| scheme.contains('&'))
+    {
+        return true;
+    }
     trimmed.starts_with("javascript:")
         || trimmed.starts_with("vbscript:")
         || trimmed.starts_with("file:")
@@ -908,10 +917,17 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut clean: Vec<u8> = Vec::with_capacity(non_ws + 3);
+    let mut saw_pad = false;
     for byte in input.bytes() {
         if !byte.is_ascii_whitespace() {
+            if byte == b'=' {
+                saw_pad = true;
+            }
             clean.push(byte);
         }
+    }
+    if saw_pad && !clean.len().is_multiple_of(4) {
+        return None;
     }
     while !clean.len().is_multiple_of(4) {
         clean.push(b'=');
@@ -947,6 +963,9 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
                 out.push((c_val << 6) | d_val);
             }
         }
+    }
+    if out.len() > MAX_EXTRACTED_IMAGE_BYTES {
+        return None;
     }
     Some(out)
 }
@@ -1408,12 +1427,22 @@ mod tests {
 
     #[test]
     fn oversized_data_image_uri_is_rejected_without_extraction() {
-        // 22_400_000 base64 chars decode to ~16.8 MiB (> 16 MiB cap).
-        let mut src = String::from("data:image/png;base64,");
-        src.extend(std::iter::repeat_n('A', 22_400_000));
+        // Exact 16 MiB + 1 byte decoded (22_369_624 base64 chars with 1 pad = 16 MiB + 2,
+        // and 22_369_622 unpadded chars = 16 MiB + 1) must be refused.
+        let mut src_plus_one = String::from("data:image/png;base64,");
+        src_plus_one.extend(std::iter::repeat_n('A', 22_369_624));
         assert!(
-            parse_data_image_uri(&src).is_none(),
-            "oversized data:image URI must be refused"
+            parse_data_image_uri(&src_plus_one).is_none(),
+            "decoded image > 16 MiB must be refused"
         );
+        // Partial non-4-aligned padding is refused.
+        assert!(decode_base64("QQ=").is_none());
+        // Backslash-escaped and entity-obfuscated unsafe schemes are refused while normal
+        // query strings with `&` remain allowed.
+        assert!(is_unsafe_uri("java\\script:alert(1)"));
+        assert!(is_unsafe_uri("&#106;avascript:alert(1)"));
+        assert!(is_unsafe_uri("java&#x73;cript:alert(1)"));
+        assert!(is_unsafe_uri("javascript&colon;alert(1)"));
+        assert!(!is_unsafe_uri("https://example.com/search?a=1&b=2"));
     }
 }
