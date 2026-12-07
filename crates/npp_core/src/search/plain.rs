@@ -8,6 +8,8 @@
 //! because the forward scan tests its candidate against the search end only before `memchr`
 //! (`:2394-2404`).
 
+use std::sync::OnceLock;
+
 use npp_regex::Parts;
 
 use super::tables::{CATEGORY_RANGES, FOLD};
@@ -18,6 +20,27 @@ pub(super) struct Find<'a> {
     pub search: &'a [u8],
     pub match_case: bool,
     pub whole_word: bool,
+}
+
+/// For each ASCII byte `a`, the bitmask of UTF-8 lead bytes `0x80..=0xFF` (bit `lead - 0x80`)
+/// that start some non-ASCII code point whose `FOLD` output begins with `a`.
+fn non_ascii_lead_masks() -> &'static [u128; 128] {
+    static MASKS: OnceLock<[u128; 128]> = OnceLock::new();
+    MASKS.get_or_init(|| {
+        let mut masks = [0u128; 128];
+        let mut buf = [0u8; 4];
+        for (cp, folded_str) in FOLD {
+            if cp >= 0x80
+                && let Some(&first) = folded_str.as_bytes().first()
+                && first < 0x80
+                && let Some(ch) = char::from_u32(cp)
+            {
+                let utf8 = ch.encode_utf8(&mut buf).as_bytes();
+                masks[usize::from(first)] |= 1u128 << (utf8[0] - 0x80);
+            }
+        }
+        masks
+    })
 }
 
 impl Find<'_> {
@@ -37,6 +60,11 @@ impl Find<'_> {
         if !forward {
             pos = self.next_position(pos, increment);
         }
+        let (before_str, after_str) = self.text.slices(0..self.text.len());
+        let before = before_str.as_bytes();
+        let after = after_str.as_bytes();
+        let split = before.len() as isize;
+
         if self.match_case {
             let end_search = if start_pos <= end_pos {
                 end_pos - length_find + 1
@@ -47,12 +75,11 @@ impl Find<'_> {
             if forward && !is_trail(first) {
                 // memchr + compare (:2393-2406): the candidate is not checked against end_search.
                 while pos < end_search {
-                    let Some(found) = (pos..limit_pos).find(|&at| self.at(at) == first) else {
+                    let Some(found) = find_byte_slices(before, after, first, pos, limit_pos) else {
                         break;
                     };
                     pos = found;
-                    let rest =
-                        (1..length_find).all(|i| self.at(pos + i) == self.search[i as usize]);
+                    let rest = match_bytes_at(self, before, after, split, pos, self.search);
                     if rest && self.word_options(pos, length_find) {
                         return Some((pos, length_find));
                     }
@@ -67,8 +94,7 @@ impl Find<'_> {
                     let lead = self.at(pos);
                     if lead == first {
                         let found = pos + length_find <= limit_pos
-                            && (1..length_find)
-                                .all(|i| self.at(pos + i) == self.search[i as usize]);
+                            && match_bytes_at(self, before, after, split, pos, self.search);
                         if found && self.word_options(pos, length_find) {
                             return Some((pos, length_find));
                         }
@@ -82,59 +108,124 @@ impl Find<'_> {
             }
             return None;
         }
+
         // Case-insensitive UTF-8 (:2436-2490). Fold leaves room past lenSearch; the memcmp then
         // compares against zero bytes there, which a folded character never is.
         let search = fold_search(self.search);
-        while if forward {
-            pos < end_pos
+        let first_fold = search[0];
+        let can_fast_ascii =
+            first_fold < 0x80 && non_ascii_lead_masks()[usize::from(first_fold)] == 0;
+        let upper_first = first_fold.to_ascii_uppercase();
+        let first_lead_mask = if first_fold < 0x80 {
+            non_ascii_lead_masks()[usize::from(first_fold)]
         } else {
-            pos >= end_pos
-        } {
-            let mut width_first = 1;
-            let mut index_document = pos;
-            let mut index_search = 0;
-            let mut matches = true;
-            while index_search < search.len() {
-                let lead = self.at(index_document);
-                let mut width = 1;
-                let mut flat = 1;
-                if lead < 0x80 {
-                    if index_document + 1 > limit_pos {
+            u128::MAX
+        };
+
+        if forward {
+            while pos < end_pos {
+                if can_fast_ascii {
+                    let Some(found) = find_ascii_ci_slices(
+                        before,
+                        after,
+                        first_fold,
+                        upper_first,
+                        pos,
+                        limit_pos,
+                    ) else {
                         break;
-                    }
-                    matches = search[index_search] == lead.to_ascii_lowercase();
+                    };
+                    pos = found;
+                } else if first_fold < 0x80 {
+                    let Some(found) =
+                        scan_ci_candidate(before, after, first_fold, first_lead_mask, pos, end_pos)
+                    else {
+                        break;
+                    };
+                    pos = found;
+                }
+
+                let (matched, index_document) =
+                    self.match_folded_at(before, after, split, pos, limit_pos, &search);
+                if matched && self.word_options(pos, index_document - pos) {
+                    return Some((pos, index_document - pos));
+                }
+
+                let lead = byte_slices(before, after, split, pos);
+                let width_first = if lead < 0x80 {
+                    1
                 } else {
-                    let bytes = self.char_bytes(index_document);
-                    width = classify(&bytes).1 as isize;
-                    if index_search == 0 {
-                        width_first = width;
-                    }
-                    if index_document + width > limit_pos {
-                        break;
-                    }
-                    let folded = fold_bytes(&bytes[..width as usize]);
-                    flat = folded.len();
-                    matches = search.get(index_search..index_search + flat) == Some(&folded[..]);
-                }
-                if !matches {
-                    break;
-                }
-                index_document += width;
-                index_search += flat;
+                    let (bytes, len) = char_bytes_slices(before, after, split, pos, lead);
+                    classify(&bytes[..len]).1 as isize
+                };
+                pos += width_first;
             }
-            if matches
-                && index_search == search.len()
-                && self.word_options(pos, index_document - pos)
-            {
+            return None;
+        }
+
+        while pos >= end_pos {
+            let (matched, index_document) =
+                self.match_folded_at(before, after, split, pos, limit_pos, &search);
+            if matched && self.word_options(pos, index_document - pos) {
                 return Some((pos, index_document - pos));
             }
-            if forward {
-                pos += width_first;
-            } else if !self.next_character(&mut pos, increment) {
+            if !self.next_character(&mut pos, increment) {
                 break;
             }
         }
         None
+    }
+
+    fn match_folded_at(
+        &self,
+        before: &[u8],
+        after: &[u8],
+        split: isize,
+        pos: isize,
+        limit_pos: isize,
+        search: &[u8],
+    ) -> (bool, isize) {
+        let mut index_document = pos;
+        let mut index_search = 0;
+        let mut matches = true;
+        while index_search < search.len() {
+            let lead = byte_slices(before, after, split, index_document);
+            let mut width = 1;
+            let mut flat = 1;
+            if lead < 0x80 {
+                if index_document + 1 > limit_pos {
+                    break;
+                }
+                matches = search[index_search] == lead.to_ascii_lowercase();
+            } else {
+                let (bytes, len) = char_bytes_slices(before, after, split, index_document, lead);
+                let (valid, w, cp) = classify_decode(&bytes[..len]);
+                width = w as isize;
+                if index_document + width > limit_pos {
+                    break;
+                }
+                if valid {
+                    if let Some(text) = folded(cp) {
+                        let fb = text.as_bytes();
+                        flat = fb.len();
+                        matches = search.get(index_search..index_search + flat) == Some(fb);
+                    } else {
+                        flat = w;
+                        matches =
+                            search.get(index_search..index_search + flat) == Some(&bytes[..w]);
+                    }
+                } else {
+                    flat = 1;
+                    matches = search.get(index_search..index_search + 1) == Some(&bytes[..1]);
+                }
+            }
+            if !matches {
+                break;
+            }
+            index_document += width;
+            index_search += flat;
+        }
+        (matches && index_search == search.len(), index_document)
     }
 
     fn len(&self) -> isize {
@@ -150,11 +241,15 @@ impl Find<'_> {
     }
 
     /// The lead byte at `pos` and the bytes its width claims (`UTF8BytesOfLead`), 0 past the end.
-    fn char_bytes(&self, pos: isize) -> Vec<u8> {
+    fn char_bytes(&self, pos: isize) -> ([u8; 4], usize) {
         let lead = self.at(pos);
-        (0..bytes_of_lead(lead) as isize)
-            .map(|b| self.at(pos + b))
-            .collect()
+        let len = bytes_of_lead(lead);
+        let mut bytes = [0u8; 4];
+        bytes[0] = lead;
+        for (b, slot) in bytes.iter_mut().enumerate().take(len).skip(1) {
+            *slot = self.at(pos + b as isize);
+        }
+        (bytes, len)
     }
 
     /// `Document::MovePositionOutsideChar` (`:833-863`) in UTF-8.
@@ -188,13 +283,16 @@ impl Find<'_> {
             trail -= 1;
         }
         let start = if trail > 0 { trail - 1 } else { trail };
-        let width = bytes_of_lead(self.at(start)) as isize;
-        if width == 1 || pos - start > width - 1 {
+        let width = bytes_of_lead(self.at(start));
+        if width == 1 || pos - start > width as isize - 1 {
             return None;
         }
-        let bytes: Vec<u8> = (0..width).map(|b| self.at(start + b)).collect();
-        let (valid, _) = classify(&bytes);
-        (valid && start + width > pos).then_some((start, start + width))
+        let mut bytes = [0u8; 4];
+        for (b, slot) in bytes.iter_mut().enumerate().take(width) {
+            *slot = self.at(start + b as isize);
+        }
+        let (valid, _) = classify(&bytes[..width]);
+        (valid && start + width as isize > pos).then_some((start, start + width as isize))
     }
 
     /// `Document::NextPosition` (`:893-933`) in UTF-8, from a character boundary.
@@ -211,7 +309,8 @@ impl Find<'_> {
             if lead < 0x80 {
                 pos + 1
             } else {
-                let (valid, width) = classify(&self.char_bytes(pos));
+                let (bytes, len) = self.char_bytes(pos);
+                let (valid, width) = classify(&bytes[..len]);
                 if valid { pos + width as isize } else { pos + 1 }
             }
         } else {
@@ -286,7 +385,8 @@ impl Find<'_> {
         if lead < 0x80 {
             return u32::from(lead);
         }
-        decode(&self.char_bytes(pos)).unwrap_or(REPLACEMENT)
+        let (bytes, len) = self.char_bytes(pos);
+        decode(&bytes[..len]).unwrap_or(REPLACEMENT)
     }
 
     /// `Document::CharacterBefore` (`:1010-1035`).
@@ -298,11 +398,199 @@ impl Find<'_> {
         if is_trail(previous)
             && let Some((start, end)) = self.in_good_utf8(pos - 1)
         {
-            let bytes: Vec<u8> = (start..end).map(|at| self.at(at)).collect();
-            return decode(&bytes).unwrap_or(REPLACEMENT);
+            let len = (end - start) as usize;
+            let mut bytes = [0u8; 4];
+            for (b, slot) in bytes.iter_mut().enumerate().take(len) {
+                *slot = self.at(start + b as isize);
+            }
+            return decode(&bytes[..len]).unwrap_or(REPLACEMENT);
         }
         REPLACEMENT
     }
+}
+
+#[inline]
+fn byte_slices(before: &[u8], after: &[u8], split: isize, pos: isize) -> u8 {
+    if pos < 0 {
+        return 0;
+    }
+    let idx = pos as usize;
+    if pos < split {
+        before.get(idx).copied().unwrap_or(0)
+    } else {
+        after.get(idx - split as usize).copied().unwrap_or(0)
+    }
+}
+
+#[inline]
+fn char_bytes_slices(
+    before: &[u8],
+    after: &[u8],
+    split: isize,
+    pos: isize,
+    lead: u8,
+) -> ([u8; 4], usize) {
+    let len = bytes_of_lead(lead);
+    let mut bytes = [0u8; 4];
+    bytes[0] = lead;
+    if pos >= 0 {
+        let u = pos as usize;
+        if u + len <= before.len() {
+            bytes[1..len].copy_from_slice(&before[u + 1..u + len]);
+            return (bytes, len);
+        }
+        let su = split as usize;
+        if u >= su && u - su + len <= after.len() {
+            let a = u - su;
+            bytes[1..len].copy_from_slice(&after[a + 1..a + len]);
+            return (bytes, len);
+        }
+    }
+    for (b, slot) in bytes.iter_mut().enumerate().take(len).skip(1) {
+        *slot = byte_slices(before, after, split, pos + b as isize);
+    }
+    (bytes, len)
+}
+
+fn find_byte_slices(
+    before: &[u8],
+    after: &[u8],
+    byte: u8,
+    from: isize,
+    to: isize,
+) -> Option<isize> {
+    if from >= to {
+        return None;
+    }
+    let start = from.max(0) as usize;
+    let end = to.max(0) as usize;
+    let split = before.len();
+    if start < split {
+        let b_end = end.min(split);
+        if let Some(off) = memchr::memchr(byte, &before[start..b_end]) {
+            return Some((start + off) as isize);
+        }
+    }
+    if end > split {
+        let a_start = start.saturating_sub(split);
+        let a_end = (end - split).min(after.len());
+        if a_start < a_end
+            && let Some(off) = memchr::memchr(byte, &after[a_start..a_end])
+        {
+            return Some((split + a_start + off) as isize);
+        }
+    }
+    None
+}
+
+fn find_ascii_ci_slices(
+    before: &[u8],
+    after: &[u8],
+    lower: u8,
+    upper: u8,
+    from: isize,
+    to: isize,
+) -> Option<isize> {
+    if from >= to {
+        return None;
+    }
+    let start = from.max(0) as usize;
+    let end = to.max(0) as usize;
+    let split = before.len();
+    let finder = |slice: &[u8]| {
+        if lower == upper {
+            memchr::memchr(lower, slice)
+        } else {
+            memchr::memchr2(lower, upper, slice)
+        }
+    };
+    if start < split {
+        let b_end = end.min(split);
+        if let Some(off) = finder(&before[start..b_end]) {
+            return Some((start + off) as isize);
+        }
+    }
+    if end > split {
+        let a_start = start.saturating_sub(split);
+        let a_end = (end - split).min(after.len());
+        if a_start < a_end
+            && let Some(off) = finder(&after[a_start..a_end])
+        {
+            return Some((split + a_start + off) as isize);
+        }
+    }
+    None
+}
+
+/// Scans forward from `from` (up to `to`) for the next position whose lead byte could match
+/// `first_fold` (`< 0x80`): either an ASCII byte folding to `first_fold`, or a UTF-8 lead byte
+/// in `lead_mask` (invalid or non-matching UTF-8 bytes are skipped by their exact `classify` width).
+fn scan_ci_candidate(
+    before: &[u8],
+    after: &[u8],
+    first_fold: u8,
+    lead_mask: u128,
+    from: isize,
+    to: isize,
+) -> Option<isize> {
+    if from >= to {
+        return None;
+    }
+    let split = before.len() as isize;
+    let mut pos = from;
+    while pos < to {
+        let (slice, base, slice_end) = if pos < split {
+            (before, 0isize, to.min(split) as usize)
+        } else {
+            (
+                after,
+                split,
+                (to - split).min(after.len() as isize) as usize,
+            )
+        };
+        let mut idx = (pos - base) as usize;
+        while idx < slice_end {
+            let b = slice[idx];
+            if b < 0x80 {
+                if b.to_ascii_lowercase() == first_fold {
+                    return Some(base + idx as isize);
+                }
+                idx += 1;
+            } else if (lead_mask & (1u128 << (b - 0x80))) != 0 {
+                return Some(base + idx as isize);
+            } else {
+                let abs_pos = base + idx as isize;
+                let (bytes, len) = char_bytes_slices(before, after, split, abs_pos, b);
+                let (_, w) = classify(&bytes[..len]);
+                idx += w;
+            }
+        }
+        pos = base + idx as isize;
+    }
+    None
+}
+
+#[inline]
+fn match_bytes_at(
+    find: &Find<'_>,
+    before: &[u8],
+    after: &[u8],
+    split: isize,
+    pos: isize,
+    needle: &[u8],
+) -> bool {
+    if pos >= 0 {
+        let u = pos as usize;
+        if u + needle.len() <= before.len() {
+            return &before[u..u + needle.len()] == needle;
+        }
+        let su = split as usize;
+        if u >= su && u - su + needle.len() <= after.len() {
+            let a = u - su;
+            return &after[a..a + needle.len()] == needle;
+        }
+    }
+    (1..needle.len()).all(|i| find.at(pos + i as isize) == needle[i])
 }
 
 const REPLACEMENT: u32 = 0xFFFD;
@@ -321,39 +609,38 @@ fn bytes_of_lead(lead: u8) -> usize {
     }
 }
 
-/// `UTF8Classify` (`UniConversion.cxx:339-405`): whether `bytes` (as many as the lead claims)
-/// are one valid character, and the width it reports. The noncharacters U+FFFE, U+FFFF, U+FDD0
-/// to U+FDEF and each plane's FFFE and FFFF are invalid with their full width.
-fn classify(bytes: &[u8]) -> (bool, usize) {
+fn classify_decode(bytes: &[u8]) -> (bool, usize, u32) {
     let lead = bytes[0];
     if lead < 0x80 {
-        return (true, 1);
+        return (true, 1, u32::from(lead));
     }
     let width = bytes_of_lead(lead);
     if width == 1 || width > bytes.len() || !is_trail(bytes[1]) {
-        return (false, 1);
+        return (false, 1, REPLACEMENT);
     }
     match std::str::from_utf8(&bytes[..width]) {
         Ok(text) => {
             let c = u32::from(text.chars().next().unwrap_or('\0'));
             let nonchar = (c & 0xFFFE) == 0xFFFE || (0xFDD0..=0xFDEF).contains(&c);
-            (!nonchar, width)
+            (!nonchar, width, c)
         }
         // A bad third or fourth byte falls through the C switch to an invalid width of 1.
-        Err(_) => (false, 1),
+        Err(_) => (false, 1, REPLACEMENT),
     }
+}
+
+/// `UTF8Classify` (`UniConversion.cxx:339-405`): whether `bytes` (as many as the lead claims)
+/// are one valid character, and the width it reports. The noncharacters U+FFFE, U+FFFF, U+FDD0
+/// to U+FDEF and each plane's FFFE and FFFF are invalid with their full width.
+fn classify(bytes: &[u8]) -> (bool, usize) {
+    let (valid, width, _) = classify_decode(bytes);
+    (valid, width)
 }
 
 /// The character `bytes` encode, when `CharacterExtracted` would accept it.
 fn decode(bytes: &[u8]) -> Option<u32> {
-    let (valid, width) = classify(bytes);
-    if !valid {
-        return None;
-    }
-    std::str::from_utf8(&bytes[..width])
-        .ok()
-        .and_then(|text| text.chars().next())
-        .map(u32::from)
+    let (valid, _, cp) = classify_decode(bytes);
+    valid.then_some(cp)
 }
 
 /// `CaseFolderUnicode::Fold` of the search string (`CaseFolder.cxx:54-60`): one byte goes
@@ -378,14 +665,15 @@ fn fold_bytes(mixed: &[u8]) -> Vec<u8> {
         if lead < 0x80 {
             converted = folded(u32::from(lead));
         } else {
-            let bytes: Vec<u8> = (0..bytes_of_lead(lead))
-                .map(|b| mixed.get(at + b).copied().unwrap_or(0))
-                .collect();
+            let len = bytes_of_lead(lead);
+            let mut bytes = [0u8; 4];
+            let avail = len.min(mixed.len() - at);
+            bytes[..avail].copy_from_slice(&mixed[at..at + avail]);
             // An invalid character (a noncharacter too) is copied one byte at a time, so its
             // bytes come out unchanged.
-            if let (true, w) = classify(&bytes) {
+            if let (true, w, cp) = classify_decode(&bytes[..len]) {
                 width = w;
-                converted = decode(&bytes).and_then(folded);
+                converted = folded(cp);
             }
         }
         match converted {
