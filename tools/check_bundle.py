@@ -56,6 +56,41 @@ def check(app: Path) -> list[str]:
     need(info.get("CFBundleIconName") == "AppIcon", "CFBundleIconName == AppIcon")
     need(info.get("CFBundleIconFile") == "AppIcon", "CFBundleIconFile == AppIcon")
     need(info.get("ATSApplicationFontsPath") == "Fonts", "app-scoped font resource path")
+    for key in (
+        "NSDownloadsFolderUsageDescription",
+        "NSDesktopFolderUsageDescription",
+        "NSDocumentsFolderUsageDescription",
+        "NSRemovableVolumesUsageDescription",
+    ):
+        value = info.get(key)
+        need(
+            isinstance(value, str) and "Tessera" in value and "Notepad++" not in value,
+            f"{key} describes Tessera access",
+        )
+    doc_types = info.get("CFBundleDocumentTypes", [])
+    need(
+        all(entry.get("LSHandlerRank") != "Owner" for entry in doc_types),
+        "CFBundleDocumentTypes has no Owner rank",
+    )
+    need(
+        any(
+            "public.folder" in entry.get("LSItemContentTypes", [])
+            and entry.get("LSHandlerRank") == "Alternate"
+            for entry in doc_types
+        ),
+        "CFBundleDocumentTypes includes public.folder with Alternate rank",
+    )
+    lproj_dirs = [
+        path
+        for path in (contents / "Resources").iterdir()
+        if path.is_dir() and path.name.endswith(".lproj")
+    ]
+    need(
+        (contents / "Resources/en.lproj/InfoPlist.strings").is_file()
+        and (contents / "Resources/pt-BR.lproj/InfoPlist.strings").is_file()
+        and len(lproj_dirs) >= 90,
+        "Contents/Resources contains BCP-47 .lproj/InfoPlist.strings stubs",
+    )
     fonts = contents / "Resources/Fonts"
     for name in ("Lilex-Regular.ttf", "Lilex-Bold.ttf", "Lilex-Italic.ttf", "Lilex-BoldItalic.ttf", "OFL.txt"):
         need((fonts / name).is_file(), f"Contents/Resources/Fonts/{name}")

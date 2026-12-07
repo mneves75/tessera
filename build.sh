@@ -200,6 +200,19 @@ xcrun actool "$repo/apple/AppIcon.icon" \
 sed -e "s/@@SHORT_VERSION@@/$version/" -e "s/@@BUILD_NUMBER@@/$build_number/" \
 	Info.plist.in > "$staging/Contents/Info.plist"
 printf 'APPL????' > "$staging/Contents/PkgInfo"
+# Register BCP-47 .lproj stubs for shipped localizations so macOS knows supported UI languages
+# (App menu items / VoiceOver); L10N-LOAD-1 keeps English default when nativeLang.xml is absent.
+bundle_lproj_codes=(
+	ab af sq ar an oc-aranes az eu be bn bs pt-BR br bg ca zh-Hans co hr cs da nl en eo et ext fa fi fr
+	fur gl ka de el gu he hi yue hu id ga it ja kab kn kk ko ku ky lv lij lt lb mk ms ml mr mn ne nb
+	nn oc pl pt-PT pa ro ru sgs sc sr-Latn sr-Cyrl si sk sl es es-AR sv tl zh-Hant tg-Cyrl ta tt te th
+	tr uk ur ug uz-Latn uz-Cyrl vec vi cy zu
+)
+for lang in "${bundle_lproj_codes[@]}"; do
+	mkdir -p "$staging/Contents/Resources/${lang}.lproj"
+	printf 'CFBundleDisplayName = "Tessera";\nCFBundleName = "Tessera";\n' \
+		> "$staging/Contents/Resources/${lang}.lproj/InfoPlist.strings"
+done
 # Resource forks and Finder info break codesign.
 xattr -cr "$staging"
 # The Quick Look preview and the App Intents extension (MAC-QL-1, MAC-INT-1/2), built with swiftc

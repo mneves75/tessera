@@ -1,7 +1,9 @@
 //! `stylers.xml` and the themes (chapter `docs/spec/02-formats/stylers.md`).
 
-use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 
 use super::FormatError;
 use super::langs::keyword_class;
@@ -377,6 +379,720 @@ fn by_desc(l: &str, r: &str) -> Ordering {
     }
 }
 
+/// Merges missing `<WidgetStyle>`, `<LexerType>`, `<WordsStyle>`, and missing attributes from
+/// `model_xml` into `user_xml` when the model's `<NotepadPlus modelDate="…">` is newer than the
+/// user file's (`NppParameters::updateFromModelXml`, `Parameters.cpp:2195`). Preserves existing
+/// user values, comments, attribute order, quoting, line endings, and indentation.
+///
+/// Returns `Ok(None)` when `user_xml` is already up to date (`user modelDate >= model modelDate`,
+/// or the model carries no positive `modelDate`).
+pub fn merge_stylers_from_model(
+    user_xml: &str,
+    model_xml: &str,
+) -> Result<Option<String>, FormatError> {
+    let model_tree = Tree::parse(model_xml.as_bytes())?;
+    model_tree
+        .root_element("NotepadPlus")
+        .ok_or(FormatError::WrongRoot)?;
+    let user_tree = Tree::parse(user_xml.as_bytes())?;
+    user_tree
+        .root_element("NotepadPlus")
+        .ok_or(FormatError::WrongRoot)?;
+
+    let m = XmlDoc::scan(model_xml)?;
+    let u = XmlDoc::scan(user_xml)?;
+    let model_date_str = m.attr_value(m.root, "modelDate");
+    let v_model = parse_model_date(model_date_str);
+    let v_user = parse_model_date(u.attr_value(u.root, "modelDate"));
+    if v_model <= 0 || v_user >= v_model {
+        return Ok(None);
+    }
+    let model_date = model_date_str.ok_or_else(|| FormatError::Xml("missing modelDate".into()))?;
+
+    let mut merger = StylersMerger::new(&u, &m);
+    merger.merge_all()?;
+    merger.set_attr_value(u.root, "modelDate", model_date);
+    let merged = merger.apply();
+
+    Tree::parse(merged.as_bytes())?
+        .root_element("NotepadPlus")
+        .ok_or(FormatError::WrongRoot)?;
+    Ok(Some(merged))
+}
+
+fn parse_model_date(raw: Option<&str>) -> i64 {
+    let Some(raw) = raw else {
+        return 0;
+    };
+    let s = raw.trim_start();
+    let (sign, rest) = if let Some(r) = s.strip_prefix('-') {
+        (-1_i64, r)
+    } else if let Some(r) = s.strip_prefix('+') {
+        (1_i64, r)
+    } else {
+        (1_i64, s)
+    };
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        return 0;
+    }
+    digits.parse::<i64>().map_or(0, |v| v.saturating_mul(sign))
+}
+
+struct XmlAttr {
+    name: Range<usize>,
+    value: Range<usize>,
+    quote: char,
+}
+
+struct XmlElem {
+    name: Range<usize>,
+    start: usize,
+    attrs_end: usize,
+    start_tag_end: usize,
+    content_start: usize,
+    content_end: usize,
+    end: usize,
+    self_closing: bool,
+    parent: Option<usize>,
+    attrs: Vec<XmlAttr>,
+    children: Vec<usize>,
+}
+
+struct XmlDoc<'a> {
+    text: &'a str,
+    elems: Vec<XmlElem>,
+    root: usize,
+}
+
+fn is_xml_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+impl<'a> XmlDoc<'a> {
+    fn scan(text: &'a str) -> Result<Self, FormatError> {
+        let bytes = text.as_bytes();
+        let mut i = if text.starts_with('\u{FEFF}') {
+            '\u{FEFF}'.len_utf8()
+        } else {
+            0
+        };
+        let mut elems: Vec<XmlElem> = Vec::new();
+        let mut stack: Vec<usize> = Vec::new();
+        let mut root: Option<usize> = None;
+
+        while i < bytes.len() {
+            if bytes[i] != b'<' {
+                i += 1;
+                continue;
+            }
+            if let Some(next) = skip_special_markup(text, i)? {
+                i = next;
+                continue;
+            }
+            if text[i..].starts_with("</") {
+                i = scan_end_tag(text, i, &mut elems, &mut stack)?;
+                continue;
+            }
+            let (elem, next, is_self_closing) = scan_start_tag(text, i, stack.last().copied())?;
+            let idx = elems.len();
+            let parent = elem.parent;
+            elems.push(elem);
+            if let Some(p) = parent {
+                elems[p].children.push(idx);
+            } else if root.is_some() {
+                return Err(FormatError::Xml("multiple root elements".into()));
+            } else {
+                root = Some(idx);
+            }
+            if !is_self_closing {
+                stack.push(idx);
+            }
+            i = next;
+        }
+        if !stack.is_empty() {
+            return Err(FormatError::Xml("unclosed XML element".into()));
+        }
+        let root = root.ok_or(FormatError::WrongRoot)?;
+        Ok(Self { text, elems, root })
+    }
+
+    fn slice(&self, range: &Range<usize>) -> &'a str {
+        &self.text[range.clone()]
+    }
+
+    fn name(&self, elem: usize) -> &'a str {
+        self.slice(&self.elems[elem].name)
+    }
+
+    fn attr(&self, elem: usize, name: &str) -> Option<&XmlAttr> {
+        self.elems[elem]
+            .attrs
+            .iter()
+            .find(|a| self.slice(&a.name) == name)
+    }
+
+    fn attr_value(&self, elem: usize, name: &str) -> Option<&'a str> {
+        self.attr(elem, name).map(|a| self.slice(&a.value))
+    }
+
+    fn children_named<'b>(
+        &'b self,
+        elem: usize,
+        name: &'b str,
+    ) -> impl Iterator<Item = usize> + 'b {
+        self.elems[elem]
+            .children
+            .iter()
+            .copied()
+            .filter(move |&c| self.name(c) == name)
+    }
+
+    fn first_child_named(&self, elem: usize, name: &str) -> Option<usize> {
+        self.children_named(elem, name).next()
+    }
+
+    fn content(&self, elem: usize) -> &'a str {
+        let e = &self.elems[elem];
+        &self.text[e.content_start..e.content_end]
+    }
+
+    fn indent_of(&self, elem: usize) -> Option<&'a str> {
+        let bytes = self.text.as_bytes();
+        let start = self.elems[elem].start;
+        let bom_end = if self.text.starts_with('\u{FEFF}') {
+            '\u{FEFF}'.len_utf8()
+        } else {
+            0
+        };
+        let mut k = start;
+        while k > bom_end && matches!(bytes[k - 1], b' ' | b'\t') {
+            k -= 1;
+        }
+        if k > bom_end && !matches!(bytes[k - 1], b'\n' | b'\r') {
+            return None;
+        }
+        Some(&self.text[k..start])
+    }
+}
+
+fn skip_special_markup(text: &str, i: usize) -> Result<Option<usize>, FormatError> {
+    let rest = &text[i..];
+    if let Some(after) = rest.strip_prefix("<!--") {
+        let end = after
+            .find("-->")
+            .ok_or_else(|| FormatError::Xml("unclosed comment".into()))?;
+        return Ok(Some(i + 4 + end + 3));
+    }
+    if let Some(after) = rest.strip_prefix("<![CDATA[") {
+        let end = after
+            .find("]]>")
+            .ok_or_else(|| FormatError::Xml("unclosed CDATA".into()))?;
+        return Ok(Some(i + 9 + end + 3));
+    }
+    if let Some(after) = rest.strip_prefix("<?") {
+        let end = after
+            .find("?>")
+            .ok_or_else(|| FormatError::Xml("unclosed processing instruction".into()))?;
+        return Ok(Some(i + 2 + end + 2));
+    }
+    if rest.starts_with("<!") {
+        let bytes = text.as_bytes();
+        let mut depth = 0_i32;
+        let mut j = i + 2;
+        while j < bytes.len() {
+            match bytes[j] {
+                b'[' => depth += 1,
+                b']' => depth -= 1,
+                b'>' if depth <= 0 => return Ok(Some(j + 1)),
+                _ => {}
+            }
+            j += 1;
+        }
+        return Err(FormatError::Xml("unclosed DOCTYPE".into()));
+    }
+    Ok(None)
+}
+
+fn scan_end_tag(
+    text: &str,
+    i: usize,
+    elems: &mut [XmlElem],
+    stack: &mut Vec<usize>,
+) -> Result<usize, FormatError> {
+    let bytes = text.as_bytes();
+    let ns = i + 2;
+    let mut j = ns;
+    while j < bytes.len() && !is_xml_space(bytes[j]) && bytes[j] != b'>' {
+        j += 1;
+    }
+    let name_range = ns..j;
+    while j < bytes.len() && bytes[j] != b'>' {
+        j += 1;
+    }
+    if j >= bytes.len() {
+        return Err(FormatError::Xml("unclosed end tag".into()));
+    }
+    let top_idx = stack
+        .pop()
+        .ok_or_else(|| FormatError::Xml("unexpected end tag".into()))?;
+    let top = &mut elems[top_idx];
+    if text[top.name.clone()] != text[name_range] {
+        return Err(FormatError::Xml("mismatched end tag".into()));
+    }
+    top.content_end = i;
+    top.end = j + 1;
+    Ok(j + 1)
+}
+
+fn scan_start_tag(
+    text: &str,
+    i: usize,
+    parent: Option<usize>,
+) -> Result<(XmlElem, usize, bool), FormatError> {
+    let bytes = text.as_bytes();
+    let ns = i + 1;
+    let mut j = ns;
+    while j < bytes.len() && !is_xml_space(bytes[j]) && bytes[j] != b'>' && bytes[j] != b'/' {
+        j += 1;
+    }
+    if j == ns {
+        return Err(FormatError::Xml("empty element name".into()));
+    }
+    let name = ns..j;
+    let mut attrs_end = j;
+    let mut attrs = Vec::new();
+    let mut self_closing = false;
+
+    loop {
+        while j < bytes.len() && is_xml_space(bytes[j]) {
+            j += 1;
+        }
+        if j >= bytes.len() {
+            return Err(FormatError::Xml("unclosed start tag".into()));
+        }
+        match bytes[j] {
+            b'/' => {
+                if bytes.get(j + 1) == Some(&b'>') {
+                    self_closing = true;
+                    j += 2;
+                    break;
+                }
+                return Err(FormatError::Xml("stray '/' in start tag".into()));
+            }
+            b'>' => {
+                j += 1;
+                break;
+            }
+            _ => {
+                let (attr, next) = scan_attr(text, j)?;
+                attrs_end = next;
+                j = next;
+                attrs.push(attr);
+            }
+        }
+    }
+
+    let elem = XmlElem {
+        name,
+        start: i,
+        attrs_end,
+        start_tag_end: j,
+        content_start: j,
+        content_end: if self_closing { j } else { 0 },
+        end: if self_closing { j } else { 0 },
+        self_closing,
+        parent,
+        attrs,
+        children: Vec::new(),
+    };
+    Ok((elem, j, self_closing))
+}
+
+fn scan_attr(text: &str, mut j: usize) -> Result<(XmlAttr, usize), FormatError> {
+    let bytes = text.as_bytes();
+    let attr_start = j;
+    while j < bytes.len()
+        && !is_xml_space(bytes[j])
+        && bytes[j] != b'='
+        && bytes[j] != b'>'
+        && bytes[j] != b'/'
+    {
+        j += 1;
+    }
+    if j == attr_start {
+        return Err(FormatError::Xml("empty attribute name".into()));
+    }
+    let name = attr_start..j;
+    while j < bytes.len() && is_xml_space(bytes[j]) {
+        j += 1;
+    }
+    if bytes.get(j) != Some(&b'=') {
+        return Err(FormatError::Xml("expected '=' in attribute".into()));
+    }
+    j += 1;
+    while j < bytes.len() && is_xml_space(bytes[j]) {
+        j += 1;
+    }
+    let quote = match bytes.get(j) {
+        Some(&b'"') => '"',
+        Some(&b'\'') => '\'',
+        _ => return Err(FormatError::Xml("expected quote in attribute".into())),
+    };
+    j += 1;
+    let val_start = j;
+    while j < bytes.len() && bytes[j] != quote as u8 {
+        j += 1;
+    }
+    if j >= bytes.len() {
+        return Err(FormatError::Xml("unclosed attribute quote".into()));
+    }
+    let value = val_start..j;
+    Ok((XmlAttr { name, value, quote }, j + 1))
+}
+
+fn detect_eol(text: &str) -> &'static str {
+    if let Some(lf) = text.find('\n') {
+        if lf > 0 && text.as_bytes()[lf - 1] == b'\r' {
+            "\r\n"
+        } else {
+            "\n"
+        }
+    } else if text.contains('\r') {
+        "\r"
+    } else {
+        "\n"
+    }
+}
+
+fn detect_indent_unit<'a>(doc: &XmlDoc<'a>) -> &'a str {
+    for (idx, elem) in doc.elems.iter().enumerate() {
+        let Some(parent) = elem.parent else {
+            continue;
+        };
+        if let (Some(ci), Some(pi)) = (doc.indent_of(idx), doc.indent_of(parent))
+            && ci.len() > pi.len()
+            && let Some(step) = ci.strip_prefix(pi)
+        {
+            return step;
+        }
+    }
+    "    "
+}
+
+fn widget_key<'a>(doc: &XmlDoc<'a>, elem: usize) -> Cow<'a, str> {
+    if let Some(sid) = doc.attr_value(elem, "styleID")
+        && let Ok(v) = sid.trim().parse::<i32>()
+        && v > 0
+        && v <= 256
+    {
+        return Cow::Owned(v.to_string());
+    }
+    Cow::Borrowed(doc.attr_value(elem, "name").unwrap_or(""))
+}
+
+#[derive(Default)]
+struct Pending<'a> {
+    attrs: Vec<(&'a str, &'a str, char)>,
+    children: Vec<(usize, Option<usize>)>,
+}
+
+struct TextEdit {
+    loc: usize,
+    len: usize,
+    text: String,
+    seq: usize,
+}
+
+struct StylersMerger<'a> {
+    u: &'a XmlDoc<'a>,
+    m: &'a XmlDoc<'a>,
+    eol: &'static str,
+    unit: &'a str,
+    model_unit: &'a str,
+    pend: BTreeMap<usize, Pending<'a>>,
+    edits: Vec<TextEdit>,
+    seq: usize,
+}
+
+impl<'a> StylersMerger<'a> {
+    fn new(u: &'a XmlDoc<'a>, m: &'a XmlDoc<'a>) -> Self {
+        Self {
+            u,
+            m,
+            eol: detect_eol(u.text),
+            unit: detect_indent_unit(u),
+            model_unit: detect_indent_unit(m),
+            pend: BTreeMap::new(),
+            edits: Vec::new(),
+            seq: 0,
+        }
+    }
+
+    fn add_attr(&mut self, elem: usize, name: &'a str, value: &'a str, quote: char) {
+        self.pend
+            .entry(elem)
+            .or_default()
+            .attrs
+            .push((name, value, quote));
+    }
+
+    fn set_attr_value(&mut self, elem: usize, name: &'a str, value: &'a str) {
+        if let Some(attr) = self.u.attr(elem, name) {
+            self.edits.push(TextEdit {
+                loc: attr.value.start,
+                len: attr.value.len(),
+                text: value.to_owned(),
+                seq: self.seq,
+            });
+            self.seq += 1;
+        } else {
+            self.add_attr(elem, name, value, '"');
+        }
+    }
+
+    fn add_child(&mut self, parent: usize, src_elem: usize, before: Option<usize>) {
+        self.pend
+            .entry(parent)
+            .or_default()
+            .children
+            .push((src_elem, before));
+    }
+
+    fn merge_missing_attrs(&mut self, user_elem: usize, model_elem: usize) {
+        for attr in &self.m.elems[model_elem].attrs {
+            let name = self.m.slice(&attr.name);
+            if self.u.attr(user_elem, name).is_none() {
+                self.add_attr(user_elem, name, self.m.slice(&attr.value), attr.quote);
+            }
+        }
+    }
+
+    fn merge_all(&mut self) -> Result<(), FormatError> {
+        let gs_u = self
+            .u
+            .first_child_named(self.u.root, "GlobalStyles")
+            .ok_or_else(|| FormatError::Xml("missing <GlobalStyles>".into()))?;
+        let gs_m = self
+            .m
+            .first_child_named(self.m.root, "GlobalStyles")
+            .ok_or_else(|| FormatError::Xml("missing <GlobalStyles>".into()))?;
+        let ls_u = self
+            .u
+            .first_child_named(self.u.root, "LexerStyles")
+            .ok_or_else(|| FormatError::Xml("missing <LexerStyles>".into()))?;
+        let ls_m = self
+            .m
+            .first_child_named(self.m.root, "LexerStyles")
+            .ok_or_else(|| FormatError::Xml("missing <LexerStyles>".into()))?;
+
+        self.merge_global_styles(gs_u, gs_m);
+        self.merge_lexer_styles(ls_u, ls_m);
+        Ok(())
+    }
+
+    fn merge_global_styles(&mut self, gs_u: usize, gs_m: usize) {
+        let mut user_widgets: HashMap<String, usize> = HashMap::new();
+        for w in self.u.children_named(gs_u, "WidgetStyle") {
+            let key = widget_key(self.u, w);
+            if !key.is_empty() {
+                user_widgets.entry(key.into_owned()).or_insert(w);
+            }
+        }
+        for mw in self.m.children_named(gs_m, "WidgetStyle") {
+            let key = widget_key(self.m, mw);
+            if key.is_empty() {
+                continue;
+            }
+            if let Some(&uw) = user_widgets.get(key.as_ref()) {
+                self.merge_missing_attrs(uw, mw);
+            } else {
+                self.add_child(gs_u, mw, None);
+            }
+        }
+    }
+
+    fn merge_lexer_styles(&mut self, ls_u: usize, ls_m: usize) {
+        let mut user_lexers: HashMap<&str, usize> = HashMap::new();
+        for l in self.u.children_named(ls_u, "LexerType") {
+            if let Some(name) = self.u.attr_value(l, "name") {
+                user_lexers.entry(name).or_insert(l);
+            }
+        }
+        let search_result = user_lexers.get("searchResult").copied();
+
+        for ml in self.m.children_named(ls_m, "LexerType") {
+            let Some(lex_name) = self.m.attr_value(ml, "name") else {
+                continue;
+            };
+            let Some(&ul) = user_lexers.get(lex_name) else {
+                let before = search_result.filter(|_| lex_name != "searchResult");
+                self.add_child(ls_u, ml, before);
+                continue;
+            };
+            self.merge_words_styles(ul, ml);
+        }
+    }
+
+    fn merge_words_styles(&mut self, ul: usize, ml: usize) {
+        let mut user_styles: HashMap<&str, usize> = HashMap::new();
+        for ws in self.u.children_named(ul, "WordsStyle") {
+            if let Some(sid) = self.u.attr_value(ws, "styleID") {
+                user_styles.entry(sid).or_insert(ws);
+            }
+        }
+        for mws in self.m.children_named(ml, "WordsStyle") {
+            let Some(sid) = self.m.attr_value(mws, "styleID").filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if let Some(&uws) = user_styles.get(sid) {
+                self.merge_missing_attrs(uws, mws);
+            } else {
+                self.add_child(ul, mws, None);
+            }
+        }
+    }
+
+    fn clone_text(&self, src_elem: usize, indent: &str) -> String {
+        let elem = &self.m.elems[src_elem];
+        let raw = &self.m.text[elem.start..elem.end];
+        let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+        let model_indent = self.m.indent_of(src_elem).unwrap_or("");
+        let mut out = String::with_capacity(normalized.len());
+        for (idx, line) in normalized.split('\n').enumerate() {
+            if idx > 0 {
+                out.push_str(self.eol);
+            }
+            if idx > 0
+                && !line.is_empty()
+                && let Some(mut rest) = line.strip_prefix(model_indent)
+            {
+                out.push_str(indent);
+                while !self.model_unit.is_empty()
+                    && let Some(tail) = rest.strip_prefix(self.model_unit)
+                {
+                    out.push_str(self.unit);
+                    rest = tail;
+                }
+                out.push_str(rest);
+            } else {
+                out.push_str(line);
+            }
+        }
+        out
+    }
+
+    fn child_indent_for(&self, elem: usize) -> String {
+        let pi = self.u.indent_of(elem).unwrap_or("");
+        if let Some(&last) = self.u.elems[elem].children.last()
+            && let Some(ci) = self.u.indent_of(last)
+        {
+            return ci.to_owned();
+        }
+        format!("{pi}{}", self.unit)
+    }
+
+    fn emit(&mut self) {
+        let pend = std::mem::take(&mut self.pend);
+        for (elem, pending) in pend {
+            let x = &self.u.elems[elem];
+            let pi = self.u.indent_of(elem).unwrap_or("");
+            let ci = self.child_indent_for(elem);
+
+            let mut attr_text = String::new();
+            for (name, value, quote) in pending.attrs {
+                attr_text.push(' ');
+                attr_text.push_str(name);
+                attr_text.push('=');
+                attr_text.push(quote);
+                attr_text.push_str(value);
+                attr_text.push(quote);
+            }
+
+            let mut appended = String::new();
+            for (src_elem, before) in pending.children {
+                if let Some(before_elem) = before {
+                    let bi = self.u.indent_of(before_elem).unwrap_or(&ci);
+                    let cloned = self.clone_text(src_elem, bi);
+                    let text = format!("{cloned}{}{bi}", self.eol);
+                    self.edits.push(TextEdit {
+                        loc: self.u.elems[before_elem].start,
+                        len: 0,
+                        text,
+                        seq: self.seq,
+                    });
+                    self.seq += 1;
+                } else {
+                    let cloned = self.clone_text(src_elem, &ci);
+                    appended.push_str(self.eol);
+                    appended.push_str(&ci);
+                    appended.push_str(&cloned);
+                }
+            }
+
+            if x.self_closing && !appended.is_empty() {
+                let text = format!(
+                    "{attr_text}>{appended}{eol}{pi}</{name}>",
+                    eol = self.eol,
+                    name = self.u.name(elem)
+                );
+                self.edits.push(TextEdit {
+                    loc: x.attrs_end,
+                    len: x.start_tag_end - x.attrs_end,
+                    text,
+                    seq: self.seq,
+                });
+                self.seq += 1;
+                continue;
+            }
+            if !attr_text.is_empty() {
+                self.edits.push(TextEdit {
+                    loc: x.attrs_end,
+                    len: 0,
+                    text: attr_text,
+                    seq: self.seq,
+                });
+                self.seq += 1;
+            }
+            if !appended.is_empty() {
+                if let Some(&last_child) = x.children.last() {
+                    self.edits.push(TextEdit {
+                        loc: self.u.elems[last_child].end,
+                        len: 0,
+                        text: appended,
+                        seq: self.seq,
+                    });
+                } else {
+                    let multiline = self.u.content(elem).contains(['\r', '\n']);
+                    let text = if multiline {
+                        appended
+                    } else {
+                        format!("{appended}{}{pi}", self.eol)
+                    };
+                    self.edits.push(TextEdit {
+                        loc: x.content_start,
+                        len: 0,
+                        text,
+                        seq: self.seq,
+                    });
+                }
+                self.seq += 1;
+            }
+        }
+    }
+
+    fn apply(mut self) -> String {
+        self.emit();
+        self.edits
+            .sort_by_key(|ed| (Reverse(ed.loc), Reverse(ed.seq)));
+        let mut out = self.u.text.to_owned();
+        for ed in self.edits {
+            out.replace_range(ed.loc..ed.loc + ed.len, &ed.text);
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,5 +1132,117 @@ mod tests {
         let mut descs = ["Search result", "b", "B", "a"];
         descs.sort_by(|l, r| by_desc(l, r));
         assert_eq!(descs, ["B", "a", "b", "Search result"]);
+    }
+
+    #[test]
+    fn merge_stylers_returns_none_when_user_is_current() {
+        let model =
+            r#"<NotepadPlus modelDate="20260525"><LexerStyles/><GlobalStyles/></NotepadPlus>"#;
+        let same =
+            r#"<NotepadPlus modelDate="20260525"><LexerStyles/><GlobalStyles/></NotepadPlus>"#;
+        let newer =
+            r#"<NotepadPlus modelDate="20270101"><LexerStyles/><GlobalStyles/></NotepadPlus>"#;
+        assert_eq!(merge_stylers_from_model(same, model).expect("same"), None);
+        assert_eq!(merge_stylers_from_model(newer, model).expect("newer"), None);
+    }
+
+    #[test]
+    fn merge_stylers_adds_missing_entries_and_preserves_formatting_and_customizations() {
+        let model = concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\r\n",
+            "<NotepadPlus modelDate=\"20260525\">\r\n",
+            "    <LexerStyles>\r\n",
+            "        <LexerType name=\"cpp\" desc=\"C++\" ext=\"\">\r\n",
+            "            <WordsStyle name=\"DEFAULT\" styleID=\"11\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontName=\"\" fontStyle=\"0\" fontSize=\"\" />\r\n",
+            "            <WordsStyle name=\"STRINGRAW\" styleID=\"20\" fgColor=\"808080\" bgColor=\"FFFFFF\" />\r\n",
+            "        </LexerType>\r\n",
+            "        <LexerType name=\"rust\" desc=\"Rust\" ext=\"\">\r\n",
+            "            <WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"000000\" bgColor=\"FFFFFF\" />\r\n",
+            "        </LexerType>\r\n",
+            "        <LexerType name=\"searchResult\" desc=\"Search result\" ext=\"\">\r\n",
+            "            <WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"000000\" bgColor=\"FFFFFF\" />\r\n",
+            "        </LexerType>\r\n",
+            "    </LexerStyles>\r\n",
+            "    <GlobalStyles>\r\n",
+            "        <WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontName=\"Courier New\" fontStyle=\"0\" fontSize=\"10\" />\r\n",
+            "        <WidgetStyle name=\"Current line background colour\" styleID=\"0\" bgColor=\"E8E8FF\" />\r\n",
+            "        <WidgetStyle name=\"Fold\" styleID=\"0\" fgColor=\"808080\" bgColor=\"F3F3F3\" />\r\n",
+            "    </GlobalStyles>\r\n",
+            "</NotepadPlus>\r\n",
+        );
+
+        let user = concat!(
+            "\u{FEFF}<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n",
+            "<!-- user comment -->\n",
+            "<NotepadPlus modelDate='20240101'>\n",
+            "  <LexerStyles>\n",
+            "    <LexerType name='cpp' desc='C++' ext='cxx'>\n",
+            "      <WordsStyle name='DEFAULT' styleID='11' fgColor='112233' fontName='' />\n",
+            "    </LexerType>\n",
+            "    <LexerType name='searchResult' desc='Search result' ext=''>\n",
+            "      <WordsStyle name='DEFAULT' styleID='0' fgColor='000000' bgColor='FFFFFF' />\n",
+            "    </LexerType>\n",
+            "  </LexerStyles>\n",
+            "  <GlobalStyles>\n",
+            "    <WidgetStyle name='Default Style' styleID='32' fgColor='ABCDEF' bgColor='123456' />\n",
+            "    <WidgetStyle name='Current line background colour' styleID='0' bgColor='FFEEDD' />\n",
+            "  </GlobalStyles>\n",
+            "</NotepadPlus>\n",
+        );
+
+        let merged = merge_stylers_from_model(user, model)
+            .expect("valid merge")
+            .expect("merged output");
+
+        // Preserves BOM, comment, user's single quotes, LF endings, custom fgColor, empty fontName, ext.
+        assert!(merged.starts_with('\u{FEFF}'));
+        assert!(merged.contains("<!-- user comment -->\n"));
+        assert!(!merged.contains("\r\n"), "keeps user LF line endings");
+        assert!(merged.contains("<NotepadPlus modelDate='20260525'>"));
+        assert!(merged.contains("ext='cxx'"));
+        assert!(merged.contains("fgColor='112233' fontName='' bgColor=\"FFFFFF\""));
+        assert!(merged.contains("fgColor='ABCDEF' bgColor='123456'"));
+        assert!(merged.contains("bgColor='FFEEDD'"));
+
+        // Adds missing WordsStyle, WidgetStyle, and missing LexerType (re-indented to 2 spaces) before searchResult.
+        assert!(merged.contains("<WordsStyle name=\"STRINGRAW\" styleID=\"20\""));
+        assert!(merged.contains("<WidgetStyle name=\"Fold\" styleID=\"0\""));
+        let rust_pos = merged
+            .find("<LexerType name=\"rust\"")
+            .expect("rust lexer added");
+        let sr_pos = merged
+            .find("<LexerType name='searchResult'")
+            .expect("searchResult kept");
+        assert!(rust_pos < sr_pos, "new lexer goes before searchResult");
+        assert!(merged.contains("\n    <LexerType name=\"rust\""));
+        assert!(merged.contains("\n      <WordsStyle name=\"DEFAULT\""));
+
+        // Re-running merge on the merged output is a no-op.
+        assert_eq!(
+            merge_stylers_from_model(&merged, model).expect("idempotent"),
+            None
+        );
+
+        // Resulting file parses cleanly.
+        let parsed = StylersFile::parse(merged.as_bytes()).expect("parses");
+        assert!(parsed.stylers.lexer("rust").is_some());
+        assert!(parsed.stylers.widget("Fold").is_some());
+    }
+
+    #[test]
+    fn merge_stylers_adds_model_date_when_absent_and_rejects_broken_xml() {
+        let model =
+            r#"<NotepadPlus modelDate="20260525"><LexerStyles/><GlobalStyles/></NotepadPlus>"#;
+        let no_date = r#"<NotepadPlus><LexerStyles/><GlobalStyles/></NotepadPlus>"#;
+        let merged = merge_stylers_from_model(no_date, model)
+            .expect("merges when user has no modelDate")
+            .expect("updated");
+        assert!(merged.contains(r#"modelDate="20260525""#));
+
+        assert!(
+            merge_stylers_from_model("<NotepadPlus><LexerStyles/></NotepadPlus>", model).is_err()
+        );
+        assert!(merge_stylers_from_model("<NotNotepadPlus/>", model).is_err());
+        assert!(merge_stylers_from_model("<NotepadPlus modelDate=\"20200101\">", model).is_err());
     }
 }

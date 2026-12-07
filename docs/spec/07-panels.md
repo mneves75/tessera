@@ -74,14 +74,16 @@ A superseded panel request also stops between XML events.
 ### Deviations
 
 - **Columns.** The widths are read from `config.xml` but cannot be dragged, so a width is never
-  written back from the panel (vfs:463-469 records a dragged width). The column and group
-  toggles of the header's context menu are not built; Preferences sets them.
+  written back from the panel (vfs:463-469 records a dragged width). Right-clicking the header or
+  empty area toggles `Ext.` and `Path` (`fileSwitcherWithoutExtColumn`,
+  `fileSwitcherWithoutPathColumn`) and persists them to `config.xml`; the group toggle stays in
+  Preferences.
 - **Sort order** approximates `lstrcmp`'s word sort: case-insensitive, lowercase first on a tie.
   The `MAX_PATH` text buffers of `ListViewCompareProc` are not modeled.
 - **Icons** are Zed's (file, dot, lock, eye), not Notepad++'s bitmaps. Shift with Up or Down
   does not extend the selection, as a list view's would.
-- **Groups** fold only by their chevron; the empty-area menu of column and group toggles
-  (`_hGlobalMenu`, vfs:512-520) is not built.
+- **Groups** fold only by their chevron; the empty-area menu toggles `Ext.` and `Path`
+  (`_hGlobalMenu`, vfs:512-520), while `fileSwitcherNoGroups` stays in Preferences.
 
 ## Document Map
 

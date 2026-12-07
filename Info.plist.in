@@ -31,6 +31,14 @@
 	<string>public.app-category.developer-tools</string>
 	<key>ATSApplicationFontsPath</key>
 	<string>Fonts</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Tessera needs access to open and edit files in Downloads.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Tessera needs access to open and edit files on Desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Tessera needs access to open and edit files in Documents.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Tessera needs access to open and edit files on external drives.</string>
 	<!-- VIEW-OPEN-1: Tessera opens any file from Finder's Open With and from the Dock, and is the
 	     default for none (role Editor, rank Alternate). -->
 	<key>CFBundleDocumentTypes</key>
@@ -45,6 +53,19 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>public.data</string>
+			</array>
+		</dict>
+		<!-- FAW-DROP-2: Folder drops from Finder / Dock route cleanly to Folder as Workspace. -->
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Folder</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.folder</string>
 			</array>
 		</dict>
 	</array>

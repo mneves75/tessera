@@ -104,8 +104,10 @@ pub fn load(root: &Root, choice: &Choice, notices: &mut Notices) -> (Defaults, F
         notices.refused(&error);
     }
     // Only where no entry is, a link leading nowhere included: the door's seed keeps any entry.
-    if let Err(error) = root.seed(Path::new(STYLERS), &factory_styles(false).to_bytes()) {
-        notices.refused(&error);
+    match root.seed(Path::new(STYLERS), &factory_styles(false).to_bytes()) {
+        Ok(door::Seeded::Kept) => upgrade_stylers_from_model(root),
+        Ok(door::Seeded::Written) => {}
+        Err(error) => notices.refused(&error),
     }
     files.udls = crate::udls::load(root, notices);
     defaults.udls = crate::udls::langs(&files.udls);
@@ -220,6 +222,82 @@ pub struct Files {
 
 /// The light styles file, `stylers.xml`.
 const STYLERS: &str = "stylers.xml";
+
+/// Merges newer `stylers.model.xml` entries into an existing `stylers.xml` when its
+/// `<NotepadPlus modelDate="…">` is older, backing up the prior file as `stylers.xml.bak-<YYYYMMDD>`
+/// and saving through the settings door (`updateFromModelXml`, `Parameters.cpp:2195`).
+fn upgrade_stylers_from_model(root: &Root) {
+    let Ok(user_bytes) = root.read(Path::new(STYLERS), MAX_FILE_BYTES) else {
+        return;
+    };
+    let Ok(user_xml) = std::str::from_utf8(&user_bytes) else {
+        log::error!("stylers.xml is not UTF-8; skipping model merge");
+        return;
+    };
+    let Ok(model_xml) = std::str::from_utf8(crate::highlight::STYLERS) else {
+        return;
+    };
+    let merged = match npp_core::formats::stylers::merge_stylers_from_model(user_xml, model_xml) {
+        Ok(Some(merged)) => merged,
+        Ok(None) => return,
+        Err(error) => {
+            log::error!("stylers.xml model merge skipped: {error}");
+            return;
+        }
+    };
+    let Some(date) = local_yyyymmdd() else {
+        log::error!("stylers.xml model merge skipped: local date unavailable");
+        return;
+    };
+    let backup_name = format!("{STYLERS}.bak-{date}");
+    if let Err(error) = root.write(Path::new(&backup_name), &user_bytes) {
+        log::error!("stylers.xml backup failed ({error}); leaving stylers.xml untouched");
+        return;
+    }
+    if let Err(error) = root.write(Path::new(STYLERS), merged.as_bytes()) {
+        log::error!("stylers.xml merge write failed ({error}); leaving stylers.xml untouched");
+        return;
+    }
+    prune_old_stylers_backups(root, &backup_name);
+}
+
+fn local_yyyymmdd() -> Option<String> {
+    // SAFETY: `time` with a null pointer only returns the current epoch seconds.
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    // SAFETY: `tm` is plain data; zeroed is valid for `localtime_r` to overwrite.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: both pointers are valid for the call; `localtime_r` is the reentrant form.
+    let filled = unsafe { libc::localtime_r(&now, &mut tm) };
+    if filled.is_null() {
+        return None;
+    }
+    Some(format!(
+        "{:04}{:02}{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday
+    ))
+}
+
+fn is_stylers_backup_name(name: &str) -> bool {
+    let prefix = "stylers.xml.bak-";
+    name.strip_prefix(prefix)
+        .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn prune_old_stylers_backups(root: &Root, keep_name: &str) {
+    let Ok(listing) = root.list_own() else {
+        return;
+    };
+    for file in listing.files {
+        let Some(name) = file.to_str() else {
+            continue;
+        };
+        if is_stylers_backup_name(name) && name != keep_name {
+            let _ = root.remove(Path::new(name));
+        }
+    }
+}
 
 /// Where the dark styles are read and saved: the user's `themes/<darkThemeName>`. An installed
 /// theme saves to the user's themes folder under its own file name
@@ -1647,5 +1725,62 @@ pub(crate) mod tests {
         set(&[("enable", "no")], cx);
         assert_eq!(cx.update(|cx| cx.theme().name.clone()), ZED_LIGHT);
         assert_ne!(chrome(cx)[0], rgb(0x332211), "the light theme is Zed's");
+    }
+
+    #[test]
+    fn startup_merges_older_user_stylers_and_backs_up_prior_file() {
+        let (_dir, folder, root) = settings_root();
+        let prior = concat!(
+            "<NotepadPlus modelDate=\"20200101\">\n",
+            "  <LexerStyles>\n",
+            "    <LexerType name=\"c\" desc=\"C\" ext=\"\">\n",
+            "      <WordsStyle name=\"DEFAULT\" styleID=\"11\" fgColor=\"123456\" bgColor=\"FFFFFF\" />\n",
+            "    </LexerType>\n",
+            "  </LexerStyles>\n",
+            "  <GlobalStyles>\n",
+            "    <WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"654321\" bgColor=\"FAFAFA\" fontName=\"Lilex\" fontStyle=\"0\" fontSize=\"11\" />\n",
+            "  </GlobalStyles>\n",
+            "</NotepadPlus>\n",
+        );
+        std::fs::write(folder.join("stylers.xml"), prior).expect("write old stylers");
+        std::fs::write(folder.join("stylers.xml.bak-19990101"), b"old backup")
+            .expect("write old backup");
+
+        let mut notices = Notices::default();
+        let (defaults, _files) = load(&root, &Choice::default(), &mut notices);
+        assert!(notices.0.is_empty(), "{:?}", notices.0);
+
+        let date = local_yyyymmdd().expect("local date");
+        let backup = folder.join(format!("stylers.xml.bak-{date}"));
+        assert!(backup.is_file(), "backup created at {}", backup.display());
+        assert_eq!(
+            std::fs::read_to_string(&backup).expect("read backup"),
+            prior,
+            "backup matches pre-merge bytes"
+        );
+        assert!(
+            !folder.join("stylers.xml.bak-19990101").exists(),
+            "older backup pruned"
+        );
+
+        let upgraded = std::fs::read_to_string(folder.join("stylers.xml")).expect("read upgraded");
+        assert!(
+            upgraded.contains("modelDate=\"20260525\""),
+            "modelDate updated"
+        );
+        assert_eq!(
+            defaults
+                .light
+                .widget("Default Style")
+                .expect("default")
+                .fg
+                .rgb(),
+            Some([0x65, 0x43, 0x21]),
+            "user customization preserved"
+        );
+        assert!(
+            defaults.light.lexer("rust").is_some(),
+            "missing model lexers merged"
+        );
     }
 }
