@@ -723,31 +723,119 @@ impl SaveRevision {
     }
 
     fn lossy_message(&self, format: &Format) -> Option<String> {
-        let lost = Lost::of(&self.snapshot.text(), format.code_page?)?;
+        let lost = Lost::of_chunks(self.snapshot.as_rope().chunks(), format.code_page?)?;
         Some(lost.describe(&encoding_name(format)))
+    }
+}
+
+fn ascii_roundtrip_masks() -> &'static Vec<(u32, u128)> {
+    static MASKS: std::sync::OnceLock<Vec<(u32, u128)>> = std::sync::OnceLock::new();
+    MASKS.get_or_init(|| {
+        let mut out: Vec<(u32, u128)> = CodePage::all()
+            .map(|page| (page.number(), compute_ascii_mask(page)))
+            .collect();
+        out.sort_unstable_by_key(|&(num, _)| num);
+        out
+    })
+}
+
+fn compute_ascii_mask(page: CodePage) -> u128 {
+    let mut mask = 0u128;
+    for byte in 0u8..=127 {
+        let buf = [byte];
+        if let Ok(one) = std::str::from_utf8(&buf)
+            && page.decode(&page.encode(one)) == one
+        {
+            mask |= 1u128 << u32::from(byte);
+        }
+    }
+    mask
+}
+
+fn ascii_mask_for(page: CodePage) -> u128 {
+    let masks = ascii_roundtrip_masks();
+    masks
+        .binary_search_by_key(&page.number(), |&(num, _)| num)
+        .map_or_else(|_| compute_ascii_mask(page), |idx| masks[idx].1)
+}
+
+fn is_char_lossless(page: CodePage, character: char, cache: &mut [(char, bool); 1024]) -> bool {
+    let slot = &mut cache[(character as usize) & 1023];
+    if slot.0 == character {
+        return slot.1;
+    }
+    let mut buf = [0u8; 4];
+    let one = character.encode_utf8(&mut buf);
+    let ok = page.decode(&page.encode(one)) == *one;
+    *slot = (character, ok);
+    ok
+}
+
+fn record_lost(lost: &mut Option<Lost>, character: char, line: usize) {
+    match lost {
+        Some(lost) => lost.count += 1,
+        None => {
+            *lost = Some(Lost {
+                count: 1,
+                first: character,
+                line,
+            });
+        }
     }
 }
 
 impl Lost {
     fn of(text: &str, page: CodePage) -> Option<Self> {
+        Self::of_chunks(std::iter::once(text), page)
+    }
+
+    fn of_chunks<'a>(chunks: impl Iterator<Item = &'a str>, page: CodePage) -> Option<Self> {
+        let ascii_mask = ascii_mask_for(page);
+        let all_ascii_ok = ascii_mask == u128::MAX;
         let mut lost: Option<Lost> = None;
-        let mut line = 1;
-        let mut buffer = [0u8; 4];
-        for character in text.chars() {
-            if character == '\n' {
-                line += 1;
+        let mut lines_before = 1usize;
+        let mut cache = [('\0', false); 1024];
+
+        for chunk in chunks {
+            if lost.is_none() && all_ascii_ok && chunk.is_ascii() {
+                lines_before += byte_newlines(chunk.as_bytes());
                 continue;
             }
-            let one = character.encode_utf8(&mut buffer);
-            if page.decode(&page.encode(one)) != *one {
-                match &mut lost {
-                    Some(lost) => lost.count += 1,
-                    None => {
-                        lost = Some(Lost {
-                            count: 1,
-                            first: character,
-                            line,
-                        })
+            if all_ascii_ok {
+                let bytes = chunk.as_bytes();
+                let mut idx = 0usize;
+                while idx < bytes.len() {
+                    let Some(rel) = bytes[idx..].iter().position(|&b| b >= 0x80) else {
+                        if lost.is_none() {
+                            lines_before += byte_newlines(&bytes[idx..]);
+                        }
+                        break;
+                    };
+                    if lost.is_none() {
+                        lines_before += byte_newlines(&bytes[idx..idx + rel]);
+                    }
+                    let at = idx + rel;
+                    let character = chunk[at..].chars().next().unwrap_or('\0');
+                    if !is_char_lossless(page, character, &mut cache) {
+                        record_lost(&mut lost, character, lines_before);
+                    }
+                    idx = at + character.len_utf8();
+                }
+            } else {
+                for character in chunk.chars() {
+                    if character == '\n' {
+                        if lost.is_none() {
+                            lines_before += 1;
+                        }
+                        continue;
+                    }
+                    let ok = if character.is_ascii() {
+                        (ascii_mask & (1u128 << (character as u32))) != 0
+                    } else {
+                        is_char_lossless(page, character, &mut cache)
+                    };
+                    if !ok {
+                        record_lost(&mut lost, character, lines_before);
                     }
                 }
             }
@@ -2661,15 +2749,7 @@ impl Documents {
             return;
         };
         let mode = current.eol.unwrap_or(Eol::Unix);
-        let text = snapshot.text();
-        let mut exceptions = current.exceptions.iter().peekable();
-        let differs = text.match_indices('\n').any(|(offset, _)| {
-            let ending = match exceptions.next_if(|&&(at, _)| at == offset) {
-                Some(&(_, ending)) => ending,
-                None => mode,
-            };
-            ending != eol
-        });
+        let differs = eol_differs(&snapshot, mode, &current.exceptions, eol);
         if !differs {
             if current.eol != Some(eol) {
                 document.conversions.push(Conversion {
@@ -3291,6 +3371,37 @@ enum Change {
     UnsavedEmptyingUndo,
 }
 
+fn byte_newlines(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&b| b == b'\n').count()
+}
+
+fn eol_differs(
+    snapshot: &BufferSnapshot,
+    mode: Eol,
+    exceptions: &[(usize, Eol)],
+    eol: Eol,
+) -> bool {
+    if exceptions.is_empty() && mode == eol {
+        return false;
+    }
+    let mut exceptions = exceptions.iter().peekable();
+    let mut base = 0usize;
+    for chunk in snapshot.as_rope().chunks() {
+        for (rel, _) in chunk.match_indices('\n') {
+            let offset = base + rel;
+            let ending = match exceptions.next_if(|&&(at, _)| at == offset) {
+                Some(&(_, ending)) => ending,
+                None => mode,
+            };
+            if ending != eol {
+                return true;
+            }
+        }
+        base += chunk.len();
+    }
+    false
+}
+
 /// A character to replace with itself (the marker transaction) that no undo can hide: one of the
 /// text the buffer was built from, or, while undo is empty, any.
 fn marker_for(
@@ -3298,17 +3409,31 @@ fn marker_for(
     snapshot: &BufferSnapshot,
     history_empty: bool,
 ) -> Option<(usize, char)> {
-    let base = document.base;
-    snapshot
-        .text()
-        .char_indices()
-        .filter(|&(_, character)| character != '\n')
-        .find(|&(offset, _)| {
-            history_empty
-                || base.is_some_and(|base| {
-                    snapshot.anchor_after(offset).timestamp() == base.timestamp()
-                })
-        })
+    marker_for_base(document.base, snapshot, history_empty)
+}
+
+fn marker_for_base(
+    base: Option<Anchor>,
+    snapshot: &BufferSnapshot,
+    history_empty: bool,
+) -> Option<(usize, char)> {
+    let mut offset_base = 0usize;
+    for chunk in snapshot.as_rope().chunks() {
+        for (rel, character) in chunk.char_indices() {
+            if character != '\n' {
+                let offset = offset_base + rel;
+                if history_empty
+                    || base.is_some_and(|base| {
+                        snapshot.anchor_after(offset).timestamp() == base.timestamp()
+                    })
+                {
+                    return Some((offset, character));
+                }
+            }
+        }
+        offset_base += chunk.len();
+    }
+    None
 }
 
 /// Runs the marker transaction: one undoable, dirtying edit that changes no character.
