@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{App, AppContext as _, Context, KeyBinding, PathPromptOptions, actions};
+use gpui::{App, AppContext as _, Context, Focusable as _, KeyBinding, PathPromptOptions, actions};
 use settings::KeymapFile;
 use workspace::{AppState, OpenOptions, Workspace};
 
@@ -397,6 +397,9 @@ fn run_markdown_format(
         show_notice(workspace, "Abra uma nota para formatar.".to_owned(), cx);
         return;
     };
+    if !editor.read(cx).focus_handle(cx).is_focused(window) {
+        return;
+    }
     let applied = editor.update(cx, |editor, cx| {
         crate::format::apply_to_editor(editor, kind, window, cx)
     });
@@ -538,14 +541,22 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(lixo, MoverParaLixo, Some("Biblioteca")),
         KeyBinding::new(duplicar, DuplicarNota, Some("Biblioteca")),
         KeyBinding::new(buscar_bib, FocarBuscaBiblioteca, Some("Biblioteca")),
-        KeyBinding::new(negrito, FormatarNegrito, Some("Editor")),
-        KeyBinding::new(italico, FormatarItalico, Some("Editor")),
-        KeyBinding::new(riscado, FormatarRiscado, Some("Editor")),
-        KeyBinding::new(cod_inline, FormatarCodigoInline, Some("Editor")),
-        KeyBinding::new(cod_bloco, FormatarBlocoCodigo, Some("Editor")),
-        KeyBinding::new(link, FormatarLink, Some("Editor")),
-        KeyBinding::new(citacao, FormatarCitacao, Some("Editor")),
-        KeyBinding::new(tarefa, AlternarTarefa, Some("Editor")),
+        KeyBinding::new(negrito, FormatarNegrito, Some("Editor && mode == full")),
+        KeyBinding::new(italico, FormatarItalico, Some("Editor && mode == full")),
+        KeyBinding::new(riscado, FormatarRiscado, Some("Editor && mode == full")),
+        KeyBinding::new(
+            cod_inline,
+            FormatarCodigoInline,
+            Some("Editor && mode == full"),
+        ),
+        KeyBinding::new(
+            cod_bloco,
+            FormatarBlocoCodigo,
+            Some("Editor && mode == full"),
+        ),
+        KeyBinding::new(link, FormatarLink, Some("Editor && mode == full")),
+        KeyBinding::new(citacao, FormatarCitacao, Some("Editor && mode == full")),
+        KeyBinding::new(tarefa, AlternarTarefa, Some("Editor && mode == full")),
         KeyBinding::new("right", crate::slides::ProximoSlide, Some("SlidesView")),
         KeyBinding::new("space", crate::slides::ProximoSlide, Some("SlidesView")),
         KeyBinding::new("down", crate::slides::ProximoSlide, Some("SlidesView")),

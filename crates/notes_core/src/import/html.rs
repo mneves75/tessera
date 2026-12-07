@@ -1436,13 +1436,26 @@ mod tests {
 
     #[test]
     fn oversized_data_image_uri_is_rejected_without_extraction() {
-        // Exact 16 MiB + 1 byte decoded (22_369_624 base64 chars with 1 pad = 16 MiB + 2,
-        // and 22_369_622 unpadded chars = 16 MiB + 1) must be refused.
+        // Exact 16 MiB (22_369_622 unpadded chars = 16_777_216 bytes) is accepted, while
+        // 16 MiB + 1 byte (22_369_623 unpadded chars = 16_777_217 bytes) and 16 MiB + 2 bytes
+        // (22_369_624 chars) are both refused.
+        let mut src_exact = String::from("data:image/png;base64,");
+        src_exact.extend(std::iter::repeat_n('A', 22_369_622));
+        let (_, exact_bytes) =
+            parse_data_image_uri(&src_exact).expect("exact 16 MiB image must be accepted");
+        assert_eq!(exact_bytes.len(), MAX_EXTRACTED_IMAGE_BYTES);
+
         let mut src_plus_one = String::from("data:image/png;base64,");
-        src_plus_one.extend(std::iter::repeat_n('A', 22_369_624));
+        src_plus_one.extend(std::iter::repeat_n('A', 22_369_623));
         assert!(
             parse_data_image_uri(&src_plus_one).is_none(),
-            "decoded image > 16 MiB must be refused"
+            "decoded image at 16 MiB + 1 byte must be refused"
+        );
+        let mut src_plus_two = String::from("data:image/png;base64,");
+        src_plus_two.extend(std::iter::repeat_n('A', 22_369_624));
+        assert!(
+            parse_data_image_uri(&src_plus_two).is_none(),
+            "decoded image at 16 MiB + 2 bytes must be refused"
         );
         // Partial non-4-aligned padding is refused.
         assert!(decode_base64("QQ=").is_none());

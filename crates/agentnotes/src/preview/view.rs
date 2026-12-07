@@ -46,7 +46,7 @@ struct MathCacheKey {
 }
 
 enum MathState {
-    Pending,
+    Pending(u64),
     Ready {
         image: Arc<gpui::Image>,
         width_px: f32,
@@ -180,6 +180,7 @@ pub struct NotePreviewView {
     index_generation: u64,
     index_task: Option<Task<()>>,
     nav_task: Option<Task<()>>,
+    math_batch_id: u64,
     math_cache: HashMap<MathCacheKey, MathState>,
     image_cache: HashMap<String, ImageState>,
     scroll: ScrollHandle,
@@ -341,6 +342,7 @@ impl NotePreviewView {
             index_generation: 0,
             index_task: None,
             nav_task: None,
+            math_batch_id: 0,
             math_cache: HashMap::new(),
             image_cache: HashMap::new(),
             scroll: ScrollHandle::new(),
@@ -616,37 +618,31 @@ impl NotePreviewView {
         };
         let cached_index = self.index.clone();
         let target_owned = target.to_owned();
-        let rel_path = self.note_rel_path.clone();
         let task = cx.background_executor().spawn(async move {
             if let Some(index) = cached_index.as_deref()
                 && let Some(path) = resolve_wikilink_path(index, &vault_root, &target_owned)
             {
-                return (Some(path), None);
+                return (Some(path), false);
             }
             let Some(vault) = Vault::open(&vault_root).ok() else {
-                return (None, None);
+                return (None, false);
             };
             let Some(fresh) = Index::build(&vault).ok() else {
-                return (None, None);
+                return (None, false);
             };
-            let resolved = resolve_wikilink_path(&fresh, &vault_root, &target_owned);
-            let backlinks = rel_path
-                .as_deref()
-                .map(|rel| find_backlinks(&fresh, rel))
-                .unwrap_or_default();
-            (resolved, Some((Arc::new(fresh), backlinks)))
+            (
+                resolve_wikilink_path(&fresh, &vault_root, &target_owned),
+                true,
+            )
         });
         let target_for_ui = target.to_owned();
-        let start_gen = self.index_generation;
         self.nav_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let (resolved, refreshed) = task.await;
+            let (resolved, scanned_fresh) = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.nav_task = None;
-                if this.index_generation == start_gen
-                    && let Some((index, backlinks)) = refreshed
-                {
-                    this.index = Some(index);
-                    this.backlinks = backlinks;
+                // Keep `reload_index` as the single writer of `self.index` / `self.backlinks`.
+                if scanned_fresh && this.index_task.is_none() {
+                    this.reload_index(cx);
                 }
                 this.open_resolved(resolved, &target_for_ui, window, cx);
                 cx.notify();
@@ -662,38 +658,32 @@ impl NotePreviewView {
         let note_dir = self.note_dir();
         let cached_index = self.index.clone();
         let url_owned = url.to_owned();
-        let rel_path = self.note_rel_path.clone();
         let task = cx.background_executor().spawn(async move {
             let base = note_dir.as_deref().unwrap_or(&vault_root);
             if let Some(index) = cached_index.as_deref()
                 && let Some(path) = resolve_markdown_link_path(index, &vault_root, base, &url_owned)
             {
-                return (Some(path), None);
+                return (Some(path), false);
             }
             let Some(vault) = Vault::open(&vault_root).ok() else {
-                return (None, None);
+                return (None, false);
             };
             let Some(fresh) = Index::build(&vault).ok() else {
-                return (None, None);
+                return (None, false);
             };
-            let resolved = resolve_markdown_link_path(&fresh, &vault_root, base, &url_owned);
-            let backlinks = rel_path
-                .as_deref()
-                .map(|rel| find_backlinks(&fresh, rel))
-                .unwrap_or_default();
-            (resolved, Some((Arc::new(fresh), backlinks)))
+            (
+                resolve_markdown_link_path(&fresh, &vault_root, base, &url_owned),
+                true,
+            )
         });
         let url_for_ui = url.to_owned();
-        let start_gen = self.index_generation;
         self.nav_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let (resolved, refreshed) = task.await;
+            let (resolved, scanned_fresh) = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.nav_task = None;
-                if this.index_generation == start_gen
-                    && let Some((index, backlinks)) = refreshed
-                {
-                    this.index = Some(index);
-                    this.backlinks = backlinks;
+                // Keep `reload_index` as the single writer of `self.index` / `self.backlinks`.
+                if scanned_fresh && this.index_task.is_none() {
+                    this.reload_index(cx);
                 }
                 this.open_resolved(resolved, &url_for_ui, window, cx);
                 cx.notify();
@@ -759,6 +749,7 @@ impl NotePreviewView {
         }
 
         let mut math_jobs: Vec<(String, bool)> = Vec::new();
+        let mut batch_id = 0u64;
         if !active_order.is_empty() {
             let missing_count = active_order
                 .iter()
@@ -777,6 +768,10 @@ impl NotePreviewView {
                     k.rgb == fg_rgb && active_math.contains(&(k.tex.clone(), k.display))
                 });
             }
+            if missing_count > 0 {
+                self.math_batch_id = self.math_batch_id.wrapping_add(1);
+                batch_id = self.math_batch_id;
+            }
             for (tex, display) in active_order {
                 let key = MathCacheKey {
                     tex: tex.clone(),
@@ -786,7 +781,7 @@ impl NotePreviewView {
                 if !self.math_cache.contains_key(&key)
                     && self.math_cache.len() < MAX_VIEW_MATH_CACHE
                 {
-                    self.math_cache.insert(key, MathState::Pending);
+                    self.math_cache.insert(key, MathState::Pending(batch_id));
                     math_jobs.push((tex, display));
                 }
             }
@@ -823,7 +818,10 @@ impl NotePreviewView {
                 let results = task.await;
                 let _ = this.update(cx, |this, cx| {
                     for (key, outcome) in results {
-                        if !matches!(this.math_cache.get(&key), Some(MathState::Pending)) {
+                        if !matches!(
+                            this.math_cache.get(&key),
+                            Some(MathState::Pending(id)) if *id == batch_id
+                        ) {
                             continue;
                         }
                         let state = match outcome {
