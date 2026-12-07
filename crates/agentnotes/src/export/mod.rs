@@ -8,6 +8,8 @@
 pub mod html;
 pub mod pdf;
 pub mod png;
+#[cfg(test)]
+mod properties;
 
 use std::{
     ffi::OsString,
