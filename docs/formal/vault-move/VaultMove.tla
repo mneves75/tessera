@@ -143,13 +143,19 @@ MoveCover ==
        \* Mut: skips pre-cover before the filesystem move
        /\ movePhase' = "covered"
        /\ UNCHANGED <<excludeList, durableExcl, addedB, vaultLock, moveOp, moveExcluded>>
-     ELSE IF ~moveExcluded \/ ("B" \in excludeList) THEN
+     ELSE IF ~moveExcluded THEN
        /\ movePhase' = "covered"
        /\ addedB' = FALSE
        /\ UNCHANGED <<excludeList, durableExcl, vaultLock, moveOp, moveExcluded>>
+     ELSE IF "B" \in excludeList THEN
+       \* `meta.rs:170-177`: destination already listed -> re-sync durability without adding to `addedB`
+       /\ durableExcl' = IF FixDurableCover THEN durableExcl \cup {"B"} ELSE durableExcl
+       /\ addedB' = FALSE
+       /\ movePhase' = "covered"
+       /\ UNCHANGED <<excludeList, vaultLock, moveOp, moveExcluded>>
      ELSE
        /\ excludeList' = excludeList \cup {"B"}
-       /\ durableExcl' = durableExcl \cup {"B"}
+       /\ durableExcl' = IF FixDurableCover THEN durableExcl \cup {"B"} ELSE durableExcl
        /\ addedB' = TRUE
        /\ movePhase' = "covered"
        /\ UNCHANGED <<vaultLock, moveOp, moveExcluded>>
@@ -161,9 +167,9 @@ MoveCoverUnsynced ==
   /\ movePhase = "checked"
   /\ moveOp \in {"rename", "restore"}
   /\ Mut # "noPreCover"
-  /\ moveExcluded /\ "B" \notin excludeList
+  /\ moveExcluded
   /\ IF FixDurableCover THEN
-       \* save_locked_durably returns MetaError::Unsynced, removes "B", refuses move before MoveFsOk
+       \* save_locked_durably returns MetaError::Unsynced, removes newly added "B", refuses move before MoveFsOk
        /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "none"
        /\ moveOp' = "idle"
        /\ movePhase' = "idle"
@@ -173,7 +179,7 @@ MoveCoverUnsynced ==
      ELSE
        \* V9-1 bug: old save_locked ignores FolderSync failure; move proceeds without durable list
        /\ excludeList' = excludeList \cup {"B"}
-       /\ addedB' = TRUE
+       /\ addedB' = ("B" \notin excludeList)
        /\ movePhase' = "covered"
        /\ UNCHANGED <<vaultLock, moveOp, moveExcluded, durableExcl>>
   /\ UNCHANGED <<slots, trashWasExcl, crashed, snapPhase, snapExcl, leakedExcluded, movedWhileBusy>>

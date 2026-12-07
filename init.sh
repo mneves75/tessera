@@ -164,10 +164,11 @@ lane_build() {
 run_release_checks() {
 	# build.sh's package set, so --app finds every release artifact already built.
 	# Run under nice -n 15 and capped jobs so concurrent `test` (timing-sensitive tests) isn't CPU-starved.
-	check release-build  env CARGO_TARGET_DIR="$release_target_dir" CARGO_BUILD_JOBS="${INIT_RELEASE_JOBS:-4}" nice -n 15 "${cargo[@]}" build --locked --release -p tessera -p tessera_cli -p shortcuts_text
+	local release_jobs="${INIT_RELEASE_JOBS:-4}"
+	check release-build  env CARGO_TARGET_DIR="$release_target_dir" CARGO_BUILD_JOBS="$release_jobs" nice -n 15 "${cargo[@]}" build --locked --release -p tessera -p tessera_cli -p shortcuts_text
 	check perf-probe-off perf_probe_off "$release_target_dir"
 	if (( with_app )); then
-		check app        env CARGO_TARGET_DIR="$release_target_dir" ./build.sh
+		check app        env CARGO_TARGET_DIR="$release_target_dir" CARGO_BUILD_JOBS="$release_jobs" nice -n 15 ./build.sh
 	fi
 }
 lane_run() {

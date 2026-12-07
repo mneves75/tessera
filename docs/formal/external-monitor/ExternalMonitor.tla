@@ -36,17 +36,19 @@ VARIABLES
   priorCap,         \* "ReadWrite" | "Read"
   capability,       \* "ReadWrite" | "Read"
   activeMonTasks,   \* SUBSET (1..MaxGen)
+  reloadingTasks,   \* SUBSET (1..MaxGen): in-flight `reloading.await` capturing generation
   staleTaskActed,   \* BOOLEAN: an older-generation task reloaded or stopped current monitoring
   \* External-change WorkspaceQueue state
   queueState,       \* "idle" | "running"
   queueGen,         \* 0..MaxGen
   nextQueueGen,     \* 0..MaxGen
   pending,          \* 0..2
-  activeQueueTasks  \* SUBSET (1..MaxGen)
+  activeQueueTasks, \* SUBSET (1..MaxGen)
+  pendingQueueGuards \* SUBSET (1..MaxGen): deferred QueueGuard::drop tasks scheduled by exited workers
 
 vars == <<windowOpen, tabOpen, fileExists,
-          monState, monGen, nextMonGen, priorCap, capability, activeMonTasks, staleTaskActed,
-          queueState, queueGen, nextQueueGen, pending, activeQueueTasks>>
+          monState, monGen, nextMonGen, priorCap, capability, activeMonTasks, reloadingTasks, staleTaskActed,
+          queueState, queueGen, nextQueueGen, pending, activeQueueTasks, pendingQueueGuards>>
 
 TypeOK ==
   /\ windowOpen \in BOOLEAN
@@ -58,12 +60,14 @@ TypeOK ==
   /\ priorCap \in {"ReadWrite", "Read"}
   /\ capability \in {"ReadWrite", "Read"}
   /\ activeMonTasks \subseteq (1..MaxGen)
+  /\ reloadingTasks \subseteq (1..MaxGen)
   /\ staleTaskActed \in BOOLEAN
   /\ queueState \in {"idle", "running"}
   /\ queueGen \in 0..MaxGen
   /\ nextQueueGen \in 0..MaxGen
   /\ pending \in 0..2
   /\ activeQueueTasks \subseteq (1..MaxGen)
+  /\ pendingQueueGuards \subseteq (1..MaxGen)
 
 Init ==
   /\ windowOpen = TRUE
@@ -75,12 +79,14 @@ Init ==
   /\ priorCap = "ReadWrite"
   /\ capability = "ReadWrite"
   /\ activeMonTasks = {}
+  /\ reloadingTasks = {}
   /\ staleTaskActed = FALSE
   /\ queueState = "idle"
   /\ queueGen = 0
   /\ nextQueueGen = 0
   /\ pending = 0
   /\ activeQueueTasks = {}
+  /\ pendingQueueGuards = {}
 
 -----------------------------------------------------------------------------
 (* Monitoring transitions (`commands/monitoring.rs`)                         *)
@@ -96,27 +102,28 @@ MonStart ==
      /\ priorCap' = capability
      /\ capability' = IF capability = "ReadWrite" THEN "Read" ELSE capability
      /\ activeMonTasks' = activeMonTasks \cup {g}
-  /\ UNCHANGED <<windowOpen, tabOpen, fileExists, staleTaskActed,
-                 queueState, queueGen, nextQueueGen, pending, activeQueueTasks>>
+  /\ UNCHANGED <<windowOpen, tabOpen, fileExists, reloadingTasks, staleTaskActed,
+                 queueState, queueGen, nextQueueGen, pending, activeQueueTasks, pendingQueueGuards>>
 
 MonStopManual ==
   /\ monState = "monitoring"
   /\ monState' = "off"
   /\ capability' = priorCap
   /\ UNCHANGED <<windowOpen, tabOpen, fileExists, monGen, nextMonGen, priorCap,
-                 activeMonTasks, staleTaskActed,
-                 queueState, queueGen, nextQueueGen, pending, activeQueueTasks>>
+                 activeMonTasks, reloadingTasks, staleTaskActed,
+                 queueState, queueGen, nextQueueGen, pending, activeQueueTasks, pendingQueueGuards>>
 
-MonPollTick(g) ==
+StartReload(g) ==
   /\ g \in activeMonTasks
+  /\ g \notin reloadingTasks
   /\ IF monState # "monitoring" \/ (FixMonGen /\ monGen # g) THEN
        \* Task belongs to a stopped/superseded generation -> exit without touching state
        /\ activeMonTasks' = activeMonTasks \ {g}
-       /\ UNCHANGED <<monState, capability, staleTaskActed>>
+       /\ UNCHANGED <<monState, capability, reloadingTasks, staleTaskActed>>
      ELSE IF ~FixMonGen /\ monState = "monitoring" /\ monGen # g THEN
        \* Bug: without generation check, old task keeps polling/reloading alongside new one!
        /\ staleTaskActed' = TRUE
-       /\ UNCHANGED <<monState, capability, activeMonTasks>>
+       /\ UNCHANGED <<monState, capability, activeMonTasks, reloadingTasks>>
      ELSE IF ~tabOpen \/ ~windowOpen \/ ~fileExists THEN
        /\ activeMonTasks' = activeMonTasks \ {g}
        /\ IF FixAppCleanup \/ windowOpen THEN
@@ -125,26 +132,47 @@ MonPollTick(g) ==
           ELSE
             \* Bug: AsyncWindowContext::update fails when window closed -> stuck Monitoring & Read!
             UNCHANGED <<monState, capability>>
-       /\ UNCHANGED staleTaskActed
+       /\ UNCHANGED <<reloadingTasks, staleTaskActed>>
      ELSE
-       \* File changed -> reload cleanly in current generation
+       \* File changed -> start async reload (`reloading.await`), capturing generation g
+       /\ reloadingTasks' = reloadingTasks \cup {g}
        /\ UNCHANGED <<monState, capability, activeMonTasks, staleTaskActed>>
   /\ UNCHANGED <<windowOpen, tabOpen, fileExists, monGen, nextMonGen, priorCap,
-                 queueState, queueGen, nextQueueGen, pending, activeQueueTasks>>
+                 queueState, queueGen, nextQueueGen, pending, activeQueueTasks, pendingQueueGuards>>
+
+CompleteReload(g) ==
+  /\ g \in activeMonTasks
+  /\ g \in reloadingTasks
+  /\ reloadingTasks' = reloadingTasks \ {g}
+  /\ IF monState # "monitoring" \/ monGen # g THEN
+       IF FixMonGen THEN
+         \* Re-checks generation after `await` -> exit cleanly before moving carets
+         /\ activeMonTasks' = activeMonTasks \ {g}
+         /\ UNCHANGED <<monState, capability, staleTaskActed>>
+       ELSE
+         \* Bug: resumes after `await` and moves carets on stopped/restarted monitoring!
+         /\ staleTaskActed' = TRUE
+         /\ activeMonTasks' = activeMonTasks \ {g}
+         /\ UNCHANGED <<monState, capability>>
+     ELSE
+       \* Generation still active -> move carets cleanly
+       /\ UNCHANGED <<monState, capability, activeMonTasks, staleTaskActed>>
+  /\ UNCHANGED <<windowOpen, tabOpen, fileExists, monGen, nextMonGen, priorCap,
+                 queueState, queueGen, nextQueueGen, pending, activeQueueTasks, pendingQueueGuards>>
 
 FileDeleted ==
   /\ fileExists
   /\ fileExists' = FALSE
   /\ UNCHANGED <<windowOpen, tabOpen, monState, monGen, nextMonGen, priorCap,
-                 capability, activeMonTasks, staleTaskActed,
-                 queueState, queueGen, nextQueueGen, pending, activeQueueTasks>>
+                 capability, activeMonTasks, reloadingTasks, staleTaskActed,
+                 queueState, queueGen, nextQueueGen, pending, activeQueueTasks, pendingQueueGuards>>
 
 CloseTab ==
   /\ tabOpen
   /\ tabOpen' = FALSE
   /\ UNCHANGED <<windowOpen, fileExists, monState, monGen, nextMonGen, priorCap,
-                 capability, activeMonTasks, staleTaskActed,
-                 queueState, queueGen, nextQueueGen, pending, activeQueueTasks>>
+                 capability, activeMonTasks, reloadingTasks, staleTaskActed,
+                 queueState, queueGen, nextQueueGen, pending, activeQueueTasks, pendingQueueGuards>>
 
 CloseWindow ==
   /\ windowOpen
@@ -154,10 +182,11 @@ CloseWindow ==
        /\ monState' = "off"
        /\ capability' = priorCap
        /\ activeMonTasks' = {}
+       /\ reloadingTasks' = {}
      ELSE
-       UNCHANGED <<monState, capability, activeMonTasks>>
+       UNCHANGED <<monState, capability, activeMonTasks, reloadingTasks>>
   /\ UNCHANGED <<tabOpen, fileExists, monGen, nextMonGen, priorCap, staleTaskActed,
-                 queueState, queueGen, nextQueueGen, pending, activeQueueTasks>>
+                 queueState, queueGen, nextQueueGen, pending, activeQueueTasks, pendingQueueGuards>>
 
 -----------------------------------------------------------------------------
 (* External-change WorkspaceQueue transitions (`documents/external_change.rs`)*)
@@ -178,7 +207,8 @@ QueueEnqueue ==
           /\ pending' = pending + 1
           /\ activeQueueTasks' = activeQueueTasks \cup {g}
   /\ UNCHANGED <<windowOpen, tabOpen, fileExists,
-                 monState, monGen, nextMonGen, priorCap, capability, activeMonTasks, staleTaskActed>>
+                 monState, monGen, nextMonGen, priorCap, capability, activeMonTasks, reloadingTasks, staleTaskActed,
+                 pendingQueueGuards>>
 
 QueueProcessNext(g) ==
   /\ g \in activeQueueTasks
@@ -187,76 +217,56 @@ QueueProcessNext(g) ==
   /\ IF ~windowOpen THEN
        \* Window closed while task ran -> worker exits via QueueGuard drop
        /\ activeQueueTasks' = activeQueueTasks \ {g}
-       /\ IF FixQueueGuardGen THEN
-            /\ queueState' = "idle"
-            /\ pending' = 0
-          ELSE
-            \* Bug: deferred drop may lag or fire later against a newer queue
-            /\ queueState' = "idle"
-            /\ pending' = 0
-       /\ UNCHANGED <<queueGen, nextQueueGen>>
+       /\ queueState' = "idle"
+       /\ pending' = 0
+       /\ UNCHANGED <<queueGen, nextQueueGen, pendingQueueGuards>>
      ELSE IF pending > 0 THEN
        /\ pending' = pending - 1
-       /\ UNCHANGED <<queueState, queueGen, nextQueueGen, activeQueueTasks>>
+       /\ UNCHANGED <<queueState, queueGen, nextQueueGen, activeQueueTasks, pendingQueueGuards>>
      ELSE
        \* Queue drained cleanly and disarmed QueueGuard
        /\ queueState' = "idle"
        /\ activeQueueTasks' = activeQueueTasks \ {g}
-       /\ UNCHANGED <<queueGen, nextQueueGen, pending>>
+       /\ UNCHANGED <<queueGen, nextQueueGen, pending, pendingQueueGuards>>
   /\ UNCHANGED <<windowOpen, tabOpen, fileExists,
-                 monState, monGen, nextMonGen, priorCap, capability, activeMonTasks, staleTaskActed>>
+                 monState, monGen, nextMonGen, priorCap, capability, activeMonTasks, reloadingTasks, staleTaskActed>>
 
-(* Task g cancelled/dropped early while a newer queue may start before its deferred cleanup runs *)
+(* Task g cancelled/dropped early, scheduling a deferred QueueGuard::drop on AsyncApp *)
 QueueTaskDroppedEarly(g) ==
   /\ g \in activeQueueTasks
-  /\ IF FixQueueGuardGen THEN
-       \* Guard cleans up ONLY if g matches current queueGen
-       /\ IF queueGen = g THEN
-            /\ queueState' = "idle"
-            /\ pending' = 0
-          ELSE
-            UNCHANGED <<queueState, pending>>
-       /\ activeQueueTasks' = activeQueueTasks \ {g}
-       /\ UNCHANGED <<queueGen, nextQueueGen>>
-     ELSE
-       \* Mutant: task exited and deferred drop clears queue regardless of generation!
-       \* Model task g leaving activeQueueTasks now, and a new queue starting before deferred drop:
-       /\ activeQueueTasks' = activeQueueTasks \ {g}
-       /\ IF queueGen = g /\ nextQueueGen < MaxGen THEN
-            \* Suppose another enqueue races before deferred drop runs, or drop wipes new queue
-            /\ queueState' = "idle"
-            /\ pending' = 0
-          ELSE
-            \* Old deferred drop wipes a newer running queue!
-            /\ queueState' = "idle"
-            /\ pending' = 0
-       /\ UNCHANGED <<queueGen, nextQueueGen>>
-  /\ UNCHANGED <<windowOpen, tabOpen, fileExists,
-                 monState, monGen, nextMonGen, priorCap, capability, activeMonTasks, staleTaskActed>>
-
-(* Deferred drop from an already-exited old task g fires later after a new queue started *)
-MutOldGuardDeferredDrop ==
-  /\ ~FixQueueGuardGen
-  /\ queueState = "running"
-  /\ queueGen > 1
-  \* An older generation's deferred QueueGuard::drop removes the workspace entry unconditionally!
+  /\ activeQueueTasks' = activeQueueTasks \ {g}
   /\ queueState' = "idle"
   /\ pending' = 0
+  /\ pendingQueueGuards' = pendingQueueGuards \cup {g}
+  /\ UNCHANGED <<queueGen, nextQueueGen,
+                 windowOpen, tabOpen, fileExists,
+                 monState, monGen, nextMonGen, priorCap, capability, activeMonTasks, reloadingTasks, staleTaskActed>>
+
+(* Deferred QueueGuard::drop scheduled by exited task g fires later *)
+DeferredQueueGuardDrop(g) ==
+  /\ g \in pendingQueueGuards
+  /\ pendingQueueGuards' = pendingQueueGuards \ {g}
+  /\ IF queueState = "running" /\ (~FixQueueGuardGen \/ queueGen = g) THEN
+       /\ queueState' = "idle"
+       /\ pending' = 0
+     ELSE
+       UNCHANGED <<queueState, pending>>
   /\ UNCHANGED <<windowOpen, tabOpen, fileExists,
-                 monState, monGen, nextMonGen, priorCap, capability, activeMonTasks, staleTaskActed,
+                 monState, monGen, nextMonGen, priorCap, capability, activeMonTasks, reloadingTasks, staleTaskActed,
                  queueGen, nextQueueGen, activeQueueTasks>>
 
 Next ==
   \/ MonStart
   \/ MonStopManual
-  \/ \E g \in 1..MaxGen : MonPollTick(g)
+  \/ \E g \in 1..MaxGen : StartReload(g)
+  \/ \E g \in 1..MaxGen : CompleteReload(g)
   \/ FileDeleted
   \/ CloseTab
   \/ CloseWindow
   \/ QueueEnqueue
   \/ \E g \in 1..MaxGen : QueueProcessNext(g)
   \/ \E g \in 1..MaxGen : QueueTaskDroppedEarly(g)
-  \/ MutOldGuardDeferredDrop
+  \/ \E g \in 1..MaxGen : DeferredQueueGuardDrop(g)
 
 Spec == Init /\ [][Next]_vars
 

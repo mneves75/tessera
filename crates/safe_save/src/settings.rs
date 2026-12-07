@@ -390,6 +390,7 @@ impl Root {
         let path = self.path.join(rel);
         let refused = |code| Error::code(&path, code);
         let (folder, name) = self.folder_of(rel)?;
+        let _lock = FolderLock::acquire(&folder).map_err(refused)?;
         let staged = Staged::new(&folder, bytes, &path, rel, false)?;
         at(Step::Check, rel);
         match sys::lstat_at(folder.raw(), &name) {
@@ -416,7 +417,7 @@ impl Root {
             },
         }
         at(Step::Rename, rel);
-        staged.rename_observed(&name, stamp).map_err(refused)
+        staged.rename_observed(&name, stamp, rel).map_err(refused)
     }
 
     /// `bytes` as the file `rel`: a new file of the door's own in the same folder, written and
@@ -437,6 +438,7 @@ impl Root {
         let path = self.path.join(rel);
         let refused = |code| Error::code(&path, code);
         let (folder, name) = self.folder_of(rel)?;
+        let _lock = FolderLock::acquire(&folder).map_err(refused)?;
         let staged = Staged::new(&folder, bytes, &path, rel, private)?;
         at(Step::Check, rel);
         match sys::lstat_at(folder.raw(), &name) {
@@ -731,6 +733,46 @@ fn create_mode(folder: &Fd) -> std::result::Result<libc::mode_t, c_int> {
     mode
 }
 
+/// Exclusive advisory lock (`flock(LOCK_EX)`) on a settings folder descriptor so concurrent
+/// Tessera `Root` writers serialize cleanly across both `RENAME_SWAP` and `ENOTSUP` paths.
+///
+/// Single-lock + guarded-undo invariant:
+/// - Every `Root` write (`write`, `write_private`, `write_observed`) holds this lock from
+///   staging through rename/rollback, so two Tessera `Root` writers cannot race between
+///   `lstat_at`, `RENAME_SWAP`/`rename`, and any rollback.
+/// - External writers that do not take `flock` can still replace `name` at any point. On
+///   `RENAME_SWAP` rollback, `rename_observed` checks `lstat_at(folder, name)` first and only
+///   swaps back while `name` still holds our staged file's `(st_dev, st_ino)`.
+struct FolderLock<'f> {
+    folder: &'f Fd,
+}
+
+impl<'f> FolderLock<'f> {
+    fn acquire(folder: &'f Fd) -> std::result::Result<Self, c_int> {
+        loop {
+            // SAFETY: `folder` is an open directory descriptor borrowed for `Self`'s lifetime.
+            match sys::check(unsafe { libc::flock(folder.raw(), libc::LOCK_EX) }) {
+                Ok(()) => return Ok(Self { folder }),
+                Err(libc::EINTR) => continue,
+                Err(code) => return Err(code),
+            }
+        }
+    }
+}
+
+impl Drop for FolderLock<'_> {
+    fn drop(&mut self) {
+        loop {
+            // SAFETY: `self.folder` is the open descriptor locked by `acquire`; unlock on drop.
+            match sys::check(unsafe { libc::flock(self.folder.raw(), libc::LOCK_UN) }) {
+                Ok(()) => break,
+                Err(libc::EINTR) => continue,
+                Err(_) => break,
+            }
+        }
+    }
+}
+
 /// The mode a seed gives its file.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -895,6 +937,7 @@ impl<'f> Staged<'f> {
         mut self,
         name: &CStr,
         stamp: FileStamp,
+        rel: &Path,
     ) -> std::result::Result<bool, c_int> {
         let ours = NodeIdentity::of(&sys::fstat(self.fd.raw())?);
         let is_ours = |folder: c_int, entry: &CStr| {
@@ -927,6 +970,12 @@ impl<'f> Staged<'f> {
                     .as_ref()
                     .is_ok_and(|info| matches_observed(info, false));
                 if !valid {
+                    at(Step::Undoing, rel);
+                    // Guarded-undo invariant: only swap back while `name` still holds our staged
+                    // inode; if a third writer replaced `name` after our swap, leave theirs intact.
+                    if !is_ours(self.folder.raw(), name) {
+                        return Ok(false);
+                    }
                     let undone = sys::renameatx(
                         self.source(),
                         &self.name,
@@ -1039,6 +1088,8 @@ pub(crate) enum Step {
     Check,
     /// Checked; before the bytes go in by name.
     Rename,
+    /// Observed swap saw a concurrent change; before guarded rollback.
+    Undoing,
 }
 
 #[cfg(test)]
@@ -1104,5 +1155,75 @@ mod tests {
             root.read(rel, 1024).expect("concurrent v3 preserved"),
             b"concurrent-v3"
         );
+    }
+
+    #[test]
+    fn write_observed_guarded_undo_preserves_third_writer_after_swap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = std::fs::canonicalize(dir.path()).expect("canonical");
+        let root = Root::open(&base).expect("open");
+        let rel = Path::new("stylers.xml");
+
+        root.write(rel, b"v1").expect("seed v1");
+        let (_, stamp1) = root.read_with_stamp(rel, 1024).expect("read v1");
+        let path_copy = base.join(rel);
+        set_hook(Some(Box::new(move |step, hook_rel| {
+            if hook_rel != Path::new("stylers.xml") {
+                return;
+            }
+            if step == Step::Rename {
+                let tmp = path_copy.with_file_name("writer2.tmp");
+                std::fs::write(&tmp, b"concurrent-v2").expect("write tmp2");
+                std::fs::rename(&tmp, &path_copy).expect("concurrent rename2");
+            } else if step == Step::Undoing {
+                let tmp = path_copy.with_file_name("writer3.tmp");
+                std::fs::write(&tmp, b"third-writer-v3").expect("write tmp3");
+                std::fs::rename(&tmp, &path_copy).expect("concurrent rename3");
+            }
+        })));
+        let written = root.write_observed(rel, b"merged-v1", stamp1);
+        set_hook(None);
+        assert!(!written.expect("third writer detected cleanly without overwriting"));
+        assert_eq!(
+            root.read(rel, 1024).expect("third writer v3 preserved"),
+            b"third-writer-v3"
+        );
+    }
+
+    #[test]
+    fn folder_lock_serializes_concurrent_root_writes_and_observed_writes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = std::fs::canonicalize(dir.path()).expect("canonical");
+        let root1 = Root::open(&base).expect("open root1");
+        let root2 = Root::open(&base).expect("open root2");
+        let rel = Path::new("stylers.xml");
+
+        root1.write(rel, b"v1").expect("seed v1");
+        let (_, stamp1) = root1.read_with_stamp(rel, 1024).expect("read v1");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer2 = std::thread::spawn(move || {
+            rx.recv().expect("signal");
+            root2.write_observed(rel, b"merged-v1", stamp1)
+        });
+
+        let mut tx_opt = Some(tx);
+        set_hook(Some(Box::new(move |step, hook_rel| {
+            if step == Step::Rename && hook_rel == Path::new("stylers.xml") {
+                if let Some(tx) = tx_opt.take() {
+                    tx.send(()).expect("notify");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        })));
+        root1.write(rel, b"writer1-v2").expect("write v2");
+        set_hook(None);
+
+        let observed = writer2.join().expect("join").expect("observed result");
+        assert!(
+            !observed,
+            "second writer serialized behind FolderLock and saw v2"
+        );
+        assert_eq!(root1.read(rel, 1024).expect("read"), b"writer1-v2");
     }
 }

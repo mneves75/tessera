@@ -875,14 +875,14 @@ impl<'a> MarkdownParserState<'a> {
     }
 
     fn emit_inline(&mut self, inline: Inline) {
-        if let Some(list) = self.list_stack.last_mut()
+        if let Some((_, htext, _)) = self.heading.as_mut() {
+            htext.push_str(&inline.display_text());
+        } else if let Some(list) = self.list_stack.last_mut()
             && let Some(item) = list.current_item.as_mut()
         {
             push_inline(&mut item.runs, inline);
         } else if let Some((runs, _)) = self.paragraph_runs.as_mut() {
             push_inline(runs, inline);
-        } else if let Some((_, htext, _)) = self.heading.as_mut() {
-            htext.push_str(&inline.display_text());
         }
     }
 }
@@ -2471,5 +2471,30 @@ $$
                 "rasterize_math_png read and embedded local PNG file"
             );
         }
+    }
+
+    #[test]
+    fn heading_inside_list_keeps_inline_code_in_heading_and_toc() {
+        let doc = parse_markdown("- # foo `bar`");
+        assert_eq!(
+            doc.toc,
+            vec![TocEntry {
+                level: 1,
+                title: "foo bar".to_owned(),
+                line: 0,
+            }]
+        );
+        assert!(
+            doc.blocks.iter().any(|block| matches!(
+                block,
+                Block::Heading {
+                    level: 1,
+                    text,
+                    line: 0,
+                } if text == "foo bar"
+            )),
+            "expected heading block with 'foo bar', got {:?}",
+            doc.blocks
+        );
     }
 }

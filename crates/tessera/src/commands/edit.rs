@@ -3225,10 +3225,9 @@ impl Doc {
     /// top.
     fn indent_range(&mut self, top: usize, bottom: usize, forwards: bool) {
         let step = self.tab;
-        let range_start = self.start(top);
         let range_end = self.end(bottom);
-        let mut rebuilt =
-            String::with_capacity(range_end - range_start + (bottom - top + 1) * step);
+        let mut rebuilt = String::new();
+        let mut replace_start: Option<usize> = None;
         struct LineChange {
             old_start: usize,
             old_bytes: usize,
@@ -3239,13 +3238,13 @@ impl Doc {
         let mut total_delta: isize = 0;
 
         for line in top..=bottom {
-            if line > top {
-                rebuilt.push('\n');
-            }
             let line_start = self.starts[line];
             let line_end = self.end(line);
             let line_text = &self.text[line_start..line_end];
-            self.starts[line] = (line_start as isize + total_delta) as usize;
+            if !changes.is_empty() {
+                self.starts[line] = (line_start as isize + total_delta) as usize;
+                rebuilt.push('\n');
+            }
             let (old_cols, old_bytes) = indentation(line_text, step);
             let new_cols = if forwards {
                 if line_text.is_empty() {
@@ -3256,8 +3255,20 @@ impl Doc {
                 old_cols.saturating_sub(step)
             };
             if new_cols == old_cols {
-                rebuilt.push_str(line_text);
+                if !changes.is_empty() {
+                    rebuilt.push_str(line_text);
+                }
                 continue;
+            }
+            if replace_start.is_none() {
+                replace_start = Some(line_start);
+                // Do not pre-reserve `lines * step` on unindent (which only shrinks or no-ops).
+                let extra = if forwards {
+                    (bottom - line + 1).saturating_mul(step)
+                } else {
+                    0
+                };
+                rebuilt.reserve((range_end - line_start).saturating_add(extra));
             }
             let indent = create_indentation(new_cols, self);
             changes.push(LineChange {
@@ -3271,10 +3282,10 @@ impl Doc {
             rebuilt.push_str(&line_text[old_bytes..]);
         }
 
-        if changes.is_empty() {
+        let Some(replace_start) = replace_start else {
             return;
-        }
-        self.text.replace_range(range_start..range_end, &rebuilt);
+        };
+        self.text.replace_range(replace_start..range_end, &rebuilt);
         self.shift_starts_after(bottom, total_delta);
 
         let map_single = |pos: usize, other: usize| -> usize {
@@ -5329,5 +5340,26 @@ pub(super) mod tests {
         expected.sort();
         assert_eq!(sorted, expected);
         assert_eq!(undo(&editor, cx), before);
+    }
+
+    #[test]
+    fn indent_range_unindent_blank_lines_does_not_overallocate() {
+        let text = "\n".repeat(10_000);
+        let mut doc = super::Doc {
+            text: text.clone(),
+            sels: vec![(0, text.len())],
+            main: 0,
+            order: vec![0],
+            starts: std::iter::once(0)
+                .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+                .collect(),
+            tab: 256,
+            hard_tabs: false,
+            words: npp_core::char_class::WordChars::default(),
+        };
+        let last = doc.starts.len() - 1;
+        doc.indent_range(0, last, false);
+        assert_eq!(doc.text, text);
+        assert_eq!(doc.sels, vec![(0, text.len())]);
     }
 }

@@ -242,7 +242,12 @@ fn start(
                 app.update(|cx| guard.stop_now(cx));
                 return;
             };
-            if let Err(error) = reloading.await {
+            let reloaded = reloading.await;
+            if !app.update(|cx| is_generation_active(id, generation, cx)) {
+                guard.disarmed = true;
+                return;
+            }
+            if let Err(error) = reloaded {
                 log::error!("monitoring {}: {error:#}", path.display());
                 continue;
             }

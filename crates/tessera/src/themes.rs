@@ -257,18 +257,22 @@ fn upgrade_stylers_from_model_with(root: &Root, before_write: impl FnOnce()) {
     before_write();
     let backup_name = format!("{STYLERS}.bak-{date}");
     let backup_rel = Path::new(&backup_name);
-    let prior_backup = root.file_stamp(backup_rel).ok();
-    if let Err(error) = root.write_private(backup_rel, &user_bytes) {
-        log::error!("stylers.xml backup failed ({error}); leaving stylers.xml untouched");
-        return;
-    }
+    let created_backup_stamp = match root.seed_private(backup_rel, &user_bytes) {
+        Ok(door::Seeded::Written) => root
+            .read_with_stamp(backup_rel, MAX_FILE_BYTES)
+            .ok()
+            .and_then(|(bytes, stamp)| (bytes == user_bytes).then_some(stamp)),
+        Ok(door::Seeded::Kept) => None,
+        Err(error) => {
+            log::error!("stylers.xml backup failed ({error}); leaving stylers.xml untouched");
+            return;
+        }
+    };
     match root.write_observed(stylers, merged.as_bytes(), stamp) {
         Ok(true) => prune_old_stylers_backups(root, &backup_name),
         Ok(false) => {
             log::warn!("stylers.xml changed concurrently; preserving newer save");
-            if prior_backup.is_none()
-                && let Ok(created_stamp) = root.file_stamp(backup_rel)
-            {
+            if let Some(created_stamp) = created_backup_stamp {
                 let _ = root.remove_observed(backup_rel, created_stamp);
             }
         }
@@ -1834,6 +1838,48 @@ pub(crate) mod tests {
         assert!(
             !folder.join(format!("stylers.xml.bak-{date}")).exists(),
             "stale backup must be removed when merge aborts"
+        );
+    }
+
+    #[test]
+    fn upgrade_stylers_from_model_never_overwrites_or_removes_existing_daily_backup() {
+        let (_dir, folder, root) = settings_root();
+        let old = concat!(
+            "<NotepadPlus modelDate=\"20200101\">\n",
+            "  <LexerStyles/>\n",
+            "  <GlobalStyles/>\n",
+            "</NotepadPlus>\n",
+        );
+        let concurrent = concat!(
+            "<NotepadPlus modelDate=\"20260525\">\n",
+            "  <LexerStyles/>\n",
+            "  <GlobalStyles>\n",
+            "    <WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"ABCDEF\" bgColor=\"123456\" />\n",
+            "  </GlobalStyles>\n",
+            "</NotepadPlus>\n",
+        );
+        let date = local_yyyymmdd().expect("local date");
+        let backup_rel = format!("stylers.xml.bak-{date}");
+        let existing_backup = "<NotepadPlus modelDate=\"20190101\"/>\n";
+        std::fs::write(folder.join("stylers.xml"), old).expect("write old stylers");
+
+        // Case 1: daily backup appears concurrently (e.g. published by another writer) before
+        // seed_private + write_observed abort; it must be neither overwritten nor removed.
+        upgrade_stylers_from_model_with(&root, || {
+            root.write_private(Path::new(&backup_rel), existing_backup.as_bytes())
+                .expect("concurrent backup");
+            root.write(Path::new(STYLERS), concurrent.as_bytes())
+                .expect("concurrent stylers");
+        });
+
+        assert_eq!(
+            std::fs::read_to_string(folder.join("stylers.xml")).expect("read stylers"),
+            concurrent
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.join(&backup_rel)).expect("read backup"),
+            existing_backup,
+            "existing daily backup must never be overwritten or removed on abort"
         );
     }
 }

@@ -44,7 +44,14 @@ pub fn apply_transform(input: &str, transform: TextTransform) -> String {
             let kept: Vec<&str> = input.lines().filter(|line| seen.insert(*line)).collect();
             join_preserving_nl(&kept, trailing_nl)
         }
-        TextTransform::RemoveEmptyLines => transform_text(input, TransformOp::RemoveBlankLines),
+        TextTransform::RemoveEmptyLines => {
+            let trailing_nl = input.ends_with('\n');
+            let kept: Vec<&str> = input
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .collect();
+            join_preserving_nl(&kept, trailing_nl)
+        }
         TextTransform::TrimTrailingSpaces => {
             transform_text(input, TransformOp::StripTrailingWhitespace)
         }
@@ -177,6 +184,10 @@ mod tests {
         assert_eq!(
             apply_transform("a\n\nb\n", TextTransform::RemoveEmptyLines),
             "a\nb\n"
+        );
+        assert_eq!(
+            apply_transform("a\n \t", TextTransform::RemoveEmptyLines),
+            "a"
         );
         assert_eq!(
             apply_transform("a  \nb\t\n", TextTransform::TrimTrailingSpaces),

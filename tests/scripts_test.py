@@ -556,6 +556,29 @@ mv() {
             self.assertEqual(lines[test_start], f"test-start:{build / 'cargo-target'}")
             self.assertEqual(lines[release_start], f"release-start:{build / 'cargo-target-release'}")
 
+    def test_init_app_release_checks_apply_nice_and_job_cap(self):
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            pinned_rustc(root)
+            env = dict(os.environ)
+            env["PATH"] = str(root / "bin") + os.pathsep + env["PATH"]
+            env["TESSERA_BUILD_ROOT"] = str(root / "build")
+            env["INIT_RELEASE_JOBS"] = "3"
+            plan = subprocess.run(
+                ["/bin/zsh", str(REPO / "init.sh"), "--app", "--print-plan"],
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(plan.returncode, 0, plan.stderr)
+            lines = {
+                line.split()[0]: line
+                for line in plan.stdout.splitlines()
+                if not line.startswith(("results ", "env "))
+            }
+            for name in ("release-build", "app"):
+                self.assertIn(name, lines, plan.stdout)
+                self.assertIn("CARGO_BUILD_JOBS=3", lines[name])
+                self.assertIn("nice -n 15", lines[name])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

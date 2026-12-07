@@ -44,8 +44,11 @@ struct Parsed {
     /// The root's label, the file name; `None` when the document's language has no parser
     /// (panel:288-297: no root is added).
     root: Option<String>,
-    /// The tree in Notepad++'s unsorted order, by position.
+    /// The tree in Notepad++'s original parse order (NOT pre-sorted by position), so stable
+    /// name sorting preserves parse order for equal-name items.
     tree: Arc<Vec<Item>>,
+    /// The same tree pre-sorted by position for fast O(1) unsorted display.
+    by_pos: Arc<Vec<Item>>,
     /// Byte offset of each line's start, for `markEntry`.
     line_starts: Vec<usize>,
     /// The parse ran out of its budget (FL-RUN-6): the root shows, with no entries.
@@ -260,7 +263,7 @@ impl FunctionListPanel {
 
     fn compute_shown(&self, search: &str) -> Arc<Vec<Item>> {
         if search.is_empty() && !self.sorted {
-            return Arc::clone(&self.parsed.tree);
+            return Arc::clone(&self.parsed.by_pos);
         }
         let mut items = if search.is_empty() {
             (*self.parsed.tree).clone()
@@ -614,18 +617,20 @@ fn parse_document(
         cancel: Some(cancel),
         ..fl::Budget::default()
     };
-    let (tree, stopped) = match fl::parse(&rules, text, &budget) {
+    let (tree, by_pos, stopped) = match fl::parse(&rules, text, &budget) {
         Ok(found) => {
-            let mut tree = fl::build_tree(&found);
-            fl::sort_by_position(&mut tree);
-            (tree, false)
+            let tree = fl::build_tree(&found);
+            let mut by_pos = tree.clone();
+            fl::sort_by_position(&mut by_pos);
+            (tree, by_pos, false)
         }
         Err(fl::Stopped::Cancelled) => return None,
-        Err(fl::Stopped::OverBudget) => (Vec::new(), true),
+        Err(fl::Stopped::OverBudget) => (Vec::new(), Vec::new(), true),
     };
     Some(Parsed {
         root: Some(name.to_owned()),
         tree: Arc::new(tree),
+        by_pos: Arc::new(by_pos),
         line_starts,
         stopped,
     })
@@ -1388,5 +1393,65 @@ mod tests {
         .expect("parsed");
         let labels: Vec<&str> = parsed.tree.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels, ["hello", "world"]);
+    }
+
+    #[gpui::test]
+    async fn name_sort_preserves_original_parse_order_for_equal_names(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_folder, _path, window, _buffer) =
+            crate::tests::one_document("test.py", b"pass\n", cx).await;
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("workspace");
+        let panel = workspace
+            .read_with(cx, |w, cx| w.panel::<FunctionListPanel>(cx))
+            .expect("panel");
+        panel.update(cx, |p, cx| {
+            let item_first = Item {
+                label: "dup".to_owned(),
+                pos: Some(200),
+                children: Vec::new(),
+                leaf: true,
+            };
+            let item_second = Item {
+                label: "dup".to_owned(),
+                pos: Some(10),
+                children: Vec::new(),
+                leaf: true,
+            };
+            let tree = vec![item_first, item_second];
+            let mut by_pos = tree.clone();
+            fl::sort_by_position(&mut by_pos);
+            p.parsed = Parsed {
+                root: Some("test.py".to_owned()),
+                tree: Arc::new(tree),
+                by_pos: Arc::new(by_pos),
+                line_starts: vec![0, 50, 150, 250],
+                stopped: false,
+            };
+            p.sorted = false;
+            p.shown_cache = None;
+            cx.notify();
+        });
+
+        // Unsorted displays by position: pos 10 before pos 200.
+        let unsorted_positions: Vec<Option<usize>> =
+            panel.read_with(cx, |p, cx| p.shown(cx).iter().map(|i| i.pos).collect());
+        assert_eq!(unsorted_positions, vec![Some(10), Some(200)]);
+
+        // Sorted by name preserves original parse order for equal-name items: pos 200 before pos 10.
+        panel.update(cx, |p, cx| {
+            p.sorted = true;
+            p.shown_cache = None;
+            cx.notify();
+        });
+        let sorted_positions: Vec<Option<usize>> =
+            panel.read_with(cx, |p, cx| p.shown(cx).iter().map(|i| i.pos).collect());
+        assert_eq!(
+            sorted_positions,
+            vec![Some(200), Some(10)],
+            "equal-name items must preserve original parse order when sorted by name"
+        );
     }
 }
