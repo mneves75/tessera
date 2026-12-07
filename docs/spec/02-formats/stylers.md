@@ -12,7 +12,10 @@ keep and the macOS adaptations. Every rule below is unverified until its fixture
 
 Scope of M4a: Tessera reads the pristine `stylers.model.xml` and `themes/DarkModeDefault.xml`
 shipped in the app bundle. A user's `<settings>/stylers.xml`, other themes, the model-to-user
-merge (`updateFromModelXml`, `Parameters.cpp:2195`), the Style Configurator and any write are M4.
+merge (`updateFromModelXml`, `Parameters.cpp:2195`, implemented via
+`npp_core::formats::stylers::merge_stylers_from_model` and applied on startup in `themes::load`
+with `<name>.bak-<YYYYMMDD>` backup through `safe_save::settings::Root`), the Style Configurator
+and any write are M4.
 
 ## Schema (as v8.9.9 ships it)
 
