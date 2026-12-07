@@ -523,8 +523,9 @@ fn flush_block(svg: &mut SvgBuilder<'_>, st: &mut ParseState) {
         return;
     }
 
-    let indent =
+    let raw_indent =
         (st.quote_depth as f32) * 16.0 + (st.list_stack.len().saturating_sub(1) as f32) * 18.0;
+    let indent = raw_indent.min((CONTENT_WIDTH - 80.0).max(0.0));
     let x = svg.left_x + indent;
     let max_w = (CONTENT_WIDTH - indent).max(80.0);
 
@@ -667,8 +668,15 @@ fn render_wrapped_segs(
             } => {
                 let mut rest = text.as_str();
                 while !rest.is_empty() {
-                    let avail_w = (x + max_w - cursor_x).max(40.0);
+                    let remaining_w = x + max_w - cursor_x;
                     let char_w = size * if *mono { 0.60 } else { 0.52 };
+                    if cursor_x > x && remaining_w < char_w {
+                        svg.y += line_h;
+                        cursor_x = x;
+                        line_h = leading;
+                        continue;
+                    }
+                    let avail_w = remaining_w.max(char_w);
                     let max_chars = (avail_w / char_w).floor().max(1.0) as usize;
                     let (chunk, next) = take_wrapped_chunk(rest, max_chars, cursor_x > x);
                     if chunk.is_empty() && cursor_x > x {
@@ -853,22 +861,50 @@ mod tests {
     fn wide_inline_math_scales_to_fit_png_canvas() {
         let math = MathRenderer::start();
         let terms: Vec<String> = (1..=30).map(|i| format!("x_{{{i}}}")).collect();
-        let md = format!("Formula: ${} = 0$.\n", terms.join(" + "));
-        let svg = render_svg(&md, "Wide Math", Some(&math));
-        let inner_svg = svg
-            .elements
-            .split("<svg ")
-            .nth(1)
-            .expect("embedded inline math <svg>");
-        let width: f32 = inner_svg
-            .split("width=\"")
-            .nth(1)
-            .and_then(|rest| rest.split('"').next())
-            .and_then(|w| w.parse().ok())
-            .expect("inline math svg width");
-        assert!(
-            width <= CONTENT_WIDTH + 0.5,
-            "wide inline math width {width} exceeded canvas content width {CONTENT_WIDTH}"
-        );
+        let right_edge = OUTER_PAD + INNER_PAD + CONTENT_WIDTH;
+
+        // Flat paragraph with trailing punctuation AND deeply nested blockquote.
+        for md in [
+            format!("Formula: ${} = 0$.\n", terms.join(" + ")),
+            format!("{}Formula: ${} = 0$.\n", "> ".repeat(40), terms.join(" + ")),
+        ] {
+            let svg = render_svg(&md, "Wide Math", Some(&math));
+            let inner_svg = svg
+                .elements
+                .split("<svg ")
+                .nth(1)
+                .expect("embedded inline math <svg>");
+            let math_x: f32 = inner_svg
+                .split("x=\"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .and_then(|v| v.parse().ok())
+                .expect("inline math svg x");
+            let width: f32 = inner_svg
+                .split("width=\"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .and_then(|w| w.parse().ok())
+                .expect("inline math svg width");
+            assert!(
+                math_x + width <= right_edge + 0.5,
+                "wide inline math right edge ({math_x} + {width}) exceeded {right_edge}"
+            );
+            // Trailing text after the full-width formula must also stay within the content edge.
+            if let Some(after_math) = svg.elements.split("</svg>").nth(1) {
+                for text_el in after_math.split("<text ").skip(1) {
+                    let text_x: f32 = text_el
+                        .split("x=\"")
+                        .nth(1)
+                        .and_then(|rest| rest.split('"').next())
+                        .and_then(|v| v.parse().ok())
+                        .expect("trailing text x");
+                    assert!(
+                        text_x < right_edge,
+                        "trailing text started past right edge: {text_x} >= {right_edge}"
+                    );
+                }
+            }
+        }
     }
 }

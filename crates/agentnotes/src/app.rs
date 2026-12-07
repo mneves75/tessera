@@ -728,6 +728,23 @@ fn pick_vault(cx: &mut App) {
             Ok(Ok(_)) | Err(_) => return,
             Ok(Err(error)) => {
                 log::error!("o seletor de pastas falhou: {error:#}");
+                cx.update(|cx| {
+                    if let Some(window) = cx
+                        .active_window()
+                        .or_else(|| cx.windows().into_iter().next())
+                        .and_then(|w| w.downcast::<workspace::MultiWorkspace>())
+                    {
+                        let _ = window.update(cx, |multi, _, cx| {
+                            multi.workspace().clone().update(cx, |workspace, cx| {
+                                show_notice(
+                                    workspace,
+                                    format!("Não foi possível abrir o seletor de pastas: {error}"),
+                                    cx,
+                                );
+                            });
+                        });
+                    }
+                });
                 return;
             }
         };
@@ -2248,12 +2265,23 @@ pub(crate) mod tests {
     }
 
     /// Dispatching `AbrirPreVisualizacao` opens a split preview beside the editor and toggles it
-    /// closed on a second dispatch instead of duplicating panes or showing a missing-note notice.
+    /// closed on a second dispatch instead of duplicating panes or showing a missing-note notice,
+    /// reactivating and focusing the bound editor even when another tab became active in the
+    /// source pane.
     #[gpui::test]
     async fn preview_action_toggles_rich_preview_without_duplicating_panes(
         cx: &mut TestAppContext,
     ) {
-        let mut opened = open_one_note(cx, "# Título\n\nTexto $E = mc^2$.\n").await;
+        let mut opened = open_note_with(
+            cx,
+            "# Título\n\nTexto $E = mc^2$.\n",
+            &[("Segunda.md", "# Segunda\n")],
+        )
+        .await;
+        let bound_id = opened.editor.entity_id();
+        let vault = opened.note.parent().expect("vault").to_path_buf();
+        let segunda = vault.join("Segunda.md");
+
         opened.cx.dispatch_action(AbrirPreVisualizacao);
         assert!(wait_until(&mut opened.cx, |cx| {
             opened.workspace.read_with(cx, |ws, cx| {
@@ -2267,9 +2295,52 @@ pub(crate) mod tests {
             })
         }));
 
+        // Switch the source pane to a different note (`Segunda.md`), then refocus the preview pane
+        // so closing via `AbrirPreVisualizacao` proves bound-editor tab restoration rather than
+        // generic pane fallback.
+        let source_pane = opened.workspace.read_with(&opened.cx, |ws, cx| {
+            ws.panes()
+                .iter()
+                .find(|pane| pane.read(cx).index_for_item(&opened.editor).is_some())
+                .cloned()
+                .expect("source pane")
+        });
+        let preview_pane = opened.workspace.read_with(&opened.cx, |ws, cx| {
+            ws.panes()
+                .iter()
+                .find(|pane| {
+                    pane.read(cx)
+                        .items_of_type::<crate::preview::NotePreviewView>()
+                        .next()
+                        .is_some()
+                })
+                .cloned()
+                .expect("preview pane")
+        });
+        let open_second = opened.cx.update(|window, cx| {
+            source_pane.update(cx, |pane, cx| pane.focus_active_item(window, cx));
+            opened.workspace.update(cx, |ws, cx| {
+                ws.open_abs_path(segunda.clone(), OpenOptions::default(), window, cx)
+            })
+        });
+        open_second.await.expect("open Segunda.md");
+        opened.cx.run_until_parked();
+        assert_ne!(
+            source_pane.read_with(&opened.cx, |pane, _cx| {
+                pane.active_item()
+                    .and_then(|item| item.downcast::<Editor>())
+                    .map(|ed| ed.entity_id())
+            }),
+            Some(bound_id),
+            "Segunda.md should now be active in the source pane"
+        );
+        opened.cx.update(|window, cx| {
+            preview_pane.update(cx, |pane, cx| pane.focus_active_item(window, cx));
+        });
+        opened.cx.run_until_parked();
+
         // Dispatching again while preview is active toggles it closed, keeps one pane, and
-        // activates and focuses the bound editor.
-        let bound_id = opened.editor.entity_id();
+        // reactivates and focuses the bound editor (`Primeira.md`, not `Segunda.md`).
         opened.cx.dispatch_action(AbrirPreVisualizacao);
         assert!(wait_until(&mut opened.cx, |cx| {
             opened.workspace.read_with(cx, |ws, cx| {

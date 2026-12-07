@@ -13,7 +13,7 @@ The product name never contains "Notepad++" (a trademark).
 
 ## Release status (`1.0.0-beta.4`)
 
-Tessera and Agents Notes are preparing for public `1.0.0-beta.4` release. Compatibility with
+Tessera and Agents Notes are at public beta **`1.0.0-beta.4`**. Compatibility with
 *Notepad++ v8.9.9* formats is the product contract and is strictly preserved; internal crate
 interfaces may evolve cleanly when all workspace callers are migrated together.
 

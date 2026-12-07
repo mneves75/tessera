@@ -2,17 +2,21 @@
 //! formatting, text tools, export, view, and window actions.
 
 use editor::actions as editor_actions;
-use gpui::{Action, Menu, MenuItem, OsAction, SystemMenuType};
+#[cfg(target_os = "macos")]
+use gpui::SystemMenuType;
+use gpui::{Action, Menu, MenuItem, OsAction};
 use workspace::{Save, pane};
 
+#[cfg(target_os = "macos")]
+use crate::app::{MostrarTudo, Ocultar, OcultarOutros};
 use crate::{
     app::{
         AbrirAjustes, AbrirPasta, AbrirPreVisualizacao, AbrirSlides, AlternarAgente,
         AlternarBiblioteca, AlternarMapa, AlternarTarefa, AmpliarJanela, AspasTipograficas,
         ExportarHtml, ExportarPdf, ExportarPng, FormatarBlocoCodigo, FormatarCitacao,
         FormatarCodigoInline, FormatarItalico, FormatarLink, FormatarNegrito, FormatarRiscado,
-        Maiusculas, MinimizarJanela, Minusculas, MostrarTudo, Ocultar, OcultarOutros,
-        OrdenarLinhas, RemoverLinhasDuplicadas, Sair, VerVersoes,
+        Maiusculas, MinimizarJanela, Minusculas, OrdenarLinhas, RemoverLinhasDuplicadas, Sair,
+        VerVersoes,
     },
     library::NovaNota,
 };
@@ -29,18 +33,20 @@ fn item(name: &'static str, action: Box<dyn Action>, os_action: Option<OsAction>
 
 /// Builds the full Agents Notes menu bar in pt-BR.
 pub fn app_menus() -> Vec<Menu> {
+    let mut app_items = vec![item("Ajustes…", Box::new(AbrirAjustes), None)];
+    #[cfg(target_os = "macos")]
+    {
+        app_items.push(MenuItem::separator());
+        app_items.push(MenuItem::os_submenu("Serviços", SystemMenuType::Services));
+        app_items.push(MenuItem::separator());
+        app_items.push(item("Ocultar Agents Notes", Box::new(Ocultar), None));
+        app_items.push(item("Ocultar outros", Box::new(OcultarOutros), None));
+        app_items.push(item("Mostrar tudo", Box::new(MostrarTudo), None));
+    }
+    app_items.push(MenuItem::separator());
+    app_items.push(item("Sair do Agents Notes", Box::new(Sair), None));
     vec![
-        Menu::new("Agents Notes").items([
-            item("Ajustes…", Box::new(AbrirAjustes), None),
-            MenuItem::separator(),
-            MenuItem::os_submenu("Serviços", SystemMenuType::Services),
-            MenuItem::separator(),
-            item("Ocultar Agents Notes", Box::new(Ocultar), None),
-            item("Ocultar outros", Box::new(OcultarOutros), None),
-            item("Mostrar tudo", Box::new(MostrarTudo), None),
-            MenuItem::separator(),
-            item("Sair do Agents Notes", Box::new(Sair), None),
-        ]),
+        Menu::new("Agents Notes").items(app_items),
         Menu::new("Arquivo").items([
             item("Nova nota", Box::new(NovaNota), None),
             item("Abrir pasta…", Box::new(AbrirPasta), None),
