@@ -552,7 +552,8 @@ fn flush_block(svg: &mut SvgBuilder<'_>, st: &mut ParseState) {
     };
     render_wrapped_segs(svg, &segs, x, max_w, 15.0, 23.0, color);
     if st.quote_depth > 0 && svg.y > start_y {
-        let bar_x = svg.left_x + (st.quote_depth.saturating_sub(1) as f32) * 16.0 + 4.0;
+        let raw_bar_x = svg.left_x + (st.quote_depth.saturating_sub(1) as f32) * 16.0 + 4.0;
+        let bar_x = raw_bar_x.min(x - 12.0).max(svg.left_x + 4.0);
         svg.draw_rect(
             bar_x,
             start_y,
@@ -864,9 +865,12 @@ mod tests {
         let right_edge = OUTER_PAD + INNER_PAD + CONTENT_WIDTH;
 
         // Flat paragraph with trailing punctuation AND deeply nested blockquote.
-        for md in [
-            format!("Formula: ${} = 0$.\n", terms.join(" + ")),
-            format!("{}Formula: ${} = 0$.\n", "> ".repeat(40), terms.join(" + ")),
+        for (is_quote, md) in [
+            (false, format!("Formula: ${} = 0$.\n", terms.join(" + "))),
+            (
+                true,
+                format!("{}Formula: ${} = 0$.\n", "> ".repeat(40), terms.join(" + ")),
+            ),
         ] {
             let svg = render_svg(&md, "Wide Math", Some(&math));
             let inner_svg = svg
@@ -880,6 +884,12 @@ mod tests {
                 .and_then(|rest| rest.split('"').next())
                 .and_then(|v| v.parse().ok())
                 .expect("inline math svg x");
+            let math_y: f32 = inner_svg
+                .split("y=\"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .and_then(|v| v.parse().ok())
+                .expect("inline math svg y");
             let width: f32 = inner_svg
                 .split("width=\"")
                 .nth(1)
@@ -890,21 +900,59 @@ mod tests {
                 math_x + width <= right_edge + 0.5,
                 "wide inline math right edge ({math_x} + {width}) exceeded {right_edge}"
             );
-            // Trailing text after the full-width formula must also stay within the content edge.
-            if let Some(after_math) = svg.elements.split("</svg>").nth(1) {
-                for text_el in after_math.split("<text ").skip(1) {
-                    let text_x: f32 = text_el
-                        .split("x=\"")
-                        .nth(1)
-                        .and_then(|rest| rest.split('"').next())
-                        .and_then(|v| v.parse().ok())
-                        .expect("trailing text x");
+            if is_quote {
+                let quote_rect = svg
+                    .elements
+                    .rsplit("<rect ")
+                    .next()
+                    .expect("blockquote rule <rect>");
+                let bar_x: f32 = quote_rect
+                    .split("x=\"")
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').next())
+                    .and_then(|v| v.parse().ok())
+                    .expect("quote bar x");
+                assert!(
+                    bar_x + 3.0 < math_x,
+                    "blockquote rule ({bar_x} + 3) overlapped formula at x={math_x}"
+                );
+            }
+            // Trailing period after the full-width formula must be present and wrapped below it.
+            let after_math = svg
+                .elements
+                .split("</svg>")
+                .nth(1)
+                .expect("elements after inline math");
+            let mut found_period = false;
+            for text_el in after_math.split("<text ").skip(1) {
+                let text_x: f32 = text_el
+                    .split("x=\"")
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').next())
+                    .and_then(|v| v.parse().ok())
+                    .expect("trailing text x");
+                let text_y: f32 = text_el
+                    .split("y=\"")
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').next())
+                    .and_then(|v| v.parse().ok())
+                    .expect("trailing text y");
+                assert!(
+                    text_x < right_edge,
+                    "trailing text started past right edge: {text_x} >= {right_edge}"
+                );
+                if text_el.contains(">.</text>") {
+                    found_period = true;
                     assert!(
-                        text_x < right_edge,
-                        "trailing text started past right edge: {text_x} >= {right_edge}"
+                        text_y > math_y,
+                        "trailing period baseline {text_y} did not wrap below formula y={math_y}"
                     );
                 }
             }
+            assert!(
+                found_period,
+                "expected trailing '.' <text> after wide inline math"
+            );
         }
     }
 }
