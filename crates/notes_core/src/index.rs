@@ -64,6 +64,14 @@ fn insert_sorted(list: &mut Vec<usize>, id: usize) {
     }
 }
 
+fn insert_sorted_map(map: &mut HashMap<String, Vec<usize>>, key: &str, id: usize) {
+    if let Some(list) = map.get_mut(key) {
+        insert_sorted(list, id);
+    } else {
+        map.insert(key.to_owned(), vec![id]);
+    }
+}
+
 fn remove_sorted(map: &mut HashMap<String, Vec<usize>>, key: &str, id: usize) {
     if let Some(list) = map.get_mut(key) {
         if let Ok(at) = list.binary_search(&id) {
@@ -148,39 +156,40 @@ impl Index {
         self.entry_by_path(path).map(|entry| &entry.note)
     }
 
+    fn find_modified(&self, id: usize, old_note: &Note) -> Option<usize> {
+        self.by_modified
+            .binary_search_by(|&(other, _)| {
+                let other_note = if other == id {
+                    old_note
+                } else {
+                    &self.slots[other].as_ref().expect("slot occupied").note
+                };
+                cmp_recency(other_note, old_note)
+            })
+            .ok()
+    }
+
     fn deindex(&mut self, id: usize, old: &Entry) {
         remove_sorted(&mut self.by_title, &old.title_key, id);
         for link in &old.links {
             remove_sorted(&mut self.by_link, link, id);
         }
-        if let Some(pos) = self.by_modified.iter().position(|&(item, _)| item == id) {
+        if let Some(pos) = self.find_modified(id, &old.note) {
             self.by_modified.remove(pos);
         }
     }
 
     fn index_slot(&mut self, id: usize) {
-        let (title_key, links, sig, note_modified, note_path) = {
-            let entry = self.slots[id].as_ref().expect("slot occupied");
-            (
-                entry.title_key.clone(),
-                entry.links.clone(),
-                entry.sig,
-                entry.note.modified,
-                entry.note.path.clone(),
-            )
-        };
-        insert_sorted(self.by_title.entry(title_key).or_default(), id);
-        for link in links {
-            insert_sorted(self.by_link.entry(link).or_default(), id);
+        let entry = self.slots[id].as_ref().expect("slot occupied");
+        insert_sorted_map(&mut self.by_title, &entry.title_key, id);
+        for link in &entry.links {
+            insert_sorted_map(&mut self.by_link, link, id);
         }
         let at = self.by_modified.partition_point(|&(other, _)| {
             let other_note = &self.slots[other].as_ref().expect("slot occupied").note;
-            Reverse(other_note.modified)
-                .cmp(&Reverse(note_modified))
-                .then_with(|| other_note.path.cmp(&note_path))
-                .is_lt()
+            cmp_recency(other_note, &entry.note).is_lt()
         });
-        self.by_modified.insert(at, (id, sig));
+        self.by_modified.insert(at, (id, entry.sig));
     }
 
     fn remove_path(&mut self, path: &str) -> bool {
@@ -205,33 +214,45 @@ impl Index {
                     let new = self.slots[id].as_ref().expect("slot occupied");
                     if old.title_key != new.title_key {
                         remove_sorted(&mut self.by_title, &old.title_key, id);
-                        insert_sorted(self.by_title.entry(new.title_key.clone()).or_default(), id);
+                        insert_sorted_map(&mut self.by_title, &new.title_key, id);
                     }
                     if old.links != new.links {
                         for link in &old.links {
                             remove_sorted(&mut self.by_link, link, id);
                         }
                         for link in &new.links {
-                            insert_sorted(self.by_link.entry(link.clone()).or_default(), id);
+                            insert_sorted_map(&mut self.by_link, link, id);
                         }
                     }
-                    if let Some(pos) = self.by_modified.iter().position(|&(item, _)| item == id) {
-                        if old.note.modified == new.note.modified {
-                            self.by_modified[pos].1 = new.sig;
-                        } else {
-                            let sig = new.sig;
-                            let modified = new.note.modified;
-                            let note_path = &new.note.path;
-                            self.by_modified.remove(pos);
-                            let at = self.by_modified.partition_point(|&(other, _)| {
-                                let other_note =
-                                    &self.slots[other].as_ref().expect("slot occupied").note;
-                                Reverse(other_note.modified)
-                                    .cmp(&Reverse(modified))
-                                    .then_with(|| other_note.path.cmp(note_path))
-                                    .is_lt()
-                            });
-                            self.by_modified.insert(at, (id, sig));
+                    if let Some(pos) = self.find_modified(id, &old.note) {
+                        let sig = self.slots[id].as_ref().expect("slot occupied").sig;
+                        let new_note = &self.slots[id].as_ref().expect("slot occupied").note;
+                        match cmp_recency(new_note, &old.note) {
+                            std::cmp::Ordering::Equal => {
+                                self.by_modified[pos].1 = sig;
+                            }
+                            std::cmp::Ordering::Less => {
+                                let at = self.by_modified[..pos].partition_point(|&(other, _)| {
+                                    let other_note =
+                                        &self.slots[other].as_ref().expect("slot occupied").note;
+                                    cmp_recency(other_note, new_note).is_lt()
+                                });
+                                self.by_modified.copy_within(at..pos, at + 1);
+                                self.by_modified[at] = (id, sig);
+                            }
+                            std::cmp::Ordering::Greater => {
+                                let rel =
+                                    self.by_modified[pos + 1..].partition_point(|&(other, _)| {
+                                        let other_note = &self.slots[other]
+                                            .as_ref()
+                                            .expect("slot occupied")
+                                            .note;
+                                        cmp_recency(other_note, new_note).is_lt()
+                                    });
+                                let at = pos + rel;
+                                self.by_modified.copy_within(pos + 1..=at, pos);
+                                self.by_modified[at] = (id, sig);
+                            }
                         }
                     }
                     Ok(Refresh::Updated)
