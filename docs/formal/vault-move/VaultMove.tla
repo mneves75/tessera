@@ -13,10 +13,12 @@
 EXTENDS Naturals
 
 CONSTANTS
-  FixPreCheck,   \* move_note checks destination before NoteMove::cover (Residual 25)
-  FixRollback,   \* NoteMove::abort removes newly added destination on move failure
-  AllowFsFail,   \* move_bound / restore_trashed may fail (e.g. FileChangedOnDisk)
-  Mut            \* "none" | "noLock" | "noPreCover"
+  FixPreCheck,     \* move_note checks destination before NoteMove::cover (Residual 25)
+  FixRollback,     \* NoteMove::abort removes newly added destination on move failure
+  FixDurableCover, \* V9-1: NoteMove::cover/exclude use save_locked_durably
+  AllowFsFail,     \* move_bound / restore_trashed may fail (e.g. FileChangedOnDisk)
+  AllowSyncFail,   \* agent-exclude.json folder fsync may fail (V9-1)
+  Mut              \* "none" | "noLock" | "noPreCover"
 
 Places == {"A", "B", "Trash"}
 NoteVals == {"none", "exclNote", "otherNote"}
@@ -25,7 +27,9 @@ VARIABLES
   vaultLock,      \* "none" | "move" | "snap"
   slots,          \* [Places -> NoteVals]
   excludeList,    \* SUBSET {"A", "B"}
+  durableExcl,    \* SUBSET {"A", "B"} confirmed on disk by folder fsync
   trashWasExcl,   \* whether the note in Trash was excluded when trashed
+  crashed,        \* power cut happened after an operation
   \* NoteMove state
   moveOp,         \* "idle" | "rename" | "trash" | "restore"
   movePhase,      \* "idle" | "locked" | "checked" | "covered" | "moved" | "fsFailed"
@@ -38,15 +42,17 @@ VARIABLES
   leakedExcluded, \* an excluded note entered a snapshot
   movedWhileBusy  \* move proceeded while snapshot held VaultLock
 
-vars == <<vaultLock, slots, excludeList, trashWasExcl, moveOp, movePhase,
-          moveExcluded, addedB, snapPhase, snapExcl, leakedExcluded,
-          movedWhileBusy>>
+vars == <<vaultLock, slots, excludeList, durableExcl, trashWasExcl, crashed,
+          moveOp, movePhase, moveExcluded, addedB, snapPhase, snapExcl,
+          leakedExcluded, movedWhileBusy>>
 
 TypeOK ==
   /\ vaultLock \in {"none", "move", "snap"}
   /\ slots \in [Places -> NoteVals]
   /\ excludeList \subseteq {"A", "B"}
+  /\ durableExcl \subseteq {"A", "B"}
   /\ trashWasExcl \in BOOLEAN
+  /\ crashed \in BOOLEAN
   /\ moveOp \in {"idle", "rename", "trash", "restore"}
   /\ movePhase \in {"idle", "locked", "checked", "covered", "moved", "fsFailed"}
   /\ moveExcluded \in BOOLEAN
@@ -61,7 +67,9 @@ Init ==
   /\ slots \in {[A |-> "exclNote", B |-> "otherNote", Trash |-> "none"],
                 [A |-> "exclNote", B |-> "none", Trash |-> "none"]}
   /\ excludeList = {"A"}
+  /\ durableExcl = {"A"}
   /\ trashWasExcl = FALSE
+  /\ crashed = FALSE
   /\ moveOp = "idle"
   /\ movePhase = "idle"
   /\ moveExcluded = FALSE
@@ -84,7 +92,7 @@ MoveBeginRename ==
   /\ movePhase' = "locked"
   /\ moveExcluded' = ("A" \in excludeList)
   /\ addedB' = FALSE
-  /\ UNCHANGED <<slots, excludeList, trashWasExcl, snapPhase, snapExcl, leakedExcluded>>
+  /\ UNCHANGED <<slots, excludeList, durableExcl, trashWasExcl, crashed, snapPhase, snapExcl, leakedExcluded>>
 
 MoveBeginTrash ==
   /\ movePhase = "idle"
@@ -96,7 +104,7 @@ MoveBeginTrash ==
   /\ movePhase' = "locked"
   /\ moveExcluded' = ("A" \in excludeList)
   /\ addedB' = FALSE
-  /\ UNCHANGED <<slots, excludeList, trashWasExcl, snapPhase, snapExcl, leakedExcluded>>
+  /\ UNCHANGED <<slots, excludeList, durableExcl, trashWasExcl, crashed, snapPhase, snapExcl, leakedExcluded>>
 
 MoveBeginRestore ==
   /\ movePhase = "idle"
@@ -108,7 +116,7 @@ MoveBeginRestore ==
   /\ movePhase' = "locked"
   /\ moveExcluded' = TRUE   \* restore always excludes destination
   /\ addedB' = FALSE
-  /\ UNCHANGED <<slots, excludeList, trashWasExcl, snapPhase, snapExcl, leakedExcluded>>
+  /\ UNCHANGED <<slots, excludeList, durableExcl, trashWasExcl, crashed, snapPhase, snapExcl, leakedExcluded>>
 
 (* Destination pre-check (`ops.rs:366-370` for restore, FixPreCheck for move_note) *)
 MoveCheckDest ==
@@ -124,27 +132,51 @@ MoveCheckDest ==
      ELSE
        /\ movePhase' = "checked"
        /\ UNCHANGED <<vaultLock, moveOp, moveExcluded, addedB>>
-  /\ UNCHANGED <<slots, excludeList, trashWasExcl, snapPhase, snapExcl,
+  /\ UNCHANGED <<slots, excludeList, durableExcl, trashWasExcl, crashed, snapPhase, snapExcl,
                  leakedExcluded, movedWhileBusy>>
 
-(* NoteMove::cover / NoteMove::exclude (`meta.rs:130-152`)                *)
+(* NoteMove::cover / NoteMove::exclude (`meta.rs:152-206`)                *)
 MoveCover ==
   /\ movePhase = "checked"
   /\ moveOp \in {"rename", "restore"}
   /\ IF Mut = "noPreCover" THEN
        \* Mut: skips pre-cover before the filesystem move
        /\ movePhase' = "covered"
-       /\ UNCHANGED <<excludeList, addedB, vaultLock, moveOp, moveExcluded>>
+       /\ UNCHANGED <<excludeList, durableExcl, addedB, vaultLock, moveOp, moveExcluded>>
      ELSE IF ~moveExcluded \/ ("B" \in excludeList) THEN
        /\ movePhase' = "covered"
        /\ addedB' = FALSE
-       /\ UNCHANGED <<excludeList, vaultLock, moveOp, moveExcluded>>
+       /\ UNCHANGED <<excludeList, durableExcl, vaultLock, moveOp, moveExcluded>>
      ELSE
        /\ excludeList' = excludeList \cup {"B"}
+       /\ durableExcl' = durableExcl \cup {"B"}
        /\ addedB' = TRUE
        /\ movePhase' = "covered"
        /\ UNCHANGED <<vaultLock, moveOp, moveExcluded>>
-  /\ UNCHANGED <<slots, trashWasExcl, snapPhase, snapExcl, leakedExcluded, movedWhileBusy>>
+  /\ UNCHANGED <<slots, trashWasExcl, crashed, snapPhase, snapExcl, leakedExcluded, movedWhileBusy>>
+
+(* V9-1: folder fsync fails during cover/exclude (`MetaError::Unsynced`). *)
+MoveCoverUnsynced ==
+  /\ AllowSyncFail
+  /\ movePhase = "checked"
+  /\ moveOp \in {"rename", "restore"}
+  /\ Mut # "noPreCover"
+  /\ moveExcluded /\ "B" \notin excludeList
+  /\ IF FixDurableCover THEN
+       \* save_locked_durably returns MetaError::Unsynced, removes "B", refuses move before MoveFsOk
+       /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "none"
+       /\ moveOp' = "idle"
+       /\ movePhase' = "idle"
+       /\ moveExcluded' = FALSE
+       /\ addedB' = FALSE
+       /\ UNCHANGED <<excludeList, durableExcl>>
+     ELSE
+       \* V9-1 bug: old save_locked ignores FolderSync failure; move proceeds without durable list
+       /\ excludeList' = excludeList \cup {"B"}
+       /\ addedB' = TRUE
+       /\ movePhase' = "covered"
+       /\ UNCHANGED <<vaultLock, moveOp, moveExcluded, durableExcl>>
+  /\ UNCHANGED <<slots, trashWasExcl, crashed, snapPhase, snapExcl, leakedExcluded, movedWhileBusy>>
 
 MoveCoverFail ==
   /\ movePhase = "checked"
@@ -157,7 +189,7 @@ MoveCoverFail ==
   /\ movePhase' = "idle"
   /\ moveExcluded' = FALSE
   /\ addedB' = FALSE
-  /\ UNCHANGED <<slots, excludeList, trashWasExcl, snapPhase, snapExcl,
+  /\ UNCHANGED <<slots, excludeList, durableExcl, trashWasExcl, crashed, snapPhase, snapExcl,
                  leakedExcluded, movedWhileBusy>>
 
 (* Filesystem move (`ops.rs:222-231` move_bound, `245-259` trash)          *)
@@ -184,7 +216,7 @@ MoveFsOk ==
        /\ slots' = [slots EXCEPT !["A"] = "none", !["Trash"] = slots["A"]]
        /\ trashWasExcl' = moveExcluded
        /\ movePhase' = "moved"
-  /\ UNCHANGED <<vaultLock, excludeList, moveOp, moveExcluded, addedB,
+  /\ UNCHANGED <<vaultLock, excludeList, durableExcl, crashed, moveOp, moveExcluded, addedB,
                  snapPhase, snapExcl, leakedExcluded, movedWhileBusy>>
 
 MoveFsFail ==
@@ -192,7 +224,7 @@ MoveFsFail ==
   /\ ( (moveOp \in {"rename", "restore"} /\ movePhase = "covered")
        \/ (moveOp = "trash" /\ movePhase = "locked") )
   /\ movePhase' = "fsFailed"
-  /\ UNCHANGED <<vaultLock, slots, excludeList, trashWasExcl, moveOp,
+  /\ UNCHANGED <<vaultLock, slots, excludeList, durableExcl, trashWasExcl, crashed, moveOp,
                  moveExcluded, addedB, snapPhase, snapExcl, leakedExcluded,
                  movedWhileBusy>>
 
@@ -200,30 +232,47 @@ MoveFsFail ==
 MoveAbort ==
   /\ movePhase = "fsFailed"
   /\ IF FixRollback /\ addedB THEN
-       excludeList' = excludeList \ {"B"}
+       /\ excludeList' = excludeList \ {"B"}
+       /\ durableExcl' = durableExcl \ {"B"}
      ELSE
-       UNCHANGED excludeList
+       UNCHANGED <<excludeList, durableExcl>>
   /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "none"
   /\ moveOp' = "idle"
   /\ movePhase' = "idle"
   /\ moveExcluded' = FALSE
   /\ addedB' = FALSE
-  /\ UNCHANGED <<slots, trashWasExcl, snapPhase, snapExcl, leakedExcluded, movedWhileBusy>>
+  /\ UNCHANGED <<slots, trashWasExcl, crashed, snapPhase, snapExcl, leakedExcluded, movedWhileBusy>>
 
 (* NoteMove::finish (`meta.rs:158-168`) / NoteMove::keep (`meta.rs:176`)   *)
 MoveFinish ==
   /\ movePhase = "moved"
   /\ IF moveOp = "rename" THEN
-       excludeList' = excludeList \ {"A"}
+       /\ excludeList' = excludeList \ {"A"}
+       /\ durableExcl' = durableExcl \ {"A"}
      ELSE
        \* trash keeps "A" in excludeList; restore had nothing in Trash in excludeList
-       UNCHANGED excludeList
+       UNCHANGED <<excludeList, durableExcl>>
   /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "none"
   /\ moveOp' = "idle"
   /\ movePhase' = "idle"
   /\ moveExcluded' = FALSE
   /\ addedB' = FALSE
-  /\ UNCHANGED <<slots, trashWasExcl, snapPhase, snapExcl, leakedExcluded, movedWhileBusy>>
+  /\ UNCHANGED <<slots, trashWasExcl, crashed, snapPhase, snapExcl, leakedExcluded, movedWhileBusy>>
+
+(* Power cut: durable move on disk (`slots`) survives (Residual 8), while *)
+(* any unsynced write to `agent-exclude.json` reverts to `durableExcl`.   *)
+PowerCut ==
+  /\ AllowSyncFail
+  /\ ~crashed
+  /\ excludeList' = durableExcl
+  /\ crashed' = TRUE
+  /\ vaultLock' = "none"
+  /\ moveOp' = "idle"
+  /\ movePhase' = "idle"
+  /\ moveExcluded' = FALSE
+  /\ addedB' = FALSE
+  /\ snapPhase' = "idle"
+  /\ UNCHANGED <<slots, trashWasExcl, durableExcl, snapExcl, leakedExcluded, movedWhileBusy>>
 
 -----------------------------------------------------------------------------
 (* RunWorkspace::from_vault snapshot (`crates/run_workspace/src/snapshot.rs`) *)
@@ -234,7 +283,7 @@ SnapBegin ==
   /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "snap"
   /\ snapPhase' = "reading"
   /\ snapExcl' = excludeList
-  /\ UNCHANGED <<slots, excludeList, trashWasExcl, moveOp, movePhase,
+  /\ UNCHANGED <<slots, excludeList, durableExcl, trashWasExcl, crashed, moveOp, movePhase,
                  moveExcluded, addedB, leakedExcluded, movedWhileBusy>>
 
 SnapRead(p) ==
@@ -244,14 +293,14 @@ SnapRead(p) ==
        leakedExcluded' = TRUE
      ELSE
        UNCHANGED leakedExcluded
-  /\ UNCHANGED <<vaultLock, slots, excludeList, trashWasExcl, moveOp,
+  /\ UNCHANGED <<vaultLock, slots, excludeList, durableExcl, trashWasExcl, crashed, moveOp,
                  movePhase, moveExcluded, addedB, snapPhase, snapExcl, movedWhileBusy>>
 
 SnapEnd ==
   /\ snapPhase = "reading"
   /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "none"
   /\ snapPhase' = "idle"
-  /\ UNCHANGED <<slots, excludeList, trashWasExcl, moveOp, movePhase,
+  /\ UNCHANGED <<slots, excludeList, durableExcl, trashWasExcl, crashed, moveOp, movePhase,
                  moveExcluded, addedB, snapExcl, leakedExcluded, movedWhileBusy>>
 
 Next ==
@@ -260,11 +309,13 @@ Next ==
   \/ MoveBeginRestore
   \/ MoveCheckDest
   \/ MoveCover
+  \/ MoveCoverUnsynced
   \/ MoveCoverFail
   \/ MoveFsOk
   \/ MoveFsFail
   \/ MoveAbort
   \/ MoveFinish
+  \/ PowerCut
   \/ SnapBegin
   \/ \E p \in {"A", "B"} : SnapRead(p)
   \/ SnapEnd
@@ -281,9 +332,9 @@ ExcludedNeverInSnapshot == ~leakedExcluded
 RefusedRenameNeverExcludesOther ==
   (slots["B"] = "otherNote") => ("B" \notin excludeList)
 
-(* When a move is idle and "B" is empty, no phantom exclusion entry remains at "B". *)
+(* When a move is idle (without a crash mid-move) and "B" is empty, no phantom exclusion entry remains at "B". *)
 FailedMoveLeavesListClean ==
-  (movePhase = "idle" /\ slots["B"] = "none") => ("B" \notin excludeList)
+  (~crashed /\ movePhase = "idle" /\ slots["B"] = "none") => ("B" \notin excludeList)
 
 (* Whenever idle, the excluded note's current vault slot is covered by excludeList. *)
 ExcludedNoteStaysCovered ==

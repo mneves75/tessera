@@ -4,3 +4,4 @@ VaultMoveAsShipped.cfg   VaultMove.tla 12
 VaultMoveNoRollback.cfg  VaultMove.tla 12
 MutNoLock.cfg            VaultMove.tla 12
 MutNoPreCover.cfg        VaultMove.tla 12
+MutNoDurableCover.cfg    VaultMove.tla 12

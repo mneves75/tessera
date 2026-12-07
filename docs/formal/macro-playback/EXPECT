@@ -1,0 +1,6 @@
+# cfg spec expected-exit (0 holds, 12 invariant violated)
+MacroPlayback.cfg              MacroPlayback.tla 0
+MutRecordDuringPlayback.cfg    MacroPlayback.tla 12
+MutSkipFlushOnStop.cfg         MacroPlayback.tla 12
+MutDoubleEndOnSuspendPanic.cfg MacroPlayback.tla 12
+MutLeakPlaybackOnCancel.cfg    MacroPlayback.tla 12
