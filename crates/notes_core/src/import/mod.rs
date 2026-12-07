@@ -441,21 +441,25 @@ pub fn import_notes(
 
         let folder = disk_spelling(root, &sanitize_folder_path(&raw.folder), &mut spellings)?;
         let stem = sanitize_title_stem(&raw.title);
-        let kept_rel_path = if let Some(entry) = import_map.get(&raw.id) {
+        let kept_rel_path = import_map.get(&raw.id).and_then(|entry| {
             let existing_folder = entry.rel_path.rsplit_once('/').map_or("", |(dir, _)| dir);
-            let existing_spelled = disk_spelling(root, existing_folder, &mut spellings)?;
-            if existing_spelled == folder
+            let same_folder_key =
+                existing_folder == folder || path_key(existing_folder) == path_key(&folder);
+            if same_folder_key
                 && path_matches_folder_and_stem(&entry.rel_path, existing_folder, &stem)
                 && !has_symlink_component(root, &entry.rel_path)
+                && (existing_folder == folder
+                    || disk_spelling(root, existing_folder, &mut spellings)
+                        .ok()
+                        .as_deref()
+                        == Some(folder.as_str()))
             {
                 used_paths.insert(path_key(&entry.rel_path));
                 Some(entry.rel_path.clone())
             } else {
                 None
             }
-        } else {
-            None
-        };
+        });
 
         active.push(Prepared {
             position: index + 1,
