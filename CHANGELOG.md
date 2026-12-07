@@ -23,8 +23,9 @@ on **Zed v1.31.0** and **Rust 1.100.0**.
 ### Agents Notes — Performance (Empirical Hillclimb, `--release` median of 7 runs)
 - **Keystroke vault-index storm eliminated (`crates/agentnotes/src/preview/view.rs`):** Stopped
   spawning uncancellable full-vault `Index::build(&vault)` disk walks on every
-  `EditorEvent::BufferEdited`; moved refreshes to `EditorEvent::Saved` + note open with a stored
-  cancellable `index_task` and bounded `math_cache` (`256` entries).
+  `EditorEvent::BufferEdited`; moved refreshes to `EditorEvent::Saved`, focus, and note open with
+  a single-writer cancellable `index_task`, isolated async link navigation (`nav_task`), and
+  stale-entry pruning on `math_cache`.
 - **MathJax renderer LRU cache (`crates/agentnotes/src/preview/math.rs`):** Added bounded
   `256`-entry LRU SVG cache on `MathRenderer` (never caches errors; clears on engine limit/restart)
   — `90.761 ms` -> `0.011 ms` (**8,251× faster** on repeated formulas).
