@@ -727,7 +727,15 @@ impl NotePreviewView {
         let mut active_order: Vec<(String, bool)> = Vec::new();
         let mut image_jobs: Vec<String> = Vec::new();
 
-        for block in &self.doc.blocks {
+        // Start from the current viewport's top block (then wrap around) so scrolling through a
+        // note with >256 distinct formulas always renders the visible formulas while keeping the
+        // cache strictly bounded at MAX_VIEW_MATH_CACHE and settling in one pass per scroll stop.
+        let start_block = self.scroll.top_item().min(self.doc.blocks.len());
+        let ordered_blocks = self.doc.blocks[start_block..]
+            .iter()
+            .chain(self.doc.blocks[..start_block].iter());
+
+        for block in ordered_blocks {
             match block {
                 Block::DisplayMath { tex, .. } => {
                     record_active_math(tex, true, &mut active_math, &mut active_order);
