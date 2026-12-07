@@ -1872,22 +1872,6 @@ fn blank_scope(doc: &Doc) -> (usize, usize, Option<(usize, usize)>) {
     (first, last, Some((doc.start(first), end)))
 }
 
-/// One edit per line of `first..=last` that `f` changes.
-fn edit_lines(
-    doc: &Doc,
-    first: usize,
-    last: usize,
-    f: impl Fn(&str) -> String,
-) -> Vec<(Range<usize>, String)> {
-    (first..=last)
-        .filter_map(|line| {
-            let text = doc.line(line);
-            let new = f(text);
-            (new != text).then(|| (doc.start(line)..doc.end(line), new))
-        })
-        .collect()
-}
-
 /// IDM_EDIT_TRIMTRAILING, IDM_EDIT_TRIMLINEHEAD, IDM_EDIT_TRIM_BOTH (NppCommands.cpp:2221–2249):
 /// a selection is widened to its lines and stays over them.
 fn trim(doc: &Doc, part: Trim) -> Option<Change> {
@@ -2016,13 +2000,25 @@ enum Blanks {
 /// over its widened lines when something changed.
 fn convert_blanks(doc: &Doc, way: Blanks) -> Option<Change> {
     let (first, last, widened) = blank_scope(doc);
-    // The converted line, and the bytes of it before the source's `caret`-th character
-    // (`newCurrentPos`).
-    let convert = |line: &str, caret: usize| match way {
-        Blanks::TabsToSpaces => tabs_to_spaces(line, doc.tab, caret),
-        _ => spaces_to_tabs(line, doc.tab, way == Blanks::LeadingSpacesToTabs, caret),
-    };
-    let edits = edit_lines(doc, first, last, |line| convert(line, 0).0);
+    let mut scratch = Vec::new();
+    let mut edits = Vec::new();
+    for line in first..=last {
+        let text = doc.line(line);
+        let changed = match way {
+            Blanks::TabsToSpaces => text
+                .contains('\t')
+                .then(|| tabs_to_spaces(text, doc.tab, 0).0),
+            Blanks::SpacesToTabs => spaces_to_tabs_changed(text, doc.tab, false, &mut scratch),
+            Blanks::LeadingSpacesToTabs => {
+                spaces_to_tabs_changed(text, doc.tab, true, &mut scratch)
+            }
+        };
+        if let Some(new) = changed
+            && new != text
+        {
+            edits.push((doc.start(line)..doc.end(line), new));
+        }
+    }
     if edits.is_empty() {
         return None;
     }
@@ -2033,7 +2029,18 @@ fn convert_blanks(doc: &Doc, way: Blanks) -> Option<Change> {
             let caret = doc.main().1;
             let line = doc.line_of(caret);
             let column = doc.text[doc.start(line)..caret].chars().count();
-            let (_, offset) = convert(doc.line(line), column);
+            let offset = match way {
+                Blanks::TabsToSpaces => tabs_to_spaces(doc.line(line), doc.tab, column).1,
+                _ => {
+                    spaces_to_tabs(
+                        doc.line(line),
+                        doc.tab,
+                        way == Blanks::LeadingSpacesToTabs,
+                        column,
+                    )
+                    .1
+                }
+            };
             let at = map_pos(&edits, doc.start(line)) + offset;
             vec![(at, at)]
         }
@@ -2048,11 +2055,11 @@ fn convert_blanks(doc: &Doc, way: Blanks) -> Option<Change> {
 /// to the next tab stop. Also the bytes before the `caret`-th character; a line without a tab is
 /// skipped there before counting, so its count stays 0, as in Notepad++.
 fn tabs_to_spaces(line: &str, tab: usize, caret: usize) -> (String, usize) {
-    let mut out = String::with_capacity(line.len());
-    let (mut column, mut before) = (0, 0);
     if !line.contains('\t') {
         return (line.to_string(), 0);
     }
+    let mut out = String::with_capacity(line.len());
+    let (mut column, mut before) = (0, 0);
     for (i, c) in line.chars().enumerate() {
         if c == '\t' {
             let spaces = tab - column % tab;
@@ -2072,21 +2079,108 @@ fn tabs_to_spaces(line: &str, tab: usize, caret: usize) -> (String, usize) {
     (out, before)
 }
 
+fn spaces_to_tabs_changed(
+    line: &str,
+    tab: usize,
+    only_leading: bool,
+    scratch: &mut Vec<char>,
+) -> Option<String> {
+    if only_leading {
+        if !line.starts_with(' ') {
+            return None;
+        }
+    } else if !line.contains(' ') {
+        return None;
+    }
+    Some(spaces_to_tabs_with_scratch(line, tab, only_leading, 0, scratch).0)
+}
+
 /// The `space2TabAll` and `space2TabLeading` cases of `wsTabConvert` (Notepad_plus.cpp:1566),
 /// ported statement for statement: a run of spaces reaching a tab stop becomes a tab, a single
 /// space only when a blank follows it, and spaces before a tab are absorbed by it. Also
 /// `newCurrentPos` for a caret before the `caret`-th character, counted where Notepad++ counts it.
 fn spaces_to_tabs(line: &str, tab: usize, only_leading: bool, caret: usize) -> (String, usize) {
-    let source: Vec<char> = line.chars().collect();
-    let at = |i: usize| source.get(i).copied().unwrap_or('\0');
-    let mut out = String::with_capacity(line.len());
+    let mut scratch = Vec::new();
+    spaces_to_tabs_with_scratch(line, tab, only_leading, caret, &mut scratch)
+}
+
+trait BlankUnit: Copy {
+    fn is_space(self) -> bool;
+    fn is_tab(self) -> bool;
+    fn push_to(self, out: &mut String);
+    fn utf8_len(self) -> usize;
+}
+
+impl BlankUnit for u8 {
+    #[inline]
+    fn is_space(self) -> bool {
+        self == b' '
+    }
+    #[inline]
+    fn is_tab(self) -> bool {
+        self == b'\t'
+    }
+    #[inline]
+    fn push_to(self, out: &mut String) {
+        out.push(self as char);
+    }
+    #[inline]
+    fn utf8_len(self) -> usize {
+        1
+    }
+}
+
+impl BlankUnit for char {
+    #[inline]
+    fn is_space(self) -> bool {
+        self == ' '
+    }
+    #[inline]
+    fn is_tab(self) -> bool {
+        self == '\t'
+    }
+    #[inline]
+    fn push_to(self, out: &mut String) {
+        out.push(self);
+    }
+    #[inline]
+    fn utf8_len(self) -> usize {
+        self.len_utf8()
+    }
+}
+
+fn spaces_to_tabs_with_scratch(
+    line: &str,
+    tab: usize,
+    only_leading: bool,
+    caret: usize,
+    scratch: &mut Vec<char>,
+) -> (String, usize) {
+    if line.is_ascii() {
+        return spaces_to_tabs_slice(line.as_bytes(), tab, only_leading, caret, line.len());
+    }
+    scratch.clear();
+    scratch.extend(line.chars());
+    spaces_to_tabs_slice(scratch.as_slice(), tab, only_leading, caret, line.len())
+}
+
+fn spaces_to_tabs_slice<U: BlankUnit>(
+    source: &[U],
+    tab: usize,
+    only_leading: bool,
+    caret: usize,
+    cap: usize,
+) -> (String, usize) {
+    let is_space = |i: usize| source.get(i).is_some_and(|u| u.is_space());
+    let is_tab = |i: usize| source.get(i).is_some_and(|u| u.is_tab());
+    let mut out = String::with_capacity(cap);
     let (mut column, mut tab_stop) = (0usize, tab - 1);
     let (mut counter, mut next_char, mut non_space_found) = (0usize, false, false);
     let mut before = 0;
     let mut i = 0;
     while i < source.len() {
         if !non_space_found {
-            while at(i + counter) == ' ' {
+            while is_space(i + counter) {
                 if column + counter == tab_stop {
                     tab_stop += tab;
                     if counter >= 1 {
@@ -2099,7 +2193,7 @@ fn spaces_to_tabs(line: &str, tab: usize, only_leading: bool, caret: usize) -> (
                             before += 1;
                         }
                         break;
-                    } else if at(i + 1) == ' ' || at(i + 1) == '\t' {
+                    } else if is_space(i + 1) || is_tab(i + 1) {
                         out.push('\t');
                         i += 1;
                         column += 1;
@@ -2108,7 +2202,7 @@ fn spaces_to_tabs(line: &str, tab: usize, only_leading: bool, caret: usize) -> (
                             before += 1;
                         }
                     } else {
-                        out.push(source[i]);
+                        source[i].push_to(&mut out);
                         column += 1;
                         counter = 0;
                         next_char = true;
@@ -2126,7 +2220,7 @@ fn spaces_to_tabs(line: &str, tab: usize, only_leading: bool, caret: usize) -> (
                 i += 1;
                 continue;
             }
-            if at(i) == ' ' && at(i + counter) == '\t' {
+            if is_space(i) && is_tab(i + counter) {
                 out.push('\t');
                 i += counter;
                 column = tab_stop + 1;
@@ -2143,9 +2237,9 @@ fn spaces_to_tabs(line: &str, tab: usize, only_leading: bool, caret: usize) -> (
             non_space_found = true;
         }
         let c = source[i];
-        out.push(c);
+        c.push_to(&mut out);
         counter = 0;
-        if c == '\t' {
+        if c.is_tab() {
             column = tab_stop + 1;
             tab_stop += tab;
         } else {
@@ -2155,7 +2249,7 @@ fn spaces_to_tabs(line: &str, tab: usize, only_leading: bool, caret: usize) -> (
             }
         }
         if i < caret {
-            before += c.len_utf8();
+            before += c.utf8_len();
         }
         i += 1;
     }
@@ -3056,11 +3150,21 @@ impl Doc {
             .collect();
     }
 
+    fn shift_starts_after(&mut self, line: usize, delta: isize) {
+        if delta != 0 {
+            for start in &mut self.starts[line + 1..] {
+                *start = (*start as isize + delta) as usize;
+            }
+        }
+    }
+
     /// `Document::DeleteChars`, every selection moving as Scintilla moves it.
     fn delete(&mut self, at: usize, len: usize) {
         if len == 0 {
             return;
         }
+        let inline = !self.text[at..at + len].contains('\n');
+        let line = if inline { self.line_of(at) } else { 0 };
         self.text.replace_range(at..at + len, "");
         for (anchor, caret) in &mut self.sels {
             (*anchor, *caret) = (
@@ -3068,7 +3172,11 @@ impl Doc {
                 move_for_delete(*caret, at, len),
             );
         }
-        self.reline();
+        if inline {
+            self.shift_starts_after(line, -(len as isize));
+        } else {
+            self.reline();
+        }
     }
 
     /// `Document::InsertString`, every selection moving as Scintilla moves it; the length
@@ -3077,11 +3185,17 @@ impl Doc {
         if text.is_empty() {
             return 0;
         }
+        let inline = !text.contains('\n');
+        let line = if inline { self.line_of(at) } else { 0 };
         self.text.insert_str(at, text);
         for sel in &mut self.sels {
             *sel = move_for_insert(*sel, at, text.len());
         }
-        self.reline();
+        if inline {
+            self.shift_starts_after(line, text.len() as isize);
+        } else {
+            self.reline();
+        }
         text.len()
     }
 
@@ -3094,8 +3208,104 @@ impl Doc {
             return start + bytes;
         }
         let indent = create_indentation(columns, self);
-        self.delete(start, bytes);
-        start + self.insert(start, &indent)
+        self.text.replace_range(start..start + bytes, &indent);
+        for sel in &mut self.sels {
+            let (a, c) = (
+                move_for_delete(sel.0, start, bytes),
+                move_for_delete(sel.1, start, bytes),
+            );
+            *sel = move_for_insert((a, c), start, indent.len());
+        }
+        self.shift_starts_after(line, indent.len() as isize - bytes as isize);
+        start + indent.len()
+    }
+
+    /// Applies multi-line indentation for `top..=bottom` in a single linear pass, keeping
+    /// `self.sels` and `self.starts` identical to running `set_line_indentation` from bottom to
+    /// top.
+    fn indent_range(&mut self, top: usize, bottom: usize, forwards: bool) {
+        let step = self.tab;
+        let range_start = self.start(top);
+        let range_end = self.end(bottom);
+        let mut rebuilt =
+            String::with_capacity(range_end - range_start + (bottom - top + 1) * step);
+        struct LineChange {
+            old_start: usize,
+            old_bytes: usize,
+            new_bytes: usize,
+            cum_delta_before: isize,
+        }
+        let mut changes: Vec<LineChange> = Vec::new();
+        let mut total_delta: isize = 0;
+
+        for line in top..=bottom {
+            if line > top {
+                rebuilt.push('\n');
+            }
+            let line_start = self.starts[line];
+            let line_end = self.end(line);
+            let line_text = &self.text[line_start..line_end];
+            self.starts[line] = (line_start as isize + total_delta) as usize;
+            let (old_cols, old_bytes) = indentation(line_text, step);
+            let new_cols = if forwards {
+                if line_text.is_empty() {
+                    continue;
+                }
+                old_cols + step
+            } else {
+                old_cols.saturating_sub(step)
+            };
+            if new_cols == old_cols {
+                rebuilt.push_str(line_text);
+                continue;
+            }
+            let indent = create_indentation(new_cols, self);
+            changes.push(LineChange {
+                old_start: line_start,
+                old_bytes,
+                new_bytes: indent.len(),
+                cum_delta_before: total_delta,
+            });
+            total_delta += indent.len() as isize - old_bytes as isize;
+            rebuilt.push_str(&indent);
+            rebuilt.push_str(&line_text[old_bytes..]);
+        }
+
+        if changes.is_empty() {
+            return;
+        }
+        self.text.replace_range(range_start..range_end, &rebuilt);
+        self.shift_starts_after(bottom, total_delta);
+
+        let map_single = |pos: usize, other: usize| -> usize {
+            let idx = changes.partition_point(|c| c.old_start <= pos);
+            if idx == 0 {
+                return pos;
+            }
+            let last = &changes[idx - 1];
+            if pos > last.old_start + last.old_bytes {
+                return (pos as isize
+                    + last.cum_delta_before
+                    + (last.new_bytes as isize - last.old_bytes as isize))
+                    as usize;
+            }
+            // `pos` is inside `last`'s deleted indentation `old_start..=old_start + old_bytes`.
+            let starts = pos < other;
+            let after_del = move_for_delete(pos, last.old_start, last.old_bytes);
+            let other_after_del = move_for_delete(other, last.old_start, last.old_bytes);
+            let moved = if after_del > last.old_start
+                || (after_del == last.old_start && after_del < other_after_del && starts)
+            {
+                after_del + last.new_bytes
+            } else {
+                after_del
+            };
+            (moved as isize + last.cum_delta_before) as usize
+        };
+
+        for (anchor, caret) in &mut self.sels {
+            (*anchor, *caret) = (map_single(*anchor, *caret), map_single(*caret, *anchor));
+        }
     }
 }
 
@@ -3108,6 +3318,70 @@ impl Doc {
 /// start is left out, and the lines end selected whole.
 fn indent_each(doc: &Doc, forwards: bool) -> Change {
     let step = doc.tab;
+    if doc.order.len() == 1 {
+        let (anchor, caret) = doc.main();
+        let (anchor_line, caret_line) = (doc.line_of(anchor), doc.line_of(caret));
+        if anchor_line != caret_line {
+            let anchor_on_line = anchor - doc.start(anchor_line);
+            let caret_on_line = caret - doc.start(caret_line);
+            let top = anchor_line.min(caret_line);
+            let mut bottom = anchor_line.max(caret_line);
+            if doc.start(bottom) == anchor || doc.start(bottom) == caret {
+                bottom -= 1;
+            }
+            let mut edits = Vec::new();
+            let mut total_delta: isize = 0;
+            for line in top..=bottom {
+                let line_text = doc.line(line);
+                if forwards && line_text.is_empty() {
+                    continue;
+                }
+                let (old_cols, old_bytes) = indentation(line_text, step);
+                let new_cols = if forwards {
+                    old_cols + step
+                } else {
+                    old_cols.saturating_sub(step)
+                };
+                if new_cols == old_cols {
+                    continue;
+                }
+                let new_indent = create_indentation(new_cols, doc);
+                let (range, text) = one_edit(&line_text[..old_bytes], &new_indent);
+                let start = doc.start(line);
+                edits.push((start + range.start..start + range.end, text));
+                total_delta += new_indent.len() as isize - old_bytes as isize;
+            }
+            let doc_start_of =
+                |line: usize| doc.starts.get(line).copied().unwrap_or(doc.text.len());
+            let shifted = |line: usize| {
+                if line <= top {
+                    doc_start_of(line)
+                } else {
+                    (doc_start_of(line) as isize + total_delta) as usize
+                }
+            };
+            let (new_caret, new_anchor) = if anchor_line < caret_line {
+                let caret_to = if caret_on_line == 0 {
+                    caret_line
+                } else {
+                    caret_line + 1
+                };
+                (shifted(caret_to), shifted(anchor_line))
+            } else {
+                let anchor_to = if anchor_on_line == 0 {
+                    anchor_line
+                } else {
+                    anchor_line + 1
+                };
+                (shifted(caret_line), shifted(anchor_to))
+            };
+            return Change {
+                edits,
+                sels: Some(vec![(new_anchor, new_caret)]),
+            };
+        }
+    }
+
     let mut live = Doc::new(doc.text.clone(), doc.sels.clone(), doc.main, doc.tab);
     live.hard_tabs = doc.hard_tabs;
     for &r in &doc.order {
@@ -3158,16 +3432,7 @@ fn indent_each(doc: &Doc, forwards: bool) -> Change {
         if live.start(bottom) == anchor || live.start(bottom) == caret {
             bottom -= 1;
         }
-        for line in (top..=bottom).rev() {
-            let (indent, _) = indentation(live.line(line), step);
-            if forwards {
-                if !live.line(line).is_empty() {
-                    live.set_line_indentation(line, indent + step);
-                }
-            } else {
-                live.set_line_indentation(line, indent.saturating_sub(step));
-            }
-        }
+        live.indent_range(top, bottom, forwards);
         let start_of = |line: usize| live.starts.get(line).copied().unwrap_or(live.text.len());
         // `SelectionRange(caret, anchor)`.
         let (new_caret, new_anchor) = if anchor_line < caret_line {
