@@ -148,12 +148,20 @@ impl UndoSteps {
             .push((editor.read(cx).buffer().clone(), editor.clone()));
     }
 
-    /// Closes `editor`'s document's step for a step that needs none open (Undo, Redo); the
-    /// editor that opened it, to reopen it with [`begin`] afterwards.
-    fn suspend(&self, editor: &Entity<Editor>, cx: &mut App) -> Option<Entity<Editor>> {
-        let opener = self.opener(editor, cx)?;
+    /// Closes `editor`'s document's step for a step that needs none open (Undo, Redo); removes it
+    /// from `self.open` before closing so a panic during the dispatched action never causes
+    /// `Drop` to double-end the transaction.
+    fn suspend(&mut self, editor: &Entity<Editor>, cx: &mut App) -> Option<Entity<Editor>> {
+        let buffer = editor.read(cx).buffer().clone();
+        let index = self.open.iter().position(|(open, _)| *open == buffer)?;
+        let (_, opener) = self.open.remove(index);
         end(&opener, cx);
         Some(opener)
+    }
+
+    fn resume(&mut self, opener: Entity<Editor>, window: &mut Window, cx: &mut App) {
+        begin(&opener, window, cx);
+        self.open.push((opener.read(cx).buffer().clone(), opener));
     }
 
     fn close_all(&mut self, cx: &mut App) {
@@ -250,7 +258,7 @@ async fn run(
                             .focus_handle(cx)
                             .dispatch_action(action.as_ref(), window, cx);
                         if let Some(opener) = suspended {
-                            begin(&opener, window, cx);
+                            undo.resume(opener, window, cx);
                         }
                     }
                     Step::Workspace(action) => {
@@ -592,5 +600,32 @@ mod tests {
         cx.dispatch_action(Undo);
         cx.run_until_parked();
         assert_eq!(text(&editor, cx), "");
+    }
+
+    #[gpui::test]
+    async fn suspend_removes_opener_so_drop_does_not_double_end(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let async_cx = cx.update(|window, cx| window.to_async(cx));
+        cx.update(|window, cx| {
+            let mut undo = super::UndoSteps {
+                open: Vec::new(),
+                cx: async_cx,
+            };
+            undo.open(&editor, window, cx);
+            assert_eq!(undo.open.len(), 1);
+            let suspended = undo.suspend(&editor, cx);
+            assert!(suspended.is_some());
+            assert!(
+                undo.open.is_empty(),
+                "suspended opener must leave UndoSteps.open so Drop never double-ends"
+            );
+            drop(undo);
+            if let Some(opener) = suspended {
+                // Reopen and close via a fresh UndoSteps? No: transaction is already closed,
+                // so Undo works cleanly without asserting open transaction.
+                let _ = opener;
+            }
+        });
     }
 }

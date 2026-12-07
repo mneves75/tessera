@@ -168,18 +168,23 @@ struct Pending {
 /// Single prompt gate per workspace (ADR 0015 decision 4): concurrent window activations or tab
 /// switches enqueue behind the running task instead of opening overlapping prompts.
 #[derive(Default)]
-struct PromptQueues(HashMap<EntityId, WorkspaceQueue>);
+struct PromptQueues {
+    next_generation: u64,
+    by_workspace: HashMap<EntityId, WorkspaceQueue>,
+}
 
 impl gpui::Global for PromptQueues {}
 
-#[derive(Default)]
-struct WorkspaceQueue {
-    running: bool,
-    pending: VecDeque<Pending>,
+enum WorkspaceQueue {
+    Running {
+        generation: u64,
+        pending: VecDeque<Pending>,
+    },
 }
 
 struct QueueGuard {
     workspace: EntityId,
+    generation: u64,
     cx: gpui::AsyncApp,
     disarmed: bool,
 }
@@ -190,11 +195,18 @@ impl Drop for QueueGuard {
             return;
         }
         let workspace = self.workspace;
+        let generation = self.generation;
         self.cx
             .spawn(async move |cx| {
                 cx.update(|cx| {
                     if cx.has_global::<PromptQueues>() {
-                        cx.global_mut::<PromptQueues>().0.remove(&workspace);
+                        let queues = cx.global_mut::<PromptQueues>();
+                        if matches!(
+                            queues.by_workspace.get(&workspace),
+                            Some(WorkspaceQueue::Running { generation: g, .. }) if *g == generation
+                        ) {
+                            queues.by_workspace.remove(&workspace);
+                        }
                     }
                 });
             })
@@ -257,28 +269,47 @@ fn check(
     }
     let workspace_id = cx.entity_id();
     let queues = cx.default_global::<PromptQueues>();
-    let entry = queues.0.entry(workspace_id).or_default();
-    entry.pending.extend(pending);
-    if entry.running {
+    if let Some(WorkspaceQueue::Running {
+        pending: queued, ..
+    }) = queues.by_workspace.get_mut(&workspace_id)
+    {
+        queued.extend(pending);
         return;
     }
-    entry.running = true;
+    queues.next_generation = queues.next_generation.wrapping_add(1);
+    let generation = queues.next_generation;
+    queues.by_workspace.insert(
+        workspace_id,
+        WorkspaceQueue::Running {
+            generation,
+            pending: pending.into(),
+        },
+    );
     cx.spawn_in(window, async move |workspace, cx| {
         let app: &gpui::AsyncApp = cx;
         let mut guard = QueueGuard {
             workspace: workspace_id,
+            generation,
             cx: app.clone(),
             disarmed: false,
         };
         loop {
             let next = cx.update(|_, cx| {
                 let queues = cx.default_global::<PromptQueues>();
-                let next = queues
-                    .0
-                    .get_mut(&workspace_id)
-                    .and_then(|queue| queue.pending.pop_front());
-                if next.is_none() {
-                    queues.0.remove(&workspace_id);
+                let next = match queues.by_workspace.get_mut(&workspace_id) {
+                    Some(WorkspaceQueue::Running {
+                        generation: g,
+                        pending,
+                    }) if *g == generation => pending.pop_front(),
+                    _ => None,
+                };
+                if next.is_none()
+                    && matches!(
+                        queues.by_workspace.get(&workspace_id),
+                        Some(WorkspaceQueue::Running { generation: g, .. }) if *g == generation
+                    )
+                {
+                    queues.by_workspace.remove(&workspace_id);
                 }
                 next
             })?;
@@ -1246,5 +1277,41 @@ mod tests {
         set(0o644);
         reactivate(&open, cx);
         assert_eq!(capability(cx), Capability::ReadWrite);
+    }
+
+    #[gpui::test]
+    async fn stale_queue_guard_drop_does_not_remove_newer_generation(cx: &mut TestAppContext) {
+        let open = open(&[("a.txt", "a\n")], "yes", cx).await;
+        let workspace_id = open.workspace.entity_id();
+        cx.update(|cx| {
+            let queues = cx.default_global::<super::PromptQueues>();
+            queues.by_workspace.insert(
+                workspace_id,
+                super::WorkspaceQueue::Running {
+                    generation: 2,
+                    pending: std::collections::VecDeque::new(),
+                },
+            );
+            let stale_guard = super::QueueGuard {
+                workspace: workspace_id,
+                generation: 1,
+                cx: cx.to_async(),
+                disarmed: false,
+            };
+            drop(stale_guard);
+        });
+        cx.run_until_parked();
+        let still_running = cx.read(|cx| {
+            matches!(
+                cx.global::<super::PromptQueues>()
+                    .by_workspace
+                    .get(&workspace_id),
+                Some(super::WorkspaceQueue::Running { generation: 2, .. })
+            )
+        });
+        assert!(
+            still_running,
+            "an old-generation QueueGuard must not remove a newer running queue"
+        );
     }
 }

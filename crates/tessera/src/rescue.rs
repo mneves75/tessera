@@ -197,10 +197,20 @@ struct Discard {
 }
 
 #[derive(Default)]
+enum BatchPhase {
+    #[default]
+    Prepared,
+    Preserved {
+        written: Vec<Record>,
+    },
+    Settled,
+}
+
+#[derive(Default)]
 pub(crate) struct Batch {
     store: Option<Arc<Store>>,
     discards: Vec<Discard>,
-    written: Vec<Record>,
+    phase: BatchPhase,
 }
 
 impl Batch {
@@ -237,12 +247,13 @@ impl Batch {
         Ok(Self {
             store: state.store.clone(),
             discards,
-            written: Vec::new(),
+            phase: BatchPhase::Prepared,
         })
     }
 
     pub(crate) async fn preserve(&mut self, cx: &AsyncApp) -> Result<()> {
-        if self.discards.iter().any(|discard| discard.preserve)
+        if matches!(self.phase, BatchPhase::Prepared)
+            && self.discards.iter().any(|discard| discard.preserve)
             && let Some(store) = &self.store
         {
             let store = store.clone();
@@ -252,10 +263,11 @@ impl Batch {
                 .filter(|discard| discard.preserve)
                 .map(|discard| discard.snapshot.clone())
                 .collect();
-            self.written = cx
+            let written = cx
                 .background_executor()
                 .spawn(async move { store.write(texts) })
                 .await?;
+            self.phase = BatchPhase::Preserved { written };
         }
         Ok(())
     }
@@ -281,24 +293,31 @@ impl Batch {
         Ok(())
     }
 
-    pub(crate) async fn roll_back(self, cx: &AsyncApp) {
-        if let Some(store) = self.store {
-            let written = self.written;
-            if let Err(error) = cx
+    pub(crate) async fn roll_back(mut self, cx: &AsyncApp) {
+        let BatchPhase::Preserved { written } =
+            std::mem::replace(&mut self.phase, BatchPhase::Settled)
+        else {
+            return;
+        };
+        if written.is_empty() {
+            return;
+        }
+        if let Some(store) = self.store.take()
+            && let Err(error) = cx
                 .background_executor()
                 .spawn(async move { store.remove(written) })
                 .await
-            {
-                log::error!("discarded-document rescue cleanup: {error:#}");
-            }
+        {
+            log::error!("discarded-document rescue cleanup: {error:#}");
         }
     }
 
     /// Run after the approved tabs have closed. The returned IDs can be omitted from session.xml.
-    pub(crate) fn committed(self, cx: &mut App) -> (HashSet<EntityId>, Task<()>) {
+    pub(crate) fn committed(mut self, cx: &mut App) -> (HashSet<EntityId>, Task<()>) {
+        self.phase = BatchPhase::Settled;
         let mut ids = HashSet::new();
         let mut old = Vec::new();
-        for discard in self.discards {
+        for discard in std::mem::take(&mut self.discards) {
             let id = discard.buffer.entity_id();
             ids.insert(id);
             if let Some(record) = discard.recovery {
@@ -308,8 +327,27 @@ impl Batch {
         }
         let retirement = self
             .store
+            .take()
             .map_or_else(|| Task::ready(()), |store| retire(store, old, cx));
         (ids, retirement)
+    }
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        let BatchPhase::Preserved { written } =
+            std::mem::replace(&mut self.phase, BatchPhase::Settled)
+        else {
+            return;
+        };
+        if written.is_empty() {
+            return;
+        }
+        if let Some(store) = self.store.take()
+            && let Err(error) = store.remove(written)
+        {
+            log::error!("discarded-document rescue cleanup: {error:#}");
+        }
     }
 }
 
