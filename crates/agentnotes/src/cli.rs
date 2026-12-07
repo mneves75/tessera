@@ -46,7 +46,11 @@ pub enum Command {
 
 /// Parses `argv` (excluding `argv[0]`).
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
-    let args: Vec<OsString> = args.into_iter().collect();
+    // macOS LaunchServices can pass `-psn_0_<id>` when launching a `.app` bundle.
+    let args: Vec<OsString> = args
+        .into_iter()
+        .filter(|arg| !arg.to_str().is_some_and(|s| s.starts_with("-psn_")))
+        .collect();
     let Some(first) = args.first().and_then(|s| s.to_str()) else {
         return Ok(Command::Gui {
             vault: None,
@@ -61,9 +65,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         "cat" => parse_cat(&args[1..]),
         "import-apple-notes" => parse_import(&args[1..]),
         _ => {
+            let (flag_vault, rest) = take_vault_flag(&args)?;
             let mut routes = Vec::new();
             let mut paths = Vec::new();
-            for arg in args {
+            for arg in rest {
                 if let Some(s) = arg.to_str()
                     && s.starts_with("agentnotes://")
                 {
@@ -72,9 +77,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     paths.push(PathBuf::from(arg));
                 }
             }
-            let mut iter = paths.into_iter();
-            let vault = iter.next();
-            let notes = iter.collect();
+            let (vault, notes) = if let Some(vault) = flag_vault {
+                (Some(vault), paths)
+            } else {
+                let mut iter = paths.into_iter();
+                (iter.next(), iter.collect())
+            };
             Ok(Command::Gui {
                 vault,
                 notes,
@@ -643,5 +651,33 @@ mod tests {
         )
         .expect_err("oversized note body must be rejected");
         assert!(err.contains("limite"), "{err}");
+    }
+
+    #[test]
+    fn ignores_macos_launchservices_psn_and_accepts_top_level_vault_flag() {
+        assert_eq!(
+            parse(os(&["-psn_0_123456"])),
+            Ok(Command::Gui {
+                vault: None,
+                notes: Vec::new(),
+                routes: Vec::new(),
+            })
+        );
+        assert_eq!(
+            parse(os(&["-psn_0_987654", "agentnotes://buscar?q=oi"])),
+            Ok(Command::Gui {
+                vault: None,
+                notes: Vec::new(),
+                routes: vec!["agentnotes://buscar?q=oi".into()],
+            })
+        );
+        assert_eq!(
+            parse(os(&["--vault", "/tmp/meu-cofre", "Nota.md"])),
+            Ok(Command::Gui {
+                vault: Some(PathBuf::from("/tmp/meu-cofre")),
+                notes: vec![PathBuf::from("Nota.md")],
+                routes: Vec::new(),
+            })
+        );
     }
 }

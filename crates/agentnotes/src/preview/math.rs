@@ -46,7 +46,7 @@ globalThis.MathJax = {
     packages: { '[+]': ['color'], '[-]': ['noundefined', 'autoload', 'require', 'html', 'action'] },
     formatError: (_jax, err) => { throw new Error(err?.message ?? String(err)); },
   },
-  output: { font: 'mathjax-newcm' },
+  output: { font: 'mathjax-newcm', linebreaks: { inline: false } },
   svg: { fontCache: 'none' },
 };
 "#;
@@ -536,6 +536,35 @@ mod tests {
         }
         assert!(frac.baseline_em > x.baseline_em);
         assert!(frac.height_em > x.height_em);
+    }
+
+    /// Inline math with operators (`=`, `+`) renders the complete equation in a single SVG rather
+    /// than breaking at operators and dropping every sibling SVG after the first.
+    #[test]
+    fn inline_math_renders_complete_formula_without_linebreaks() {
+        let math = renderer();
+        let e_only = math.render("E", false).expect("E");
+        let e_mc2 = math.render("E = mc^2", false).expect("E = mc^2");
+        assert!(
+            e_mc2.width_em > e_only.width_em * 3.0,
+            "inline E = mc^2 was truncated: width_em={} vs E={}",
+            e_mc2.width_em,
+            e_only.width_em
+        );
+        assert!(
+            inked(&e_mc2) > inked(&e_only) * 3,
+            "inline E = mc^2 ink was truncated: {} vs {}",
+            inked(&e_mc2),
+            inked(&e_only)
+        );
+        let a_sq = math.render("a^2", false).expect("a^2");
+        let pythag = math.render("a^2 + b^2 = c^2", false).expect("pythag");
+        assert!(
+            pythag.width_em > a_sq.width_em * 4.0,
+            "inline a^2 + b^2 = c^2 was truncated: width_em={} vs a^2={}",
+            pythag.width_em,
+            a_sq.width_em
+        );
     }
 
     /// Bad TeX is an error with MathJax's reason, not red text in the SVG, and the engine

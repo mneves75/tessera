@@ -6,7 +6,10 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{App, AppContext as _, Context, Focusable as _, KeyBinding, PathPromptOptions, actions};
+use gpui::{
+    App, AppContext as _, Context, Focusable as _, KeyBinding, PathPromptOptions, TaskExt as _,
+    actions,
+};
 use settings::KeymapFile;
 use workspace::{AppState, OpenOptions, Workspace};
 
@@ -44,6 +47,11 @@ actions!(
         FormatarLink,
         FormatarCitacao,
         AlternarTarefa,
+        Ocultar,
+        OcultarOutros,
+        MostrarTudo,
+        MinimizarJanela,
+        AmpliarJanela,
         Sair
     ]
 );
@@ -78,8 +86,12 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
     cx.set_global(workspace::NoTrustPrompt);
     tessera_features::text_tools::init_macros(cx);
     bind_keys(cx);
+    cx.set_menus(crate::menus::app_menus());
     agent_panel::panel::init(cx);
     cx.on_action(|_: &Sair, cx| cx.quit());
+    cx.on_action(|_: &Ocultar, cx| cx.hide());
+    cx.on_action(|_: &OcultarOutros, cx| cx.hide_other_apps());
+    cx.on_action(|_: &MostrarTudo, cx| cx.unhide_other_apps());
     cx.on_action(|_: &AbrirPasta, cx| pick_vault(cx));
     // Tessera's Document Map: Zed's minimap on the open note.
     cx.on_action(|_: &AlternarMapa, cx| tessera_features::document_map::toggle(cx));
@@ -123,9 +135,28 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
         tessera_features::clipboard_history::register(workspace, window, cx);
         tessera_features::find::register(workspace, window, cx);
         workspace.register_action(|workspace, _: &NovaNota, window, cx| {
-            if let Some(library) = workspace.panel::<Library>(cx) {
-                library.update(cx, |library, cx| library.create_note(window, cx));
+            let Some(library) = workspace.panel::<Library>(cx) else {
+                return;
+            };
+            if library.read(cx).vault().is_none() {
+                show_notice(
+                    workspace,
+                    "Abra uma pasta de notas primeiro.".to_owned(),
+                    cx,
+                );
+                return;
             }
+            // Defer at the App/Window level outside Workspace::update so `Library::create_note`
+            // can safely read the workspace without re-entering its active mutable borrow.
+            window.defer(cx, move |window, cx| {
+                library.update(cx, |library, cx| library.create_note(window, cx));
+            });
+        });
+        workspace.register_action(|_, _: &MinimizarJanela, window, _| {
+            window.minimize_window();
+        });
+        workspace.register_action(|_, _: &AmpliarJanela, window, _| {
+            window.zoom_window();
         });
         workspace.register_action(|workspace, _: &AbrirAjustes, window, cx| {
             crate::ajustes::AjustesView::toggle(workspace, paths::data_dir().clone(), window, cx);
@@ -253,6 +284,22 @@ fn open_rich_preview(
     window: &mut gpui::Window,
     cx: &mut Context<Workspace>,
 ) {
+    // Pressing the preview shortcut while focused on a preview toggles it closed and returns
+    // focus to its bound editor.
+    if let Some(active_preview) = workspace.active_item_as::<crate::preview::NotePreviewView>(cx) {
+        let bound_editor = active_preview.read(cx).bound_editor();
+        let preview_id = active_preview.entity_id();
+        let active_pane = workspace.active_pane().clone();
+        active_pane.update(cx, |pane, cx| {
+            pane.close_item_by_id(preview_id, workspace::SaveIntent::Skip, window, cx)
+                .detach_and_log_err(cx);
+        });
+        if let Some(editor) = bound_editor {
+            let handle = editor.focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+        return;
+    }
     let Some(editor) = workspace.active_item_as::<editor::Editor>(cx) else {
         show_notice(
             workspace,
@@ -261,6 +308,29 @@ fn open_rich_preview(
         );
         return;
     };
+    // If a preview pane for this exact editor is already open, close it (toggle off) instead of
+    // stacking duplicate split panes.
+    let editor_id = editor.entity_id();
+    let existing: Vec<_> = workspace
+        .panes()
+        .iter()
+        .flat_map(|pane| {
+            pane.read(cx)
+                .items_of_type::<crate::preview::NotePreviewView>()
+                .filter(|view| view.read(cx).is_for_editor(editor_id))
+                .map(|view| (pane.clone(), view.entity_id()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    if !existing.is_empty() {
+        for (pane, preview_id) in existing {
+            pane.update(cx, |pane, cx| {
+                pane.close_item_by_id(preview_id, workspace::SaveIntent::Skip, window, cx)
+                    .detach_and_log_err(cx);
+            });
+        }
+        return;
+    }
     let vault = workspace
         .panel::<Library>(cx)
         .and_then(|lib| lib.read(cx).vault().map(Path::to_path_buf));
@@ -397,7 +467,11 @@ fn run_markdown_format(
         show_notice(workspace, "Abra uma nota para formatar.".to_owned(), cx);
         return;
     };
-    if !editor.read(cx).focus_handle(cx).is_focused(window) {
+    if !editor
+        .read(cx)
+        .focus_handle(cx)
+        .contains_focused(window, cx)
+    {
         return;
     }
     let applied = editor.update(cx, |editor, cx| {
@@ -568,6 +642,12 @@ fn bind_keys(cx: &mut App) {
             Some("SlidesView"),
         ),
     ]);
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-h", Ocultar, None),
+        KeyBinding::new("cmd-alt-h", OcultarOutros, None),
+        KeyBinding::new("cmd-m", MinimizarJanela, None),
+    ]);
 }
 
 /// Opens `vault` as the window's one folder, and `notes` in it as editor items.
@@ -619,7 +699,9 @@ fn remember_vault(data: &Path, vault: &Path) {
 
 /// An empty window, for a start with no vault: the library offers to open one.
 pub fn open_empty(app_state: Arc<AppState>, cx: &mut App) -> gpui::Task<anyhow::Result<()>> {
-    workspace::open_new(OpenOptions::default(), app_state, cx, |_, _, _| {})
+    workspace::open_new(OpenOptions::default(), app_state, cx, |_, window, _| {
+        window.set_window_title("Agents Notes");
+    })
 }
 
 /// Asks the platform's picker (an open panel on macOS, xdg-desktop-portal on Linux) for a vault.
@@ -646,6 +728,23 @@ fn pick_vault(cx: &mut App) {
             && let Err(error) = opening.await
         {
             log::error!("abrindo a pasta: {error:#}");
+            cx.update(|cx| {
+                if let Some(window) = cx
+                    .active_window()
+                    .or_else(|| cx.windows().into_iter().next())
+                    .and_then(|w| w.downcast::<workspace::MultiWorkspace>())
+                {
+                    let _ = window.update(cx, |multi, _, cx| {
+                        multi.workspace().clone().update(cx, |workspace, cx| {
+                            show_notice(
+                                workspace,
+                                format!("Não foi possível abrir a pasta: {error}"),
+                                cx,
+                            );
+                        });
+                    });
+                }
+            });
         }
     })
     .detach();
@@ -2110,6 +2209,65 @@ pub(crate) mod tests {
                     .and_then(|e| e.read(cx).buffer().read(cx).as_singleton())
                     .and_then(|b| b.read(cx).file().and_then(|f| f.as_local()))
                     .is_some_and(|f| f.abs_path(cx) == segunda)
+            })
+        }));
+    }
+
+    /// Dispatching `NovaNota` through the workspace (as `⌘N` / `Ctrl+N` does) creates and opens a
+    /// note without re-entering `Workspace::update`.
+    #[gpui::test]
+    async fn nova_nota_action_creates_and_opens_note_without_reentrant_panic(
+        cx: &mut TestAppContext,
+    ) {
+        let mut opened = open_one_note(cx, "# Primeira\n").await;
+        let vault = opened.note.parent().expect("vault").to_path_buf();
+        opened.cx.dispatch_action(NovaNota);
+        let created = vault.join("Sem título.md");
+        assert!(
+            wait_until(&mut opened.cx, |_| created.exists()),
+            "NovaNota should create Sem título.md"
+        );
+        assert!(wait_until(&mut opened.cx, |cx| {
+            opened.workspace.read_with(cx, |ws, cx| {
+                ws.active_item_as::<Editor>(cx)
+                    .and_then(|e| e.read(cx).buffer().read(cx).as_singleton())
+                    .and_then(|b| b.read(cx).file().and_then(|f| f.as_local()))
+                    .is_some_and(|f| f.abs_path(cx) == created)
+            })
+        }));
+    }
+
+    /// Dispatching `AbrirPreVisualizacao` opens a split preview beside the editor and toggles it
+    /// closed on a second dispatch instead of duplicating panes or showing a missing-note notice.
+    #[gpui::test]
+    async fn preview_action_toggles_rich_preview_without_duplicating_panes(
+        cx: &mut TestAppContext,
+    ) {
+        let mut opened = open_one_note(cx, "# Título\n\nTexto $E = mc^2$.\n").await;
+        opened.cx.dispatch_action(AbrirPreVisualizacao);
+        assert!(wait_until(&mut opened.cx, |cx| {
+            opened.workspace.read_with(cx, |ws, cx| {
+                ws.panes().len() == 2
+                    && ws.panes().iter().any(|pane| {
+                        pane.read(cx)
+                            .items_of_type::<crate::preview::NotePreviewView>()
+                            .next()
+                            .is_some()
+                    })
+            })
+        }));
+
+        // Dispatching again while preview is active toggles it closed and keeps one pane.
+        opened.cx.dispatch_action(AbrirPreVisualizacao);
+        assert!(wait_until(&mut opened.cx, |cx| {
+            opened.workspace.read_with(cx, |ws, cx| {
+                ws.panes().len() == 1
+                    && ws.panes().iter().all(|pane| {
+                        pane.read(cx)
+                            .items_of_type::<crate::preview::NotePreviewView>()
+                            .next()
+                            .is_none()
+                    })
             })
         }));
     }

@@ -13,6 +13,7 @@ mod export;
 mod format;
 mod fs;
 mod library;
+mod menus;
 mod ops;
 mod preview;
 mod routes;
@@ -187,6 +188,7 @@ fn main() -> anyhow::Result<()> {
         cx.spawn(async move |cx| {
             match opening.await {
                 Ok(Some(window_handle)) => {
+                    cx.update(|cx| cx.activate(true));
                     for link in initial_routes {
                         let _ = window_handle.update(cx, |multi, window, cx| {
                             multi.workspace().clone().update(cx, |workspace, cx| {
@@ -195,7 +197,9 @@ fn main() -> anyhow::Result<()> {
                         });
                     }
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    cx.update(|cx| cx.activate(true));
+                }
                 Err(error) => {
                     // `cx.quit()` would be lost on Linux before the event loop starts; with no
                     // window open, nothing is left to save.

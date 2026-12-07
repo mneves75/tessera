@@ -378,6 +378,14 @@ impl NotePreviewView {
         cx.notify();
     }
 
+    pub fn is_for_editor(&self, editor_id: gpui::EntityId) -> bool {
+        self.editor.entity_id() == editor_id
+    }
+
+    pub fn bound_editor(&self) -> Option<Entity<Editor>> {
+        self.editor.upgrade()
+    }
+
     #[cfg(test)]
     pub fn synced_block_index(&self) -> Option<usize> {
         self.last_synced_block

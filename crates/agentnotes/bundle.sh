@@ -141,6 +141,7 @@ if (( install )); then
 	fi
 	mkdir -p "$HOME/Applications"
 	incoming="$(mktemp -d "$HOME/Applications/.AgentNotes.app.incoming.XXXXXX")"
+	chmod 755 "$incoming"
 	ditto "$built" "$incoming"
 	if [[ -e "$installed" ]]; then
 		mv "$installed" "$previous"

@@ -2,6 +2,40 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.0.0-beta.4 — 2026-12-07
+
+Comprehensive **Agents Notes** runtime stability, macOS integration, and live preview rendering
+fix release built on **Zed v1.31.0** and **Rust 1.100.0**.
+
+### Agents Notes — Stability, Menus & Preview Fixes (`crates/agentnotes`)
+- **Fixed `SIGABRT` crash on `⌘N` / `Ctrl+N` (`NovaNota`) (`src/app.rs`):** Deferred
+  `Library::create_note` at the window/app level (`window.defer`) outside `Workspace::update` so
+  creating a note never re-enters `Workspace`'s active mutable borrow, and added a pt-BR notice
+  when invoked without an open vault.
+- **Eliminated `AgentDock` observer re-entrancy (`src/agent/mod.rs`):** Stored a direct
+  `WeakEntity<Library>` handle on `AgentDock` so `recount` reads the library without calling
+  `workspace.read(cx)` during `Workspace::update` (e.g., on `agentnotes://buscar` routes).
+- **Added native pt-BR application menu bar (`src/menus.rs`, `src/app.rs`):** Wired `cx.set_menus`
+  with complete `Agents Notes`, `Arquivo` (including `Exportar › HTML / PDF / PNG`), `Editar`,
+  `Formatar`, `Ferramentas` (all 5 text transforms), `Ver`, and `Janela` menus, plus macOS window
+  hide/minimize/zoom actions and a `+` ("Nova nota") quick button in the Library header
+  (`src/library.rs`).
+- **Fixed inline math truncation in live preview and HTML/PNG exports (`src/preview/math.rs`):**
+  Disabled MathJax 4.1.3 default inline linebreaking (`output.linebreaks.inline = false`) so
+  inline equations with operators (`$E = mc^2$`, `$a^2 + b^2 = c^2$`) emit one complete `<svg>`
+  instead of breaking after the first token.
+- **Fixed macOS LaunchServices `-psn_*` and top-level `--vault` launch args (`src/cli.rs`):**
+  Filtered `-psn_*` arguments injected by macOS LaunchServices and accepted `--vault <DIR>` in
+  top-level GUI launches.
+- **Fixed preview toggle & window activation (`src/app.rs`, `src/preview/view.rs`, `src/main.rs`):**
+  Made `⌘⇧V` (`AbrirPreVisualizacao`) toggle/close an existing preview for the active editor
+  instead of stacking duplicate split panes or showing a false missing-note notice; switched
+  formatting focus guard to `contains_focused`; activated the app after async window creation;
+  and surfaced vault-picker errors as pt-BR notices.
+- **Fixed installed `.app` bundle directory permissions (`crates/agentnotes/bundle.sh`):** Added
+  `chmod 755 "$incoming"` before moving the staged bundle into `~/Applications/Agents Notes.app`
+  so it installs as `0755` instead of `mktemp -d`'s `0700`.
+
 ## 1.0.0-beta.3 — 2026-12-07
 
 Dedicated **Agents Notes** parity, performance, security, and real Linux verification release built

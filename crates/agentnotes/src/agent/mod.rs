@@ -45,6 +45,7 @@ pub struct AgentDock {
     focus: FocusHandle,
     position: DockPosition,
     workspace: WeakEntity<Workspace>,
+    library: Option<WeakEntity<Library>>,
     agent: AgentId,
     reach: Reach,
     mode: Mode,
@@ -69,6 +70,7 @@ impl AgentDock {
             focus: cx.focus_handle(),
             position: DockPosition::Right,
             workspace: workspace.weak_handle(),
+            library: None,
             agent: AgentId::Claude,
             reach: Reach::Cofre,
             mode: Mode::Perguntar,
@@ -89,6 +91,7 @@ impl AgentDock {
     /// The count follows the library: its selection and its excluded notes.
     fn watch_library(&mut self, workspace: &Workspace, cx: &mut Context<Self>) {
         if let Some(library) = workspace.panel::<Library>(cx) {
+            self.library = Some(library.downgrade());
             self._subscriptions
                 .push(cx.observe(&library, |this, _, cx| this.recount(cx)));
         }
@@ -143,6 +146,9 @@ impl AgentDock {
     }
 
     fn library(&self, cx: &App) -> Option<Entity<Library>> {
+        if let Some(library) = self.library.as_ref().and_then(WeakEntity::upgrade) {
+            return Some(library);
+        }
         self.workspace.upgrade()?.read(cx).panel::<Library>(cx)
     }
 
@@ -714,6 +720,7 @@ impl AgentDock {
 impl Render for AgentDock {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = v_flex()
+            .id("agente-panel")
             .key_context("Agente")
             .track_focus(&self.focus)
             .size_full()

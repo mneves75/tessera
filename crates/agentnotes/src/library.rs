@@ -1137,6 +1137,7 @@ impl Render for Library {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
         let panel = v_flex()
+            .id("biblioteca-panel")
             .key_context("Biblioteca")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
@@ -1264,6 +1265,15 @@ impl Render for Library {
             .child(
                 h_flex()
                     .gap_1()
+                    .when(!showing_trash, |actions| {
+                        actions.child(
+                            ui::IconButton::new("nova-nota-btn", IconName::Plus)
+                                .tooltip(ui::Tooltip::text("Nova nota"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.create_note(window, cx);
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("ver-lixo", if showing_trash { "Notas" } else { "Lixo" })
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_trash(cx))),
