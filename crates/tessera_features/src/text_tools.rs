@@ -58,11 +58,33 @@ pub fn apply_transform(input: &str, transform: TextTransform) -> String {
         TextTransform::Lowercase => transform_text(input, TransformOp::LowerCase),
         TextTransform::TitleCase => transform_text(input, TransformOp::WordCase),
         TextTransform::SentenceCase => transform_text(input, TransformOp::SentenceCase),
-        TextTransform::StraightToCurlyQuotes => transform_text(input, TransformOp::EducateQuotes),
+        TextTransform::StraightToCurlyQuotes => straight_to_curly(input),
         TextTransform::CurlyToStraightQuotes => {
             transform_text(input, TransformOp::StraightenQuotes)
         }
     }
+}
+
+fn straight_to_curly(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut open_double = true;
+    let mut prev: Option<char> = None;
+    for ch in input.chars() {
+        match ch {
+            '"' => {
+                out.push(if open_double { '“' } else { '”' });
+                open_double = !open_double;
+            }
+            '\'' => {
+                let is_open =
+                    prev.is_none_or(|p| p.is_whitespace() || matches!(p, '(' | '[' | '—'));
+                out.push(if is_open { '‘' } else { '’' });
+            }
+            other => out.push(other),
+        }
+        prev = Some(ch);
+    }
+    out
 }
 
 fn sort_lines(input: &str, kind: SortKind, descending: bool) -> String {
@@ -171,6 +193,10 @@ mod tests {
         assert_eq!(
             apply_transform("\"oi\"", TextTransform::StraightToCurlyQuotes),
             "“oi”"
+        );
+        assert_eq!(
+            apply_transform("\"hi \"", TextTransform::StraightToCurlyQuotes),
+            "“hi ”"
         );
         assert_eq!(
             apply_transform("“oi” ‘x’", TextTransform::CurlyToStraightQuotes),

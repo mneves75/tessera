@@ -26,7 +26,7 @@ each milestone.
 ## State (`1.0.0-beta.2`, 2026-12-07)
 
 All milestones M0–M9, macOS power tools, Agents Notes (macOS & Linux), sandboxed ACP agents,
-formal verification (95 TLA+ checks), empirical Hillclimb optimizations, and 6-phase security
+formal verification (96 TLA+ checks), empirical Hillclimb optimizations, and 6-phase security
 remediations are consolidated into the **`1.0.0-beta.2`** public beta release on **Zed v1.31.0**
 and **Rust 1.100.0**. See [CHANGELOG.md](../../CHANGELOG.md) for the complete feature summary.
 
@@ -44,7 +44,7 @@ and **Rust 1.100.0**. See [CHANGELOG.md](../../CHANGELOG.md) for the complete fe
 
 This table records the milestone baseline now shipped in **`1.0.0-beta.2`** (including 478/480
 Notepad++ menu coverage, Liquid Glass icon, BBEdit-inspired `Tools › Tessera` power tools, lag
-probe and live menu sweep, Agents Notes on macOS and Linux, sandboxed ACP agents, 95 TLA+ formal
+probe and live menu sweep, Agents Notes on macOS and Linux, sandboxed ACP agents, 96 TLA+ formal
 checks, historical-bug property suites, empirical Hillclimb speedups, Nextpad++ macOS parity
 enhancements, and security audit findings closed). The full build proof runs
 `./init.sh --app --formal --advisories` at the release commit with

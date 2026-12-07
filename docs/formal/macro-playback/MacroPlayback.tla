@@ -16,6 +16,7 @@
 (*   - `MutSkipFlushOnStop.cfg`          (`FixFlushOnStop = FALSE`)        *)
 (*   - `MutDoubleEndOnSuspendPanic.cfg`  (`FixSuspendRemove = FALSE`)      *)
 (*   - `MutLeakPlaybackOnCancel.cfg`     (`FixPlayGuard = FALSE`)          *)
+(*   - `MutLeakHandingOnOnPanic.cfg`     (`FixHandingOnGuard = FALSE`)     *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -23,7 +24,8 @@ CONSTANTS
   FixPhaseEnum,      \* RecorderPhase enum forbids Recording while Playing
   FixFlushOnStop,    \* Stop Recording flushes pending_inputs before going Idle
   FixSuspendRemove,  \* UndoSteps::suspend removes opener before end() so Drop never double-ends
-  FixPlayGuard       \* PlaybackGuard::drop clears Playing even on task cancellation
+  FixPlayGuard,      \* PlaybackGuard::drop schedules async leave_playing on task cancellation
+  FixHandingOnGuard  \* HandingOnGuard::drop resets HANDING_ON on unwind
 
 VARIABLES
   phase,               \* "Idle" | "Recording" | "Playing"
@@ -31,13 +33,17 @@ VARIABLES
   steps,               \* 0..3
   playDepth,           \* 0..1
   playbackActive,      \* BOOLEAN: whether async playback task is actually running
+  cleanupPending,      \* BOOLEAN: detached PlaybackGuard::drop cleanup task queued
   undoOpen,            \* BOOLEAN: whether UndoSteps.open holds the active buffer
   undoTxDepth,         \* 0..2: actual open Zed transaction depth on buffer
   undoErr,             \* BOOLEAN: double-end / unbalanced transaction
-  simultaneousRecPlay  \* BOOLEAN: recording started while playback was active
+  simultaneousRecPlay, \* BOOLEAN: recording started while playback was active
+  handingOn,           \* BOOLEAN: clipboard_history::HANDING_ON thread-local flag
+  copyDispatching      \* BOOLEAN: inside focused.dispatch_action in copy_then_record
 
-vars == <<phase, pendingInputs, steps, playDepth, playbackActive,
-          undoOpen, undoTxDepth, undoErr, simultaneousRecPlay>>
+vars == <<phase, pendingInputs, steps, playDepth, playbackActive, cleanupPending,
+          undoOpen, undoTxDepth, undoErr, simultaneousRecPlay, handingOn,
+          copyDispatching>>
 
 TypeOK ==
   /\ phase \in {"Idle", "Recording", "Playing"}
@@ -45,10 +51,13 @@ TypeOK ==
   /\ steps \in 0..3
   /\ playDepth \in 0..1
   /\ playbackActive \in BOOLEAN
+  /\ cleanupPending \in BOOLEAN
   /\ undoOpen \in BOOLEAN
   /\ undoTxDepth \in 0..2
   /\ undoErr \in BOOLEAN
   /\ simultaneousRecPlay \in BOOLEAN
+  /\ handingOn \in BOOLEAN
+  /\ copyDispatching \in BOOLEAN
 
 Init ==
   /\ phase = "Idle"
@@ -56,10 +65,13 @@ Init ==
   /\ steps = 0
   /\ playDepth = 0
   /\ playbackActive = FALSE
+  /\ cleanupPending = FALSE
   /\ undoOpen = FALSE
   /\ undoTxDepth = 0
   /\ undoErr = FALSE
   /\ simultaneousRecPlay = FALSE
+  /\ handingOn = FALSE
+  /\ copyDispatching = FALSE
 
 -----------------------------------------------------------------------------
 (* Recording transitions (`commands/macros.rs`)                            *)
@@ -70,30 +82,34 @@ StartRecording ==
   /\ phase' = "Recording"
   /\ pendingInputs' = 0
   /\ steps' = 0
-  /\ UNCHANGED <<playDepth, playbackActive, undoOpen, undoTxDepth, undoErr>>
+  /\ UNCHANGED <<playDepth, playbackActive, cleanupPending, undoOpen,
+                 undoTxDepth, undoErr, handingOn, copyDispatching>>
 
 QueueInput ==
   /\ phase = "Recording"
   /\ pendingInputs < 2
   /\ pendingInputs' = pendingInputs + 1
-  /\ UNCHANGED <<phase, steps, playDepth, playbackActive, undoOpen, undoTxDepth,
-                 undoErr, simultaneousRecPlay>>
+  /\ UNCHANGED <<phase, steps, playDepth, playbackActive, cleanupPending,
+                 undoOpen, undoTxDepth, undoErr, simultaneousRecPlay,
+                 handingOn, copyDispatching>>
 
 FlushPendingInputs ==
   /\ phase = "Recording"
   /\ pendingInputs > 0
   /\ steps' = IF steps + pendingInputs > 3 THEN 3 ELSE steps + pendingInputs
   /\ pendingInputs' = 0
-  /\ UNCHANGED <<phase, playDepth, playbackActive, undoOpen, undoTxDepth,
-                 undoErr, simultaneousRecPlay>>
+  /\ UNCHANGED <<phase, playDepth, playbackActive, cleanupPending, undoOpen,
+                 undoTxDepth, undoErr, simultaneousRecPlay, handingOn,
+                 copyDispatching>>
 
 RecordKeystroke ==
   /\ phase = "Recording"
   /\ LET flushed == IF steps + pendingInputs > 3 THEN 3 ELSE steps + pendingInputs IN
      steps' = IF flushed + 1 > 3 THEN 3 ELSE flushed + 1
   /\ pendingInputs' = 0
-  /\ UNCHANGED <<phase, playDepth, playbackActive, undoOpen, undoTxDepth,
-                 undoErr, simultaneousRecPlay>>
+  /\ UNCHANGED <<phase, playDepth, playbackActive, cleanupPending, undoOpen,
+                 undoTxDepth, undoErr, simultaneousRecPlay, handingOn,
+                 copyDispatching>>
 
 StopRecording ==
   /\ phase = "Recording"
@@ -104,8 +120,9 @@ StopRecording ==
        \* Mutant: transitions to Idle without flushing pending_inputs
        /\ UNCHANGED <<steps, pendingInputs>>
   /\ phase' = "Idle"
-  /\ UNCHANGED <<playDepth, playbackActive, undoOpen, undoTxDepth,
-                 undoErr, simultaneousRecPlay>>
+  /\ UNCHANGED <<playDepth, playbackActive, cleanupPending, undoOpen,
+                 undoTxDepth, undoErr, simultaneousRecPlay, handingOn,
+                 copyDispatching>>
 
 -----------------------------------------------------------------------------
 (* Playback & UndoSteps transitions (`commands/macros.rs`, `playback.rs`)  *)
@@ -113,12 +130,13 @@ StopRecording ==
 StartPlayback ==
   /\ phase = "Idle"
   /\ ~playbackActive
+  /\ ~cleanupPending
   /\ steps > 0
   /\ phase' = "Playing"
   /\ playDepth' = 1
   /\ playbackActive' = TRUE
-  /\ UNCHANGED <<pendingInputs, steps, undoOpen, undoTxDepth,
-                 undoErr, simultaneousRecPlay>>
+  /\ UNCHANGED <<pendingInputs, steps, cleanupPending, undoOpen, undoTxDepth,
+                 undoErr, simultaneousRecPlay, handingOn, copyDispatching>>
 
 PlayEditStep ==
   /\ phase = "Playing"
@@ -129,7 +147,8 @@ PlayEditStep ==
      ELSE
        UNCHANGED <<undoOpen, undoTxDepth>>
   /\ UNCHANGED <<phase, pendingInputs, steps, playDepth, playbackActive,
-                 undoErr, simultaneousRecPlay>>
+                 cleanupPending, undoErr, simultaneousRecPlay, handingOn,
+                 copyDispatching>>
 
 PlayUndoActionOk ==
   /\ phase = "Playing"
@@ -137,7 +156,8 @@ PlayUndoActionOk ==
   /\ undoOpen
   \* suspend closes tx and reopens tx cleanly
   /\ UNCHANGED <<phase, pendingInputs, steps, playDepth, playbackActive,
-                 undoOpen, undoTxDepth, undoErr, simultaneousRecPlay>>
+                 cleanupPending, undoOpen, undoTxDepth, undoErr,
+                 simultaneousRecPlay, handingOn, copyDispatching>>
 
 PlayUndoActionPanic ==
   /\ phase = "Playing"
@@ -155,11 +175,11 @@ PlayUndoActionPanic ==
        /\ undoErr' = TRUE
   /\ playbackActive' = FALSE
   /\ IF FixPlayGuard THEN
-       /\ phase' = "Idle"
-       /\ playDepth' = 0
+       /\ cleanupPending' = TRUE
+       /\ UNCHANGED <<phase, playDepth>>
      ELSE
-       UNCHANGED <<phase, playDepth>>
-  /\ UNCHANGED <<pendingInputs, steps, simultaneousRecPlay>>
+       UNCHANGED <<phase, playDepth, cleanupPending>>
+  /\ UNCHANGED <<pendingInputs, steps, simultaneousRecPlay, handingOn, copyDispatching>>
 
 PlayFinish ==
   /\ phase = "Playing"
@@ -167,23 +187,66 @@ PlayFinish ==
   /\ undoOpen' = FALSE
   /\ undoTxDepth' = IF undoOpen /\ undoTxDepth > 0 THEN undoTxDepth - 1 ELSE 0
   /\ playbackActive' = FALSE
+  /\ cleanupPending' = FALSE
   /\ phase' = "Idle"
   /\ playDepth' = 0
-  /\ UNCHANGED <<pendingInputs, steps, undoErr, simultaneousRecPlay>>
+  /\ UNCHANGED <<pendingInputs, steps, undoErr, simultaneousRecPlay, handingOn,
+                 copyDispatching>>
 
-PlayCancelOrError ==
+CancelPlayback ==
   /\ phase = "Playing"
   /\ playbackActive
   /\ undoOpen' = FALSE
   /\ undoTxDepth' = IF undoOpen /\ undoTxDepth > 0 THEN undoTxDepth - 1 ELSE 0
   /\ playbackActive' = FALSE
   /\ IF FixPlayGuard THEN
-       /\ phase' = "Idle"
-       /\ playDepth' = 0
+       \* `PlaybackGuard::drop` schedules async `leave_playing` while `phase` stays "Playing".
+       /\ cleanupPending' = TRUE
+       /\ UNCHANGED <<phase, playDepth>>
      ELSE
        \* Shipped bug: cancelling task at .await skips post-await cleanup, leaving playing = 1!
-       UNCHANGED <<phase, playDepth>>
-  /\ UNCHANGED <<pendingInputs, steps, undoErr, simultaneousRecPlay>>
+       UNCHANGED <<phase, playDepth, cleanupPending>>
+  /\ UNCHANGED <<pendingInputs, steps, undoErr, simultaneousRecPlay, handingOn,
+                 copyDispatching>>
+
+FinishAsyncCleanup ==
+  /\ cleanupPending
+  /\ cleanupPending' = FALSE
+  /\ phase' = "Idle"
+  /\ playDepth' = 0
+  /\ UNCHANGED <<pendingInputs, steps, playbackActive, undoOpen, undoTxDepth,
+                 undoErr, simultaneousRecPlay, handingOn, copyDispatching>>
+
+-----------------------------------------------------------------------------
+(* Clipboard copy dispatch (`panels/clipboard_history.rs`)                 *)
+
+StartCopyDispatch ==
+  /\ ~copyDispatching
+  /\ ~handingOn
+  /\ copyDispatching' = TRUE
+  /\ handingOn' = TRUE
+  /\ UNCHANGED <<phase, pendingInputs, steps, playDepth, playbackActive,
+                 cleanupPending, undoOpen, undoTxDepth, undoErr,
+                 simultaneousRecPlay>>
+
+FinishCopyDispatch ==
+  /\ copyDispatching
+  /\ copyDispatching' = FALSE
+  /\ handingOn' = FALSE
+  /\ UNCHANGED <<phase, pendingInputs, steps, playDepth, playbackActive,
+                 cleanupPending, undoOpen, undoTxDepth, undoErr,
+                 simultaneousRecPlay>>
+
+PanicCopyDispatch ==
+  /\ copyDispatching
+  /\ copyDispatching' = FALSE
+  /\ IF FixHandingOnGuard THEN
+       handingOn' = FALSE
+     ELSE
+       UNCHANGED handingOn
+  /\ UNCHANGED <<phase, pendingInputs, steps, playDepth, playbackActive,
+                 cleanupPending, undoOpen, undoTxDepth, undoErr,
+                 simultaneousRecPlay>>
 
 Next ==
   \/ StartRecording
@@ -196,7 +259,11 @@ Next ==
   \/ PlayUndoActionOk
   \/ PlayUndoActionPanic
   \/ PlayFinish
-  \/ PlayCancelOrError
+  \/ CancelPlayback
+  \/ FinishAsyncCleanup
+  \/ StartCopyDispatch
+  \/ FinishCopyDispatch
+  \/ PanicCopyDispatch
 
 Spec == Init /\ [][Next]_vars
 
@@ -215,6 +282,9 @@ PendingInputsFlushedBeforeStop ==
   (phase = "Idle") => (pendingInputs = 0)
 
 PlaybackGuardBalanced ==
-  (phase = "Playing") <=> playbackActive
+  (phase = "Playing") <=> (playbackActive \/ cleanupPending)
+
+HandingOnNeverStuck ==
+  (~copyDispatching) => (~handingOn)
 
 =============================================================================

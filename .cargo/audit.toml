@@ -20,6 +20,20 @@ ignore = [
     "RUSTSEC-2026-0570",  # not reachable: wasmtime, no .wasm grammar is loaded
     "RUSTSEC-2026-0572",  # not reachable: wasmtime, no .wasm grammar is loaded
     "RUSTSEC-2026-0573",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0633",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0634",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0635",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0636",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0637",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0638",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0639",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0640",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0641",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0642",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0643",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0646",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0647",  # not reachable: wasmtime, no .wasm grammar is loaded
+    "RUSTSEC-2026-0648",  # not reachable: wasmtime, no .wasm grammar is loaded
     "RUSTSEC-2026-0566",  # not built: wasmtime-wasi is not in Cargo.lock
     "RUSTSEC-2026-0571",  # not built: wasmtime-wasi-http is not in Cargo.lock
     "RUSTSEC-2026-0391",  # not reachable: zstd, no context is reused

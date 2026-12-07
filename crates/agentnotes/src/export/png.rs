@@ -228,6 +228,28 @@ impl ParseState {
 
 /// Lays the note out as one SVG card; a note taller than the card limit is refused, not cut.
 fn build_svg(markdown: &str, title: &str, math: Option<&MathRenderer>) -> Result<String, String> {
+    let svg = render_svg(markdown, title, math);
+    // Drawing stops once the limit is reached, so reaching it means content may be missing.
+    if svg.at_limit() {
+        return Err("A nota é longa demais para uma imagem PNG; exporte em PDF.".to_owned());
+    }
+
+    let total_height = (svg.y + INNER_PAD + OUTER_PAD).max(240.0);
+    let card_h = total_height - 2.0 * OUTER_PAD;
+    let card_w = CARD_WIDTH - 2.0 * OUTER_PAD;
+
+    Ok(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{CARD_WIDTH:.0}\" height=\"{total_height:.0}\" viewBox=\"0 0 {CARD_WIDTH:.0} {total_height:.0}\">\n\
+         <rect x=\"0\" y=\"0\" width=\"{CARD_WIDTH:.0}\" height=\"{total_height:.0}\" fill=\"#f3f4f6\"/>\n\
+         <rect x=\"{OUTER_PAD:.0}\" y=\"{OUTER_PAD:.0}\" width=\"{card_w:.0}\" height=\"{card_h:.0}\" rx=\"8\" fill=\"#ffffff\" stroke=\"#d0d5dd\" stroke-width=\"1\"/>\n\
+         <rect x=\"{OUTER_PAD:.0}\" y=\"{OUTER_PAD:.0}\" width=\"{card_w:.0}\" height=\"4\" rx=\"2\" fill=\"#2563eb\"/>\n\
+         {}\
+         </svg>\n",
+        svg.elements
+    ))
+}
+
+fn render_svg<'a>(markdown: &str, title: &str, math: Option<&'a MathRenderer>) -> SvgBuilder<'a> {
     let mut svg = SvgBuilder::new(math);
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
@@ -485,24 +507,7 @@ fn build_svg(markdown: &str, title: &str, math: Option<&MathRenderer>) -> Result
         }
         flush_block(&mut svg, &mut st);
     }
-    // Drawing stops once the limit is reached, so reaching it means content may be missing.
-    if svg.at_limit() {
-        return Err("A nota é longa demais para uma imagem PNG; exporte em PDF.".to_owned());
-    }
-
-    let total_height = (svg.y + INNER_PAD + OUTER_PAD).max(240.0);
-    let card_h = total_height - 2.0 * OUTER_PAD;
-    let card_w = CARD_WIDTH - 2.0 * OUTER_PAD;
-
-    Ok(format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{CARD_WIDTH:.0}\" height=\"{total_height:.0}\" viewBox=\"0 0 {CARD_WIDTH:.0} {total_height:.0}\">\n\
-         <rect x=\"0\" y=\"0\" width=\"{CARD_WIDTH:.0}\" height=\"{total_height:.0}\" fill=\"#f3f4f6\"/>\n\
-         <rect x=\"{OUTER_PAD:.0}\" y=\"{OUTER_PAD:.0}\" width=\"{card_w:.0}\" height=\"{card_h:.0}\" rx=\"8\" fill=\"#ffffff\" stroke=\"#d0d5dd\" stroke-width=\"1\"/>\n\
-         <rect x=\"{OUTER_PAD:.0}\" y=\"{OUTER_PAD:.0}\" width=\"{card_w:.0}\" height=\"4\" rx=\"2\" fill=\"#2563eb\"/>\n\
-         {}\
-         </svg>\n",
-        svg.elements
-    ))
+    svg
 }
 
 fn flush_block(svg: &mut SvgBuilder<'_>, st: &mut ParseState) {
@@ -554,6 +559,9 @@ fn flush_block(svg: &mut SvgBuilder<'_>, st: &mut ParseState) {
 }
 
 fn draw_code_box(svg: &mut SvgBuilder<'_>, code: &str, st: &ParseState) {
+    if svg.at_limit() {
+        return;
+    }
     let indent = (st.quote_depth as f32) * 16.0;
     let box_x = svg.left_x + indent;
     let box_w = (CONTENT_WIDTH - indent).max(120.0);
@@ -561,15 +569,40 @@ fn draw_code_box(svg: &mut SvgBuilder<'_>, code: &str, st: &ParseState) {
     let size = 13.0;
     let leading = 19.0;
     let max_chars = ((box_w - 2.0 * pad) / (size * 0.60)).floor().max(12.0) as usize;
+    let limit_y = MAX_SVG_HEIGHT - OUTER_PAD - INNER_PAD;
+    let first_baseline = svg.y + pad + size;
+    let max_lines = if first_baseline >= limit_y {
+        1
+    } else {
+        ((limit_y - first_baseline) / leading).ceil() as usize + 1
+    };
 
-    let mut lines = Vec::new();
-    for raw in code.trim_end_matches('\n').lines() {
-        let chars: Vec<char> = raw.chars().collect();
-        if chars.is_empty() {
+    let mut lines = Vec::with_capacity(max_lines.min(256));
+    'outer: for raw in code.trim_end_matches('\n').lines() {
+        if raw.is_empty() {
             lines.push(String::new());
-        } else {
-            for chunk in chars.chunks(max_chars) {
-                lines.push(chunk.iter().collect());
+            if lines.len() >= max_lines {
+                break;
+            }
+            continue;
+        }
+        let mut buf = String::new();
+        let mut count = 0;
+        for ch in raw.chars() {
+            buf.push(ch);
+            count += 1;
+            if count == max_chars {
+                lines.push(std::mem::take(&mut buf));
+                count = 0;
+                if lines.len() >= max_lines {
+                    break 'outer;
+                }
+            }
+        }
+        if !buf.is_empty() {
+            lines.push(buf);
+            if lines.len() >= max_lines {
+                break;
             }
         }
     }
@@ -771,9 +804,34 @@ mod tests {
 
     #[test]
     fn draw_code_box_stops_at_height_limit() {
-        let huge_code = "line\n".repeat(1000);
+        let huge_code = "line\n".repeat(5000);
         let md = format!("```\n{huge_code}```\n");
         let err = export_png(&md, "Huge Code", None).expect_err("oversized code block refused");
         assert!(err.contains("longa demais"), "{err}");
+
+        let svg = render_svg(&md, "Huge Code", None);
+        assert!(svg.at_limit());
+        let text_count = svg.elements.matches("<text").count();
+        assert!(
+            text_count < 600,
+            "expected bounded <text emission, got {text_count}"
+        );
+        let rect_height: f32 = svg
+            .elements
+            .split("height=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .and_then(|h| h.parse().ok())
+            .expect("code box rect height");
+        assert!(
+            rect_height < 5000.0,
+            "expected bounded code box wrapping, got rect height {rect_height}"
+        );
+
+        let long_line = "a".repeat(200_000);
+        let single_md = format!("```\n{long_line}\n```\n");
+        let single_svg = render_svg(&single_md, "Long Line", None);
+        assert!(single_svg.at_limit());
+        assert!(single_svg.elements.matches("<text").count() < 600);
     }
 }

@@ -204,19 +204,13 @@ impl Find<'_> {
                 if index_document + width > limit_pos {
                     break;
                 }
-                if valid {
-                    if let Some(text) = folded(cp) {
-                        let fb = text.as_bytes();
-                        flat = fb.len();
-                        matches = search.get(index_search..index_search + flat) == Some(fb);
-                    } else {
-                        flat = w;
-                        matches =
-                            search.get(index_search..index_search + flat) == Some(&bytes[..w]);
-                    }
+                if let Some(text) = valid.then(|| folded(cp)).flatten() {
+                    let fb = text.as_bytes();
+                    flat = fb.len();
+                    matches = search.get(index_search..index_search + flat) == Some(fb);
                 } else {
-                    flat = 1;
-                    matches = search.get(index_search..index_search + 1) == Some(&bytes[..1]);
+                    flat = w;
+                    matches = search.get(index_search..index_search + flat) == Some(&bytes[..w]);
                 }
             }
             if !matches {
@@ -770,5 +764,28 @@ mod tests {
         assert_eq!(word_at(view, 13), 13..14, "'.' ends the word before");
         assert_eq!(word_at(view, 15), 15..15, "inside CR LF");
         assert_eq!(word_at(view, view.len()), view.len()..view.len());
+    }
+
+    #[test]
+    fn case_insensitive_search_matches_noncharacter_u_fffe() {
+        let doc = "a\u{FFFE}b";
+        let len = doc.len() as isize;
+        let find = super::Find {
+            text: super::Parts::from(doc),
+            search: "\u{FFFE}".as_bytes(),
+            match_case: false,
+            whole_word: false,
+        };
+        assert_eq!(find.run(0, len), Some((1, 3)), "forward U+FFFE");
+        assert_eq!(find.run(len, 0), Some((1, 3)), "reverse U+FFFE");
+
+        let upper_find = super::Find {
+            text: super::Parts::from(doc),
+            search: "A\u{FFFE}B".as_bytes(),
+            match_case: false,
+            whole_word: false,
+        };
+        assert_eq!(upper_find.run(0, len), Some((0, 5)), "forward A+FFFE+B");
+        assert_eq!(upper_find.run(len, 0), Some((0, 5)), "reverse A+FFFE+B");
     }
 }

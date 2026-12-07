@@ -6,7 +6,7 @@ Models checked with `everystate 0.4.1`:
 EVERYSTATE=<everystate> docs/formal/check.sh
 ```
 
-Total formal checks in `docs/formal/`: **95** (up from 80 baseline: +1 in `vault-move`, +5 in `close-rescue`, +4 in `external-monitor`, +5 in `macro-playback`).
+Total formal checks in `docs/formal/`: **96** (up from 80 baseline: +1 in `vault-move`, +5 in `close-rescue`, +4 in `external-monitor`, +6 in `macro-playback`).
 
 ## Summary of Models & Results
 
@@ -15,7 +15,7 @@ Total formal checks in `docs/formal/`: **95** (up from 80 baseline: +1 in `vault
 | `vault-move` | `VaultMove` 164 / 326 | `VaultMoveAsShipped` (Residual 25); `VaultMoveNoRollback` (V7-2); `MutNoLock`; `MutNoPreCover`; `MutNoDurableCover` (V9-1, 66 / 102) |
 | `close-rescue` | `CloseRescue` 2,312 / 5,899 | `MutLeakClosingGuard` (925 / 1,792); `MutNoStaleCheck` (916 / 1,794); `MutKeepNoToAllOnStale` (933 / 1,811); `MutCloseBeforeRescue` (105 / 165) |
 | `external-monitor` | `ExternalMonitor` 1,924 / 8,850 | `MutNoAppCleanupOnWindowClose` (32 / 41); `MutNoMonitorGeneration` (53 / 84); `MutQueueGuardNoGen` (101 / 205) |
-| `macro-playback` | `MacroPlayback` 22 / 72 | `MutRecordDuringPlayback` (18 / 34); `MutSkipFlushOnStop` (7 / 9); `MutDoubleEndOnSuspendPanic` (22 / 54); `MutLeakPlaybackOnCancel` (19 / 36) |
+| `macro-playback` | `MacroPlayback` 50 / 224 | `MutRecordDuringPlayback` (29 / 74); `MutSkipFlushOnStop` (9 / 14); `MutDoubleEndOnSuspendPanic` (41 / 125); `MutLeakPlaybackOnCancel` (30 / 76); `MutLeakHandingOnOnPanic` (7 / 10) |
 
 ## Part 1 — Closure of `FINDINGS-v09.md` (`V9-1`, `V9-2`, `V9-3`)
 
@@ -58,6 +58,6 @@ Total formal checks in `docs/formal/`: **95** (up from 80 baseline: +1 in `vault
   - Updated `UndoSteps::suspend` (`crates/tessera/src/playback.rs`) to remove the suspended buffer's opener from `open` before ending its transaction, and added `UndoSteps::resume` to re-insert it on `begin`.
   - Replaced bare `HANDING_ON.set(true)` / `HANDING_ON.set(false)` in `crates/tessera/src/panels/clipboard_history.rs` with RAII `HandingOnGuard` (`Drop`).
 - **Finding V11-5 (fixed)**: `perform` (`IDM_MACRO_STARTRECORDINGMACRO` / `IDC_EDIT_TOGGLEMACRORECORDING`) did not check `playing > 0`, allowing recording to start while playback was running (`MutRecordDuringPlayback.cfg`, exit 12 in 6 steps). `RecorderPhase` makes simultaneous recording and playback unrepresentable.
-- **Finding V11-6 (fixed)**: Cancelling a playback task at an `.await` skipped the post-`.await` `playing -= 1` update (`MutLeakPlaybackOnCancel.cfg`, exit 12 in 6 steps), permanently blocking future playback. `PlaybackGuard::drop` clears `Playing` on cancellation.
+- **Finding V11-6 (fixed)**: Cancelling a playback task at an `.await` skipped the post-`.await` `playing -= 1` update (`MutLeakPlaybackOnCancel.cfg`, exit 12 in 6 steps), permanently blocking future playback. `PlaybackGuard::drop` queues an async `leave_playing` cleanup (`cleanupPending` window until `FinishAsyncCleanup` runs) on cancellation.
 - **Finding V11-7 (fixed)**: `UndoSteps::suspend` left `(buffer, opener)` inside `UndoSteps::open` while closing its transaction (`MutDoubleEndOnSuspendPanic.cfg`, exit 12 in 7 steps), so a panic during `dispatch_action` caused `UndoSteps::drop` to end an already-closed transaction.
-- **Finding V11-8 (fixed)**: A panic inside `focused.dispatch_action` in `clipboard_history::copy_then_record` left `HANDING_ON` stuck `true`, permanently disabling clipboard history capture on that thread. `HandingOnGuard` resets `HANDING_ON` on unwind.
+- **Finding V11-8 (fixed)**: A panic inside `focused.dispatch_action` in `clipboard_history::copy_then_record` left `HANDING_ON` stuck `true`, permanently disabling clipboard history capture on that thread (`MutLeakHandingOnOnPanic.cfg`, exit 12 in 3 steps). `HandingOnGuard` resets `HANDING_ON` on unwind.

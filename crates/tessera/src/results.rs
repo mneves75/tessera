@@ -441,18 +441,55 @@ impl ResultsPanel {
         });
     }
 
-    /// Visibility-aware `Copy`: copies visible (non-collapsed, non-filtered) lines within the
-    /// active selection, skipping folded rows.
+    /// Visibility-aware `Copy`: copies the active selection within visible (non-collapsed,
+    /// non-filtered) rows, skipping folded rows without expanding partial selections.
     pub(crate) fn copy_visible(&mut self, cx: &mut Context<Self>) {
         let text = self.editor.update(cx, |editor, cx| {
-            let (start_row, end_row, _) = selected_row_range(editor, cx);
-            let lines = visible_editor_lines(editor, start_row, end_row, cx);
+            let display = editor.display_snapshot(cx);
+            let buffer = display.buffer_snapshot();
+            let selection = editor.selections.newest::<Point>(&display);
+            let (start, end) = (selection.start, selection.end);
+            if start == end {
+                return String::new();
+            }
+            let max_row = buffer.max_row().0;
+            let end_row = end.row.min(max_row);
+            if start.row > end_row {
+                return String::new();
+            }
+            let folds: Vec<(Point, Point)> = display
+                .folds_in_range(MultiBufferOffset(0)..buffer.len())
+                .map(|fold| {
+                    (
+                        fold.range.start.to_point(buffer),
+                        fold.range.end.to_point(buffer),
+                    )
+                })
+                .collect();
             let mut out = String::new();
-            for (_, line_text) in lines {
-                if !line_text.is_empty() {
-                    out.push_str(&line_text);
+            let mut first_visible = true;
+            for row in start.row..=end_row {
+                let line_end = buffer.clip_point(Point::new(row, u32::MAX), Bias::Left);
+                if is_row_collapsed(&folds, row, line_end.column) {
+                    continue;
+                }
+                let col_start = if row == start.row {
+                    start.column.min(line_end.column)
+                } else {
+                    0
+                };
+                let col_end = if row == end.row {
+                    end.column.min(line_end.column)
+                } else {
+                    line_end.column
+                };
+                if !first_visible {
                     out.push('\n');
                 }
+                first_visible = false;
+                out.extend(
+                    buffer.text_for_range(Point::new(row, col_start)..Point::new(row, col_end)),
+                );
             }
             out
         });
@@ -2209,5 +2246,69 @@ mod tests {
             .unwrap_or_default();
         let expected_paths = format!("{}\n{}", file_a.to_string_lossy(), file_b.to_string_lossy());
         assert_eq!(all_paths, expected_paths);
+    }
+
+    #[gpui::test]
+    async fn copy_visible_copies_exact_partial_selection(cx: &mut TestAppContext) {
+        let (window, workspace, _editor, _folder) =
+            find_all_of(b"ab one\nab two\n", "ab", cx).await;
+        let results = panel(&workspace, cx);
+
+        // Partial selection inside a single result row ("\tLine 1: ab one"): select only "ab".
+        window
+            .update(cx, |_, window, cx| {
+                results.update(cx, |panel, cx| {
+                    panel.editor.update(cx, |editor, cx| {
+                        editor.change_selections(Default::default(), window, cx, |s| {
+                            s.select_ranges([Point::new(2, 9)..Point::new(2, 11)])
+                        });
+                    });
+                    panel.copy_visible(cx);
+                });
+            })
+            .expect("window");
+        let single_span = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        assert_eq!(single_span, "ab");
+
+        // Multi-row partial selection preserves exact start/end columns without expanding.
+        window
+            .update(cx, |_, window, cx| {
+                results.update(cx, |panel, cx| {
+                    panel.editor.update(cx, |editor, cx| {
+                        editor.change_selections(Default::default(), window, cx, |s| {
+                            s.select_ranges([Point::new(2, 9)..Point::new(3, 11)])
+                        });
+                    });
+                    panel.copy_visible(cx);
+                });
+            })
+            .expect("window");
+        let multi_span = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        assert_eq!(multi_span, "ab one\n\tLine 2: ab");
+
+        // Caret-only selection does not overwrite clipboard.
+        window
+            .update(cx, |_, window, cx| {
+                results.update(cx, |panel, cx| {
+                    panel.editor.update(cx, |editor, cx| {
+                        editor.change_selections(Default::default(), window, cx, |s| {
+                            s.select_ranges([Point::new(2, 9)..Point::new(2, 9)])
+                        });
+                    });
+                    panel.copy_visible(cx);
+                });
+            })
+            .expect("window");
+        let after_empty = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        assert_eq!(after_empty, "ab one\n\tLine 2: ab");
     }
 }

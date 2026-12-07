@@ -53,6 +53,20 @@ The resolution also updates `form_urlencoded` to 1.2.3. The RustSec scan at data
 | RUSTSEC-2026-0571 (`wasmtime-wasi-http`: heap growth through empty body writes) | wasmtime 48.0.7 | as above | not built | The flaw is in `wasmtime-wasi-http`, which is not in `Cargo.lock`. |
 | RUSTSEC-2026-0572 (panic when a component cancels a stream copy on the wrong end) | wasmtime 48.0.7 | as above | not reachable | As for RUSTSEC-2026-0422. |
 | RUSTSEC-2026-0573 (abort when a GC heap reservation is not page-aligned) | wasmtime 48.0.7 | as above | not reachable | As for RUSTSEC-2026-0422. |
+| RUSTSEC-2026-0633 (memory corruption instantiating non-exported component module) | wasmtime 48.0.10 | as above | not reachable | As for RUSTSEC-2026-0422: no `.wasm` grammar or component is ever loaded. |
+| RUSTSEC-2026-0634 (Cranelift spillslot offsets wrap for very large function frames) | wasmtime 48.0.10 | as above | not reachable | As for RUSTSEC-2026-0422: no `.wasm` grammar is ever loaded. |
+| RUSTSEC-2026-0635 (incorrect state on partial writes and cancellation can panic host) | wasmtime 48.0.10 | as above | not reachable | As for RUSTSEC-2026-0422: no `.wasm` grammar or component is ever loaded. |
+| RUSTSEC-2026-0636 (call hook error in `table.grow` segfaults host) | wasmtime 48.0.10 | as above | not reachable | As for RUSTSEC-2026-0422: no `.wasm` grammar is ever loaded. |
+| RUSTSEC-2026-0637 (Cranelift jump offsets could overflow at extreme ends of ranges) | wasmtime 48.0.10 | as above | not reachable | As for RUSTSEC-2026-0422: no `.wasm` grammar is ever loaded. |
+| RUSTSEC-2026-0638 (fuel amplification via Cranelift LICM) | wasmtime 48.0.10 | as above | not reachable | As for RUSTSEC-2026-0422: no `.wasm` grammar is ever loaded. |
+| RUSTSEC-2026-0639 (Wasm bulk memory operations lack Spectre guards) | wasmtime 48.0.10 | as above | not reachable | As for RUSTSEC-2026-0422: no `.wasm` grammar is ever loaded. |
+| RUSTSEC-2026-0640 (invalid roots from struct/array downcasts on `OwnedRooted`/`ManuallyRooted`) | wasmtime 48.0.10 | as above | not reachable | As for RUSTSEC-2026-0422: no `.wasm` grammar is ever loaded. |
+| RUSTSEC-2026-0641 (stale exit FP in `resource.drop` lets guest segfault host via call hooks) | wasmtime 48.0.10 | as above | not reachable | As for RUSTSEC-2026-0422: no `.wasm` grammar or component is ever loaded. |
+| RUSTSEC-2026-0642 (stale stack limit on cross-thread re-entry allows guest stack overflow) | wasmtime 48.0.10 | as above | not reachable | As for RUSTSEC-2026-0422: no `.wasm` grammar is ever loaded. |
+| RUSTSEC-2026-0643 (guest can panic host after host resource destructor swallows a trap) | wasmtime 48.0.10 | as above | not reachable | As for RUSTSEC-2026-0422: no `.wasm` grammar or component is ever loaded. |
+| RUSTSEC-2026-0646 (component self-instantiation with resources may panic) | wasmtime 48.0.10 | as above | not reachable | As for RUSTSEC-2026-0422: no `.wasm` grammar or component is ever loaded. |
+| RUSTSEC-2026-0647 (panic from reusing subtask id from canceled task) | wasmtime 48.0.10 | as above | not reachable | As for RUSTSEC-2026-0422: no `.wasm` grammar or component is ever loaded. |
+| RUSTSEC-2026-0648 (lists of zero-sized types consume no hostcall fuel) | wasmtime 48.0.10 | as above | not reachable | As for RUSTSEC-2026-0422: no `.wasm` grammar or component is ever loaded. |
 | RUSTSEC-2026-0391 (data from an abandoned stream leaks into the next on a reused context) | zstd 0.13.3 | `rpc` → `client`, `language`, `project`, …; `include-flate-compress` → `include-flate` → `rust-embed` → `util`, `grammars` | not reachable | The affected functions are `stream::raw::Encoder::with_context` and `Decoder::with_context`. Zed's `rpc` calls only `stream::encode_all` and `stream::copy_decode` (`crates/rpc/src/message_stream.rs:54,88`), which make a new context each call (`zstd-0.13.3/src/stream/functions.rs:17-36`); `include-flate` uses `zstd::Decoder` (`include-flate-compress-0.3.4/src/lib.rs:28-31`) on bytes embedded at build time. Nothing in the graph reuses a context. `rpc`'s stream also carries only a collaboration connection, which Tessera never makes (RUSTSEC-2023-0071). |
 | RUSTSEC-2026-0403 (uninitialized memory when streaming decompression of a legacy frame fails) | zstd-safe 7.3.0 | under `zstd`, as above | not reachable | Only `zstd::stream::write::Decoder` exposes it; the advisory says `read::Decoder` and `decode_all` are not affected. `copy_decode` uses `read::Decoder` (`zstd-0.13.3/src/stream/mod.rs:21`, `functions.rs:22`), and so does `include-flate`. |
 | RUSTSEC-2026-0398 (`Seekable::decompress` sets a length past capacity) | zstd-safe 7.3.0 | as above | not built | The `seekable` feature is off: `cargo tree -e features -i zstd-safe@7.3.0` lists only `arrays`, `legacy`, `std` and `zdict_builder`. |
@@ -78,13 +92,13 @@ No fix is pending for these; they leave with a Zed bump.
   1.0.15, RUSTSEC-2026-0441 pin-utils 0.1.0, RUSTSEC-2025-0134 rustls-pemfile 2.2.0,
   RUSTSEC-2026-0206 rustybuzz 0.20.1, RUSTSEC-2026-0192 ttf-parser 0.25.1, RUSTSEC-2026-0371
   zbus_names 4.3.2, RUSTSEC-2026-0370 zvariant 5.11.0, RUSTSEC-2026-0372 zvariant_derive 5.11.0.
-- Yanked: core2 0.4.0, spin 0.9.8, spin 0.10.0.
+- Yanked: core2 0.4.0, pin-project-lite 0.2.16, spin 0.9.8, spin 0.10.0.
 
 ## Record
 
-- Date: 2026-11-23, at `028475e9` (`Cargo.lock` updated for vendored `gpui`/`gpui_apple` and `url` 2.5.9 / `form_urlencoded` 1.2.3).
-- Tool: `cargo-audit` 0.22.2, `cargo audit --file Cargo.lock --no-fetch --json`: 0 unignored vulnerabilities and 14 warnings (11 unmaintained, 3 yanked; the 21 vulnerabilities and 22 unsound warnings above are ignored in `.cargo/audit.toml`) among 1,144 locked crates.
-- Advisory database: `~/.cargo/advisory-db` at `55e1c3df`, checked offline.
+- Date: 2026-12-07, at `f79b65e8` (`Cargo.lock` updated for `wasmtime 48.0.10`, `1.0.0-beta.2`).
+- Tool: `cargo-audit` 0.22.2, `cargo audit --file Cargo.lock --no-fetch`: 0 unignored vulnerabilities and 16 allowed warnings (12 unmaintained, 4 yanked; the 35 vulnerabilities and 22 unsound warnings above are ignored in `.cargo/audit.toml`) among 1,258 locked dependencies.
+- Advisory database: `~/.cargo/advisory-db` at `7720381b`, checked offline.
 - Rule: a new advisory gets a row here before its id goes into `.cargo/audit.toml`.
 - Not covered: the vendored C and C++ (`crates/lexilla/upstream`, `crates/npp_regex/upstream`,
   `crates/uchardet/upstream`) are not crates, and `cargo audit` does not see them.

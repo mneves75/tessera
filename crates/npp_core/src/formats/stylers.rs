@@ -407,8 +407,8 @@ pub fn merge_stylers_from_model(
     let m = XmlDoc::scan(model_xml)?;
     let u = XmlDoc::scan(user_xml)?;
     let model_date_str = m.attr_value(m.root, "modelDate");
-    let v_model = parse_model_date(model_date_str);
-    let v_user = parse_model_date(u.attr_value(u.root, "modelDate"));
+    let v_model = parse_model_date(model_date_str.as_deref());
+    let v_user = parse_model_date(u.attr_value(u.root, "modelDate").as_deref());
     if v_model <= 0 || v_user >= v_model {
         return Ok(None);
     }
@@ -416,7 +416,7 @@ pub fn merge_stylers_from_model(
 
     let mut merger = StylersMerger::new(&u, &m);
     merger.merge_all()?;
-    merger.set_attr_value(u.root, "modelDate", model_date)?;
+    merger.set_attr_value(u.root, "modelDate", escape_xml_attr(&model_date))?;
     let merged = merger.apply()?;
 
     Tree::parse(merged.as_bytes())?
@@ -537,8 +537,9 @@ impl<'a> XmlDoc<'a> {
             .find(|a| self.slice(&a.name) == name)
     }
 
-    fn attr_value(&self, elem: usize, name: &str) -> Option<&'a str> {
-        self.attr(elem, name).map(|a| self.slice(&a.value))
+    fn attr_value(&self, elem: usize, name: &str) -> Option<Cow<'a, str>> {
+        self.attr(elem, name)
+            .map(|a| decode_xml_attr(self.slice(&a.value)))
     }
 
     fn children_named<'b>(
@@ -789,6 +790,103 @@ fn detect_indent_unit<'a>(doc: &XmlDoc<'a>) -> &'a str {
     "    "
 }
 
+fn decode_xml_attr(raw: &str) -> Cow<'_, str> {
+    if !raw.contains('&') {
+        return Cow::Borrowed(raw);
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after_amp = &rest[amp + 1..];
+        if let Some(semi) = after_amp.find(';') {
+            let entity = &after_amp[..semi];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .filter(|&cp| is_xml_char(cp))
+                        .and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => entity[1..]
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&cp| is_xml_char(cp))
+                    .and_then(char::from_u32),
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = &after_amp[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after_amp;
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+fn is_xml_char(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
+    )
+}
+
+fn escape_xml_attr(raw: &str) -> Cow<'_, str> {
+    if !raw.contains(['&', '<', '>', '"', '\'']) {
+        return Cow::Borrowed(raw);
+    }
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            other => out.push(other),
+        }
+    }
+    Cow::Owned(out)
+}
+
+struct XmlLines<'a> {
+    rest: Option<&'a str>,
+}
+
+impl<'a> Iterator for XmlLines<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<&'a str> {
+        let s = self.rest?;
+        match s.find(['\r', '\n']) {
+            None => {
+                self.rest = None;
+                Some(s)
+            }
+            Some(pos) => {
+                let line = &s[..pos];
+                let skip =
+                    if s.as_bytes()[pos] == b'\r' && s.as_bytes().get(pos + 1) == Some(&b'\n') {
+                        2
+                    } else {
+                        1
+                    };
+                self.rest = Some(&s[pos + skip..]);
+                Some(line)
+            }
+        }
+    }
+}
+
 fn widget_key<'a>(doc: &XmlDoc<'a>, elem: usize) -> Cow<'a, str> {
     if let Some(sid) = doc.attr_value(elem, "styleID")
         && let Ok(v) = sid.trim().parse::<i32>()
@@ -797,12 +895,12 @@ fn widget_key<'a>(doc: &XmlDoc<'a>, elem: usize) -> Cow<'a, str> {
     {
         return Cow::Owned(v.to_string());
     }
-    Cow::Borrowed(doc.attr_value(elem, "name").unwrap_or(""))
+    doc.attr_value(elem, "name").unwrap_or(Cow::Borrowed(""))
 }
 
 #[derive(Default)]
 struct Pending<'a> {
-    attrs: Vec<(&'a str, &'a str, char)>,
+    attrs: Vec<(&'a str, Cow<'a, str>, char)>,
     children: Vec<(usize, Option<usize>)>,
 }
 
@@ -840,6 +938,10 @@ impl<'a> StylersMerger<'a> {
         }
     }
 
+    fn remaining_budget(&self) -> usize {
+        MAX_FILE_BYTES.saturating_sub(self.output_bytes)
+    }
+
     fn check_output_budget(&self, extra: usize) -> Result<(), FormatError> {
         let next = self.output_bytes.saturating_add(extra);
         if next > MAX_FILE_BYTES {
@@ -867,7 +969,7 @@ impl<'a> StylersMerger<'a> {
         Ok(())
     }
 
-    fn add_attr(&mut self, elem: usize, name: &'a str, value: &'a str, quote: char) {
+    fn add_attr(&mut self, elem: usize, name: &'a str, value: Cow<'a, str>, quote: char) {
         self.pend
             .entry(elem)
             .or_default()
@@ -879,10 +981,10 @@ impl<'a> StylersMerger<'a> {
         &mut self,
         elem: usize,
         name: &'a str,
-        value: &'a str,
+        value: Cow<'a, str>,
     ) -> Result<(), FormatError> {
         if let Some(attr) = self.u.attr(elem, name) {
-            self.push_edit(attr.value.start, attr.value.len(), value.to_owned())?;
+            self.push_edit(attr.value.start, attr.value.len(), value.into_owned())?;
         } else {
             self.add_attr(elem, name, value, '"');
         }
@@ -901,7 +1003,12 @@ impl<'a> StylersMerger<'a> {
         for attr in &self.m.elems[model_elem].attrs {
             let name = self.m.slice(&attr.name);
             if self.u.attr(user_elem, name).is_none() {
-                self.add_attr(user_elem, name, self.m.slice(&attr.value), attr.quote);
+                self.add_attr(
+                    user_elem,
+                    name,
+                    Cow::Borrowed(self.m.slice(&attr.value)),
+                    attr.quote,
+                );
             }
         }
     }
@@ -951,7 +1058,7 @@ impl<'a> StylersMerger<'a> {
     }
 
     fn merge_lexer_styles(&mut self, ls_u: usize, ls_m: usize) {
-        let mut user_lexers: HashMap<&str, usize> = HashMap::new();
+        let mut user_lexers: HashMap<Cow<'_, str>, usize> = HashMap::new();
         for l in self.u.children_named(ls_u, "LexerType") {
             if let Some(name) = self.u.attr_value(l, "name") {
                 user_lexers.entry(name).or_insert(l);
@@ -963,7 +1070,7 @@ impl<'a> StylersMerger<'a> {
             let Some(lex_name) = self.m.attr_value(ml, "name") else {
                 continue;
             };
-            let Some(&ul) = user_lexers.get(lex_name) else {
+            let Some(&ul) = user_lexers.get(lex_name.as_ref()) else {
                 let before = search_result.filter(|_| lex_name != "searchResult");
                 self.add_child(ls_u, ml, before);
                 continue;
@@ -973,7 +1080,7 @@ impl<'a> StylersMerger<'a> {
     }
 
     fn merge_words_styles(&mut self, ul: usize, ml: usize) {
-        let mut user_styles: HashMap<&str, usize> = HashMap::new();
+        let mut user_styles: HashMap<Cow<'_, str>, usize> = HashMap::new();
         for ws in self.u.children_named(ul, "WordsStyle") {
             if let Some(sid) = self.u.attr_value(ws, "styleID") {
                 user_styles.entry(sid).or_insert(ws);
@@ -983,7 +1090,7 @@ impl<'a> StylersMerger<'a> {
             let Some(sid) = self.m.attr_value(mws, "styleID").filter(|s| !s.is_empty()) else {
                 continue;
             };
-            if let Some(&uws) = user_styles.get(sid) {
+            if let Some(&uws) = user_styles.get(sid.as_ref()) {
                 self.merge_missing_attrs(uws, mws);
             } else {
                 self.add_child(ul, mws, None);
@@ -994,32 +1101,37 @@ impl<'a> StylersMerger<'a> {
     fn clone_text(&self, src_elem: usize, indent: &str) -> Result<String, FormatError> {
         let elem = &self.m.elems[src_elem];
         let raw = &self.m.text[elem.start..elem.end];
-        let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
         let model_indent = self.m.indent_of(src_elem).unwrap_or("");
-        let mut out = String::with_capacity(normalized.len());
-        let mut push_checked = |s: &str| -> Result<(), FormatError> {
-            self.check_output_budget(out.len().saturating_add(s.len()))?;
+        let remaining = self.remaining_budget();
+        let mut out = String::with_capacity(raw.len().min(remaining));
+        let push_checked = |out: &mut String, s: &str| -> Result<(), FormatError> {
+            let next_len = out.len().saturating_add(s.len());
+            if next_len > remaining {
+                return Err(FormatError::TooLarge(
+                    self.output_bytes.saturating_add(next_len),
+                ));
+            }
             out.push_str(s);
             Ok(())
         };
-        for (idx, line) in normalized.split('\n').enumerate() {
+        for (idx, line) in (XmlLines { rest: Some(raw) }).enumerate() {
             if idx > 0 {
-                push_checked(self.eol)?;
+                push_checked(&mut out, self.eol)?;
             }
             if idx > 0
                 && !line.is_empty()
                 && let Some(mut rest) = line.strip_prefix(model_indent)
             {
-                push_checked(indent)?;
+                push_checked(&mut out, indent)?;
                 while !self.model_unit.is_empty()
                     && let Some(tail) = rest.strip_prefix(self.model_unit)
                 {
-                    push_checked(self.unit)?;
+                    push_checked(&mut out, self.unit)?;
                     rest = tail;
                 }
-                push_checked(rest)?;
+                push_checked(&mut out, rest)?;
             } else {
-                push_checked(line)?;
+                push_checked(&mut out, line)?;
             }
         }
         Ok(out)
@@ -1053,7 +1165,7 @@ impl<'a> StylersMerger<'a> {
                 attr_text.push_str(name);
                 attr_text.push('=');
                 attr_text.push(quote);
-                attr_text.push_str(value);
+                attr_text.push_str(value.as_ref());
                 attr_text.push(quote);
             }
 
@@ -1341,5 +1453,72 @@ mod tests {
         );
         let parsed = StylersFile::parse(merged.as_bytes()).expect("merged XML parses cleanly");
         assert!(parsed.stylers.lexer("rust").is_some());
+    }
+
+    #[test]
+    fn merge_stylers_decodes_xml_character_references_in_keys_and_model_date() {
+        let model = concat!(
+            "<NotepadPlus modelDate=\"20260525\">\n",
+            "  <LexerStyles>\n",
+            "    <LexerType name=\"rust\" desc=\"Rust\" ext=\"rs\">\n",
+            "      <WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"000000\" bgColor=\"FFFFFF\" />\n",
+            "      <WordsStyle name=\"COMMENT\" styleID=\"1\" fgColor=\"008000\" bgColor=\"FFFFFF\" />\n",
+            "    </LexerType>\n",
+            "  </LexerStyles>\n",
+            "  <GlobalStyles>\n",
+            "    <WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontName=\"Courier\" />\n",
+            "  </GlobalStyles>\n",
+            "</NotepadPlus>\n",
+        );
+        let user = concat!(
+            "<NotepadPlus modelDate=\"2020010&#49;\">\n",
+            "  <LexerStyles>\n",
+            "    <LexerType name=\"r&#117;st\" desc=\"Rust\" ext=\"rs\">\n",
+            "      <WordsStyle name=\"DEFAULT\" styleID=\"&#48;\" fgColor=\"112233\" />\n",
+            "    </LexerType>\n",
+            "  </LexerStyles>\n",
+            "  <GlobalStyles>\n",
+            "    <WidgetStyle name=\"Default Style\" styleID=\"&#x33;2\" fgColor=\"ABCDEF\" />\n",
+            "  </GlobalStyles>\n",
+            "</NotepadPlus>\n",
+        );
+        let merged = merge_stylers_from_model(user, model)
+            .expect("valid merge")
+            .expect("older decoded modelDate triggers merge");
+        assert!(
+            merged.contains("<NotepadPlus modelDate=\"20260525\">"),
+            "{merged}"
+        );
+        assert_eq!(
+            merged.matches("<LexerType ").count(),
+            1,
+            "must merge into existing r&#117;st lexer instead of appending duplicate: {merged}"
+        );
+        assert!(
+            merged.contains("fgColor=\"112233\" bgColor=\"FFFFFF\""),
+            "{merged}"
+        );
+        assert!(
+            merged.contains("<WordsStyle name=\"COMMENT\" styleID=\"1\""),
+            "{merged}"
+        );
+        assert!(
+            merged.contains("fgColor=\"ABCDEF\" bgColor=\"FFFFFF\""),
+            "{merged}"
+        );
+    }
+
+    #[test]
+    fn merge_stylers_rejects_clone_exceeding_max_file_bytes() {
+        let big_comment = "x".repeat(MAX_FILE_BYTES - 512);
+        let user = format!(
+            "<NotepadPlus modelDate=\"1\">\n<!-- {big_comment} -->\n<LexerStyles/>\n<GlobalStyles/>\n</NotepadPlus>\n"
+        );
+        let model_pad = "y".repeat(1024);
+        let model = format!(
+            "<NotepadPlus modelDate=\"20260525\">\n<LexerStyles>\n<LexerType name=\"rust\" desc=\"{model_pad}\" ext=\"\"/>\n</LexerStyles>\n<GlobalStyles/>\n</NotepadPlus>\n"
+        );
+        let err = merge_stylers_from_model(&user, &model).expect_err("must reject TooLarge");
+        assert!(matches!(err, FormatError::TooLarge(_)), "{err:?}");
     }
 }

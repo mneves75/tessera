@@ -227,7 +227,12 @@ const STYLERS: &str = "stylers.xml";
 /// `<NotepadPlus modelDate="…">` is older, backing up the prior file as `stylers.xml.bak-<YYYYMMDD>`
 /// and saving through the settings door (`updateFromModelXml`, `Parameters.cpp:2195`).
 fn upgrade_stylers_from_model(root: &Root) {
-    let Ok(user_bytes) = root.read(Path::new(STYLERS), MAX_FILE_BYTES) else {
+    upgrade_stylers_from_model_with(root, || {});
+}
+
+fn upgrade_stylers_from_model_with(root: &Root, before_write: impl FnOnce()) {
+    let stylers = Path::new(STYLERS);
+    let Ok((user_bytes, stamp)) = root.read_with_stamp(stylers, MAX_FILE_BYTES) else {
         return;
     };
     let Ok(user_xml) = std::str::from_utf8(&user_bytes) else {
@@ -249,16 +254,28 @@ fn upgrade_stylers_from_model(root: &Root) {
         log::error!("stylers.xml model merge skipped: local date unavailable");
         return;
     };
+    before_write();
     let backup_name = format!("{STYLERS}.bak-{date}");
-    if let Err(error) = root.write_private(Path::new(&backup_name), &user_bytes) {
+    let backup_rel = Path::new(&backup_name);
+    let prior_backup = root.file_stamp(backup_rel).ok();
+    if let Err(error) = root.write_private(backup_rel, &user_bytes) {
         log::error!("stylers.xml backup failed ({error}); leaving stylers.xml untouched");
         return;
     }
-    if let Err(error) = root.write(Path::new(STYLERS), merged.as_bytes()) {
-        log::error!("stylers.xml merge write failed ({error}); leaving stylers.xml untouched");
-        return;
+    match root.write_observed(stylers, merged.as_bytes(), stamp) {
+        Ok(true) => prune_old_stylers_backups(root, &backup_name),
+        Ok(false) => {
+            log::warn!("stylers.xml changed concurrently; preserving newer save");
+            if prior_backup.is_none()
+                && let Ok(created_stamp) = root.file_stamp(backup_rel)
+            {
+                let _ = root.remove_observed(backup_rel, created_stamp);
+            }
+        }
+        Err(error) => {
+            log::error!("stylers.xml merge write failed ({error}); leaving stylers.xml untouched");
+        }
     }
-    prune_old_stylers_backups(root, &backup_name);
 }
 
 fn local_yyyymmdd() -> Option<String> {
@@ -1781,6 +1798,42 @@ pub(crate) mod tests {
         assert!(
             defaults.light.lexer("rust").is_some(),
             "missing model lexers merged"
+        );
+    }
+
+    #[test]
+    fn upgrade_stylers_from_model_preserves_concurrent_save() {
+        let (_dir, folder, root) = settings_root();
+        let old = concat!(
+            "<NotepadPlus modelDate=\"20200101\">\n",
+            "  <LexerStyles/>\n",
+            "  <GlobalStyles/>\n",
+            "</NotepadPlus>\n",
+        );
+        let concurrent = concat!(
+            "<NotepadPlus modelDate=\"20260525\">\n",
+            "  <LexerStyles/>\n",
+            "  <GlobalStyles>\n",
+            "    <WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"ABCDEF\" bgColor=\"123456\" />\n",
+            "  </GlobalStyles>\n",
+            "</NotepadPlus>\n",
+        );
+        std::fs::write(folder.join("stylers.xml"), old).expect("write old stylers");
+
+        upgrade_stylers_from_model_with(&root, || {
+            root.write(Path::new(STYLERS), concurrent.as_bytes())
+                .expect("concurrent save");
+        });
+
+        let on_disk = std::fs::read_to_string(folder.join("stylers.xml")).expect("read stylers");
+        assert_eq!(
+            on_disk, concurrent,
+            "concurrent save must not be overwritten"
+        );
+        let date = local_yyyymmdd().expect("local date");
+        assert!(
+            !folder.join(format!("stylers.xml.bak-{date}")).exists(),
+            "stale backup must be removed when merge aborts"
         );
     }
 }

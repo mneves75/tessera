@@ -382,6 +382,43 @@ impl Root {
         Ok(found)
     }
 
+    /// `bytes` as the file `rel` only if the entry still has the observed revision `stamp`.
+    /// Returns `Ok(true)` if the write published, `Ok(false)` if `rel` was missing or changed
+    /// since `stamp` (leaving whatever is on disk untouched), or an error for links, non-files,
+    /// or I/O failures.
+    pub fn write_observed(&self, rel: &Path, bytes: &[u8], stamp: FileStamp) -> Result<bool> {
+        let path = self.path.join(rel);
+        let refused = |code| Error::code(&path, code);
+        let (folder, name) = self.folder_of(rel)?;
+        let staged = Staged::new(&folder, bytes, &path, rel, false)?;
+        at(Step::Check, rel);
+        match sys::lstat_at(folder.raw(), &name) {
+            Err(libc::ENOENT) => return Ok(false),
+            Err(code) => return Err(refused(code)),
+            Ok(info) => match info.st_mode & libc::S_IFMT {
+                libc::S_IFREG => {
+                    if info.st_nlink != 1 || FileStamp::of(&info) != stamp {
+                        return Ok(false);
+                    }
+                    // The destination's explicit ACL, from its own descriptor, never followed.
+                    let original = Fd::open_at(
+                        folder.raw(),
+                        &name,
+                        libc::O_RDONLY | libc::O_NONBLOCK | sys::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+                        0,
+                    )
+                    .map_err(refused)?;
+                    sys::copy_acl(original.raw(), staged.fd.raw()).map_err(refused)?;
+                    staged.chmod(info.st_mode & 0o777).map_err(refused)?;
+                }
+                libc::S_IFLNK => return Err(Error::Link(path)),
+                _ => return Err(Error::NotAFile(path)),
+            },
+        }
+        at(Step::Rename, rel);
+        staged.rename_observed(&name, stamp).map_err(refused)
+    }
+
     /// `bytes` as the file `rel`: a new file of the door's own in the same folder, written and
     /// synced, renamed over the name. An entry there that is a link, a folder or anything but a
     /// regular file is refused; a regular one gives the new file its permission bits.
@@ -851,6 +888,84 @@ impl<'f> Staged<'f> {
         unsafe { libc::fsync(self.folder.raw()) };
         Ok(())
     }
+
+    /// Atomically swaps the staged file with `name` only when the existing entry still matches
+    /// `stamp`, undoing the swap if a concurrent change raced in before `RENAME_SWAP`.
+    fn rename_observed(
+        mut self,
+        name: &CStr,
+        stamp: FileStamp,
+    ) -> std::result::Result<bool, c_int> {
+        let ours = NodeIdentity::of(&sys::fstat(self.fd.raw())?);
+        let is_ours = |folder: c_int, entry: &CStr| {
+            sys::lstat_at(folder, entry).is_ok_and(|info| {
+                info.st_mode & libc::S_IFMT == libc::S_IFREG && NodeIdentity::of(&info) == ours
+            })
+        };
+        if !is_ours(self.source(), &self.name) {
+            return Err(REPLACED);
+        }
+        let matches_observed = |info: &libc::stat, check_changed: bool| {
+            info.st_mode & libc::S_IFMT == libc::S_IFREG
+                && info.st_nlink == 1
+                && NodeIdentity::of(info) == stamp.node
+                && (info.st_mtime, info.st_mtime_nsec) == stamp.modified
+                && info.st_size == stamp.size
+                && (!check_changed || (info.st_ctime, info.st_ctime_nsec) == stamp.changed)
+        };
+        match sys::renameatx(
+            self.source(),
+            &self.name,
+            self.folder.raw(),
+            name,
+            sys::RENAME_SWAP,
+        ) {
+            0 => {
+                // `RENAME_SWAP` itself updates `st_ctime`, so compare node, mtime, and size.
+                let swapped = sys::lstat_at(self.source(), &self.name);
+                let valid = swapped
+                    .as_ref()
+                    .is_ok_and(|info| matches_observed(info, false));
+                if !valid {
+                    let undone = sys::renameatx(
+                        self.source(),
+                        &self.name,
+                        self.folder.raw(),
+                        name,
+                        sys::RENAME_SWAP,
+                    ) == 0;
+                    if undone && is_ours(self.source(), &self.name) {
+                        return Ok(false);
+                    }
+                    return Err(REPLACED);
+                }
+                if !is_ours(self.folder.raw(), name) {
+                    return Err(REPLACED);
+                }
+                // SAFETY: `self.source()` is open for `self`'s lifetime and `self.name` is a
+                // NUL-terminated string `self` owns; unlink the old swapped-out file before fsync.
+                unsafe { libc::unlinkat(self.source(), self.name.as_ptr(), 0) };
+                self.renamed = true;
+                // SAFETY: `self.folder` is open for `self`'s lifetime; `fsync` takes no pointer.
+                unsafe { libc::fsync(self.folder.raw()) };
+                Ok(true)
+            }
+            libc::ENOENT => Ok(false),
+            libc::ENOTSUP => {
+                match sys::lstat_at(self.folder.raw(), name) {
+                    Ok(info) if matches_observed(&info, true) => {}
+                    Ok(info) if info.st_mode & libc::S_IFMT == libc::S_IFLNK => {
+                        return Err(libc::ELOOP);
+                    }
+                    Ok(_) | Err(libc::ENOENT) => return Ok(false),
+                    Err(code) => return Err(code),
+                }
+                self.rename(name, 0)?;
+                Ok(true)
+            }
+            code => Err(code),
+        }
+    }
 }
 
 impl Drop for Staged<'_> {
@@ -949,4 +1064,45 @@ fn at(step: Step, rel: &Path) {
     });
     #[cfg(not(test))]
     let _ = (step, rel);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_observed_writes_unchanged_and_preserves_concurrent_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = std::fs::canonicalize(dir.path()).expect("canonical");
+        let root = Root::open(&base).expect("open");
+        let rel = Path::new("stylers.xml");
+
+        root.write(rel, b"v1").expect("seed v1");
+        let (bytes, stamp1) = root.read_with_stamp(rel, 1024).expect("read v1");
+        assert_eq!(bytes, b"v1");
+        assert!(root.write_observed(rel, b"v2", stamp1).expect("unchanged"));
+        assert_eq!(root.read(rel, 1024).expect("read v2"), b"v2");
+
+        // Stale stamp from v1 refuses to overwrite v2.
+        assert!(!root.write_observed(rel, b"stale", stamp1).expect("stale"));
+        assert_eq!(root.read(rel, 1024).expect("v2 kept"), b"v2");
+
+        // Concurrent replacement at Step::Rename is detected atomically and undone.
+        let (_, stamp2) = root.read_with_stamp(rel, 1024).expect("read v2");
+        let path_copy = base.join(rel);
+        set_hook(Some(Box::new(move |step, hook_rel| {
+            if step == Step::Rename && hook_rel == Path::new("stylers.xml") {
+                let tmp = path_copy.with_file_name("concurrent.tmp");
+                std::fs::write(&tmp, b"concurrent-v3").expect("write tmp");
+                std::fs::rename(&tmp, &path_copy).expect("concurrent rename");
+            }
+        })));
+        let written = root.write_observed(rel, b"merged-v2", stamp2);
+        set_hook(None);
+        assert!(!written.expect("race detected cleanly"));
+        assert_eq!(
+            root.read(rel, 1024).expect("concurrent v3 preserved"),
+            b"concurrent-v3"
+        );
+    }
 }

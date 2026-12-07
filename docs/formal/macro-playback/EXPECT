@@ -4,3 +4,4 @@ MutRecordDuringPlayback.cfg    MacroPlayback.tla 12
 MutSkipFlushOnStop.cfg         MacroPlayback.tla 12
 MutDoubleEndOnSuspendPanic.cfg MacroPlayback.tla 12
 MutLeakPlaybackOnCancel.cfg    MacroPlayback.tla 12
+MutLeakHandingOnOnPanic.cfg    MacroPlayback.tla 12
