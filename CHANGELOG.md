@@ -2,6 +2,77 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.0.0-beta.2 — 2026-12-07
+
+Performance, formal verification, Nextpad++ macOS parity, property testing, CI acceleration, and
+security remediation release built on **Zed v1.31.0** and **Rust 1.100.0**.
+
+### Security Fixes & Hardening (6-Phase Security Audit)
+- **macOS ACP Seatbelt sandbox (`crates/agent_panel/src/sandbox.rs`):** Replaced unconditional
+  `(allow network*)` in `MAC_TAIL` with scoped IP rules (`(allow network-outbound (remote ip)
+  (literal "/private/var/run/mDNSResponder"))`, loopback IP bind/inbound), blocking sandboxed ACP
+  agents from connecting to arbitrary host `AF_UNIX` domain sockets (`EPERM` regression test in
+  `enforced_macos.rs`).
+- **Agents Notes MathJax SVG rasterization (`crates/agentnotes`):** Disabled `usvg`
+  `ImageHrefResolver` (`resolve_data`/`resolve_string` -> `None`, `resources_dir: None`) in both
+  `export_png` and `rasterize_math_png`, preventing arbitrary local file reads and unbounded SVGZ
+  decompression via `\mmlToken{mglyph}[src=...]`.
+- **Agents Notes MathJax HTML export (`crates/agentnotes/src/preview/math.rs`):** Disabled
+  `autoload`, `require`, `html`, and `action` TeX packages (explicitly retaining `[tex]/color`),
+  blocked unsafe extension loads in `__mjload`, and rejected `<image>`, `<a>`, `<foreignObject>`,
+  `<script>`, `href=`, and `xlink:href` in MathJax SVG output.
+- **Stylers XML merge OOM & linear assembly (`crates/npp_core/src/formats/stylers.rs`,
+  `crates/tessera/src/themes.rs`):** Capped extracted indentation slices (`MAX_INDENT_BYTES = 64`),
+  enforced `MAX_FILE_BYTES` incrementally during merge, replaced quadratic `replace_range` edits
+  with single-pass assembly, and wrote `stylers.xml.bak-<YYYYMMDD>` via `root.write_private`.
+- **Additional hardening:** Added `--ignore-scripts` to CI `everystate` install, wrapped
+  `tessera_submit_front_document_intent` FFI entrypoint in `catch_unwind`, enforced `svg.at_limit()`
+  inside `draw_code_box`, and guarded `npp_core::sort::sort_key` against `Columns.from > Columns.to`
+  slice panics.
+
+### Performance (Empirical Hillclimb, `--release` median of 7 runs)
+- **Linear multi-line indent/dedent (`crates/tessera/src/commands/edit.rs`):** Eliminated $O(N \cdot L)$
+  per-line `Doc::reline()` rescans — `32,941 ms` -> `8.22 ms` (**4,007× faster** on 50k lines;
+  indent `12,211×`, dedent `19,127×`).
+- **ANSI loss check & chunked EOL/marker scans (`crates/tessera/src/documents.rs`):** Precomputed
+  `u128` ASCII round-trip mask, 1024-slot char cache, and rope chunk iteration — `3,945 ms` ->
+  `11.83 ms` (**333.4× faster**; ASCII fast path `10,053×`).
+- **Function List caret navigation (`crates/tessera/src/panels/function_list.rs`):** Shared parsed
+  tree via `Arc<Vec<Item>>` with `ShownCache` — `103.8 ms` -> `22.78 ms` (**4.56× faster**;
+  filtered `11.88×`).
+- **Plain text gapped search (`crates/npp_core/src/search/plain.rs`):** Slice-based `memchr`/`memchr2`
+  scanning and stack `[u8; 4]` buffers — `343.3 ms` -> `85.29 ms` (**4.02× faster**).
+- **Agents Notes incremental index (`crates/notes_core/src/index.rs`):** `binary_search_by` +
+  `copy_within` and disjoint field borrows — `55.51 ms` -> `35.34 ms` (**1.57× faster**).
+
+### Nextpad++ macOS Parity & UX
+- **Model-to-User `stylers.xml` upgrade merge (`modelDate`):** Preserves user customizations,
+  comments, EOLs, and BOM while merging newly shipped styles/lexers with dated private backups.
+- **Search Results Panel:** Added inline filter bar (`Match Case`, `Whole Word`, live hit count,
+  `Clear`/`Escape`), visibility-aware `Copy`, `Copy Lines`, `Copy Pathnames`, `Fold all` /
+  `Unfold all`, `Select all`, and `Clear all`.
+- **macOS bundle & a11y polish (`Info.plist.in`, `build.sh`, `tools/check_bundle.py`):** Added TCC
+  folder usage descriptions, `public.folder` (`Alternate`) document type for Finder/Dock folder
+  drops, and 93 BCP-47 `.lproj/InfoPlist.strings` bundle stubs for VoiceOver and AppKit menus.
+- **Document List:** Added right-click empty-area/header menu to toggle `Ext.` and `Path` columns.
+
+### Formal Verification, Refactoring, Testing & CI
+- **TLA+ suite expanded 80 -> 95 checks (`docs/formal/check.sh`, `everystate 0.4.1`):** Formally
+  closed `V9-1..V9-3` in `VaultMove.tla` and added 3 new explicit state machines (`close-rescue`,
+  `external-monitor`, `macro-playback`) with Rust enums and RAII Drop guards (`ClosingGuard`,
+  `BatchPhase`, `MonitorGuard`, `QueueGuard`, `RecorderPhase`/`PlaybackGuard`, `HandingOnGuard`,
+  `ReentrantCopyGuard`) plus `docs/formal/FINDINGS-v11.md`.
+- **Deduplication & complexity reduction:** Removed dead `MacroRecorder`/`column_insert_*` and
+  delegated duplicate transforms in `tessera_features` to `npp_core::text_tools` (`-180` net LOC);
+  decomposed `parse_markdown` (`cccc` cog `225 -> 1`, max helper `14`) and `block_comment`
+  (`cog 148 -> 19`).
+- **Property tests & test pruning:** Added 23 bug-ledger property tests across `npp_core`,
+  `plugin_rpc`, and `agentnotes::export` (strictly targeting `cccc > 5` functions), and pruned 2
+  non-behavioral/duplicate tests via `mneves-prune-tests`.
+- **Faster CI & `init.sh`:** Split fast-fail `fmt` job, cached `everystate@0.4.1`, overlapped
+  `release-build` with `test` after serial `save-orderings` in `init.sh`, and parallelized
+  `lane_other` with `GIT_OPTIONAL_LOCKS=0`.
+
 ## 1.0.0-beta — 2026-12-02
 
 Initial public beta release of **Tessera** (native macOS editor compatible with Notepad++ v8.9.9)

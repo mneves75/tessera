@@ -48,12 +48,12 @@ Upgrades follow [16-upstream-tracking.md](16-upstream-tracking.md).
 - Notepad++'s auto-updater, and Plugins Admin's Available and Updates tabs, which download a list
   from the network. Tessera's Plugins Admin manages installed plugins only (chapter 10).
 
-## Status (`1.0.0-beta`)
+## Status (`1.0.0-beta.2`)
 
 Milestones M0–M9, macOS power tools (`docs/specs/bbedit-features/spec.md`), speed and audit
 hardening, Agents Notes and sandboxed ACP agents (`docs/specs/agentnotes/plan.md`), formal
-verification (80 TLA+ checks), property-testing suites, and security residual closure are all
-consolidated into **`1.0.0-beta`** on **Zed v1.31.0** ([15-roadmap.md](15-roadmap.md)). Counts
+verification (95 TLA+ checks), property-testing suites, and security residual closure are all
+consolidated into **`1.0.0-beta.2`** on **Zed v1.31.0** ([15-roadmap.md](15-roadmap.md)). Counts
 from the generated docs:
 
 - [command-coverage.md](command-coverage.md): 478 of v8.9.9's 480 main-menu commands performed
