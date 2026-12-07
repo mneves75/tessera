@@ -89,6 +89,21 @@ pub unsafe extern "C" fn tessera_submit_front_document_intent(
     bytes: *const u8,
     count: usize,
 ) -> u32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: Caller upholds the `tessera_submit_front_document_intent` safety contract.
+        unsafe { submit_front_document_intent(ticket, action, bytes, count) }
+    }))
+    .unwrap_or(Status::Unavailable as u32)
+}
+
+/// # Safety
+/// The caller supplies `count` readable bytes for the duration of the call when nonempty.
+unsafe fn submit_front_document_intent(
+    ticket: u64,
+    action: u32,
+    bytes: *const u8,
+    count: usize,
+) -> u32 {
     let Some(sender) = REQUESTS.get() else {
         return Status::Unavailable as u32;
     };

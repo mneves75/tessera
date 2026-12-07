@@ -1108,7 +1108,15 @@ pub fn rasterize_math_png(
     }
 
     let svg = rendered.colored(rgb);
-    let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).ok()?;
+    let options = resvg::usvg::Options {
+        resources_dir: None,
+        image_href_resolver: resvg::usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
+    };
+    let tree = resvg::usvg::Tree::from_str(&svg, &options).ok()?;
     let size = tree.size().to_int_size();
     if size.width() == 0 || size.height() == 0 {
         return None;
@@ -2433,5 +2441,35 @@ $$
         let (png, w, h) = rasterize_math_png(&rendered, [24, 24, 24], 16.0).expect("rasterize");
         assert!(w > 0 && h > 0);
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn rasterize_math_png_never_reads_local_files_via_image_href() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secret_png = dir.path().join("secret.png");
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(20, 20).expect("pixmap");
+        pixmap.fill(resvg::tiny_skia::Color::from_rgba8(255, 0, 255, 255));
+        std::fs::write(&secret_png, pixmap.encode_png().expect("encode")).expect("write png");
+
+        let rendered = crate::preview::math::Rendered {
+            svg: format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -1000 2000 2000" width="2em" height="2em"><image width="2000" height="2000" y="-1000" href="{}"/></svg>"#,
+                secret_png.display()
+            ),
+            width_em: 2.0,
+            height_em: 2.0,
+            baseline_em: 1.0,
+        };
+        if let Some((png, _, _)) = rasterize_math_png(&rendered, [24, 24, 24], 16.0) {
+            let decoded = resvg::tiny_skia::Pixmap::decode_png(&png).expect("decode");
+            let leaked_magenta = decoded
+                .pixels()
+                .iter()
+                .any(|p| p.red() > 200 && p.green() < 50 && p.blue() > 200);
+            assert!(
+                !leaked_magenta,
+                "rasterize_math_png read and embedded local PNG file"
+            );
+        }
     }
 }

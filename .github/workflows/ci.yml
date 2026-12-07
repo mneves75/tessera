@@ -78,7 +78,7 @@ jobs:
       - name: Run TLA+ formal model checks
         run: |
           bin="$PWD/.scratch/tools/node_modules/everystate/native/darwin-arm64/everystate"
-          [ -x "$bin" ] || npm install --prefix .scratch/tools everystate@0.4.1
+          [ -x "$bin" ] || npm install --ignore-scripts --prefix .scratch/tools everystate@0.4.1
           EVERYSTATE="$bin" docs/formal/check.sh
       - name: Check workspace clippy & ACP refusals
         run: |

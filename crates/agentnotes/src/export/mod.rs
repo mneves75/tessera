@@ -416,4 +416,67 @@ mod tests {
             b"<html>ok</html>"
         );
     }
+
+    #[test]
+    fn math_mglyph_never_reads_or_embeds_local_file_in_render_or_png_export() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secret_png = dir.path().join("secret.png");
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(20, 20).expect("pixmap");
+        pixmap.fill(resvg::tiny_skia::Color::from_rgba8(255, 0, 255, 255));
+        std::fs::write(&secret_png, pixmap.encode_png().expect("encode")).expect("write png");
+
+        let tex = format!(
+            r#"\mmlToken{{mglyph}}[src="{}",width="20px",height="20px"]{{}}"#,
+            secret_png.display()
+        );
+        let math = math_renderer();
+        let rendered = math.render(&tex, false);
+        assert!(
+            rendered.is_err(),
+            "MathRenderer::render must reject mglyph SVG with <image/href: {rendered:?}"
+        );
+
+        let md = format!("${tex}$");
+        let png_bytes = png::export_png(&md, "Teste mglyph", Some(math)).expect("png export");
+        let decoded = resvg::tiny_skia::Pixmap::decode_png(&png_bytes).expect("decode png");
+        let leaked_magenta = decoded
+            .pixels()
+            .iter()
+            .any(|p| p.red() > 200 && p.green() < 50 && p.blue() > 200);
+        assert!(
+            !leaked_magenta,
+            "export_png read and embedded local PNG outside vault"
+        );
+    }
+
+    #[test]
+    fn html_export_with_math_never_emits_href_javascript_or_data_links() {
+        let math = math_renderer();
+        assert!(
+            math.render(r"\href{javascript:alert(1)}{click}", false)
+                .is_err(),
+            "MathRenderer must reject \\href"
+        );
+        assert!(
+            math.render(r"\href{data:text/html,hi}{click}", false)
+                .is_err(),
+            "MathRenderer must reject \\href data: URI"
+        );
+
+        let md =
+            "Clique $\\href{javascript:alert(1)}{click}$ e $\\href{data:text/html,hi}{click}$.\n";
+        let html = html::export_html(md, "Teste href", None, None, Some(math));
+        let lower = html.to_ascii_lowercase();
+        assert!(!lower.contains("<a "), "must never emit <a : {html}");
+        assert!(!lower.contains("<svg"), "must never emit <svg : {html}");
+        assert!(!lower.contains("href="), "must never emit href= : {html}");
+        assert!(
+            !lower.contains("xlink:href"),
+            "must never emit xlink:href : {html}"
+        );
+        assert!(
+            html.contains("<code class=\"math-fallback\">"),
+            "must render safe fallback code element: {html}"
+        );
+    }
 }

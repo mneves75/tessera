@@ -250,7 +250,7 @@ fn upgrade_stylers_from_model(root: &Root) {
         return;
     };
     let backup_name = format!("{STYLERS}.bak-{date}");
-    if let Err(error) = root.write(Path::new(&backup_name), &user_bytes) {
+    if let Err(error) = root.write_private(Path::new(&backup_name), &user_bytes) {
         log::error!("stylers.xml backup failed ({error}); leaving stylers.xml untouched");
         return;
     }

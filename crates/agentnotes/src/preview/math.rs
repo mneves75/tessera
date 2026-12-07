@@ -29,7 +29,7 @@ globalThis.clearTimeout = () => {};
 globalThis.MathJax = {
   loader: {
     paths: { mathjax: 'mathjax', 'mathjax-newcm': '@mathjax/mathjax-newcm-font' },
-    load: ['core', 'adaptors/liteDOM', 'input/tex', 'output/svg'],
+    load: ['core', 'adaptors/liteDOM', 'input/tex', '[tex]/color', 'output/svg'],
     require: (file) => { if (!__mjload(String(file))) throw new Error('missing ' + file); return {}; },
     failed: (e) => { throw e; },
   },
@@ -39,7 +39,7 @@ globalThis.MathJax = {
     enableEnrichment: false, enableExplorer: false, enableAssistiveMml: false,
   },
   tex: {
-    packages: { '[-]': ['noundefined'] },
+    packages: { '[+]': ['color'], '[-]': ['noundefined', 'autoload', 'require', 'html', 'action'] },
     formatError: (_jax, err) => { throw new Error(err?.message ?? String(err)); },
   },
   output: { font: 'mathjax-newcm' },
@@ -215,7 +215,19 @@ impl Engine {
             let load = Function::new(
                 ctx.clone(),
                 |ctx: Ctx<'_>, path: String| -> rquickjs::Result<bool> {
+                    const BLOCKED_EXTENSIONS: &[&str] = &[
+                        "extensions/html.js",
+                        "extensions/require.js",
+                        "extensions/autoload.js",
+                        "extensions/action.js",
+                    ];
                     let path = path.trim_start_matches("./");
+                    if BLOCKED_EXTENSIONS
+                        .iter()
+                        .any(|suffix| path.ends_with(suffix))
+                    {
+                        return Ok(false);
+                    }
                     let Some((_, source)) = MATHJAX_FILES.iter().find(|(name, _)| *name == path)
                     else {
                         return Ok(false);
@@ -291,11 +303,32 @@ fn first_line(message: &str) -> String {
     line.strip_prefix("Error: ").unwrap_or(line).to_owned()
 }
 
+fn contains_forbidden_svg_markup(svg: &str) -> bool {
+    let lower = svg.to_ascii_lowercase();
+    if lower.contains("<image")
+        || lower.contains("<foreignobject")
+        || lower.contains("<script")
+        || lower.contains("href=")
+        || lower.contains("xlink:href")
+    {
+        return true;
+    }
+    let bytes = lower.as_bytes();
+    bytes.windows(3).any(|w| {
+        w[0] == b'<' && w[1] == b'a' && (w[2].is_ascii_whitespace() || w[2] == b'/' || w[2] == b'>')
+    })
+}
+
 /// Reads the size and baseline from the SVG's `viewBox`: MathJax puts the baseline at y = 0,
 /// with 1000 units to the em.
 fn parse(svg: String) -> Result<Rendered, MathError> {
     if svg.contains("data-mjx-error") || svg.contains("<merror") {
         return Err(MathError::Tex("MathJax marcou um erro".into()));
+    }
+    if contains_forbidden_svg_markup(&svg) {
+        return Err(MathError::Tex(
+            "o SVG gerado contém elemento ou atributo não permitido".into(),
+        ));
     }
     let view_box =
         attribute(&svg, "viewBox=\"").ok_or_else(|| MathError::Engine("SVG sem viewBox".into()))?;

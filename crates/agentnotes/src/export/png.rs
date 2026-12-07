@@ -18,6 +18,20 @@ const MAX_SVG_HEIGHT: f32 = 4000.0;
 const SANS_STACK: &str = "Helvetica, Arial, Liberation Sans, DejaVu Sans, Noto Sans, sans-serif";
 const MONO_STACK: &str = "Menlo, Monaco, Consolas, Liberation Mono, DejaVu Sans Mono, monospace";
 
+/// Builds hardened `usvg` options that never resolve external files or `data:` image hrefs.
+fn usvg_options() -> resvg::usvg::Options<'static> {
+    let mut options = resvg::usvg::Options {
+        resources_dir: None,
+        image_href_resolver: resvg::usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
+    };
+    options.fontdb_mut().load_system_fonts();
+    options
+}
+
 /// Exports `markdown` to a PNG image byte buffer via SVG + `resvg`.
 pub fn export_png(
     markdown: &str,
@@ -25,8 +39,7 @@ pub fn export_png(
     math: Option<&MathRenderer>,
 ) -> Result<Vec<u8>, String> {
     let svg = build_svg(markdown, title, math)?;
-    let mut options = resvg::usvg::Options::default();
-    options.fontdb_mut().load_system_fonts();
+    let options = usvg_options();
 
     let tree = resvg::usvg::Tree::from_str(&svg, &options)
         .map_err(|e| format!("Erro ao interpretar SVG para PNG: {e}"))?;
@@ -566,11 +579,15 @@ fn draw_code_box(svg: &mut SvgBuilder<'_>, code: &str, st: &ParseState) {
 
     let box_h = (lines.len() as f32) * leading + 2.0 * pad;
     svg.draw_rect(box_x, svg.y, box_w, box_h, 6.0, "#f8fafc", Some("#e2e8f0"));
-    let mut text_y = svg.y + pad + size;
+    let box_start_y = svg.y;
+    svg.y += pad + size;
     for line in &lines {
+        if svg.at_limit() {
+            break;
+        }
         svg.draw_text(
             box_x + pad,
-            text_y,
+            svg.y,
             size,
             false,
             false,
@@ -578,9 +595,11 @@ fn draw_code_box(svg: &mut SvgBuilder<'_>, code: &str, st: &ParseState) {
             "#1e293b",
             line,
         );
-        text_y += leading;
+        svg.y += leading;
     }
-    svg.y += box_h + 12.0;
+    if !svg.at_limit() {
+        svg.y = box_start_y + box_h + 12.0;
+    }
 }
 
 fn render_wrapped_segs(
@@ -714,4 +733,47 @@ fn escape_xml(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usvg_options_drops_local_image_hrefs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secret_png = dir.path().join("secret.png");
+        let mut src = resvg::tiny_skia::Pixmap::new(20, 20).expect("pixmap");
+        src.fill(resvg::tiny_skia::Color::from_rgba8(255, 0, 255, 255));
+        std::fs::write(&secret_png, src.encode_png().expect("encode")).expect("write");
+
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="{}"/></svg>"#,
+            secret_png.display()
+        );
+        let options = usvg_options();
+        let tree = resvg::usvg::Tree::from_str(&svg, &options).expect("svg parses");
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(40, 40).expect("pixmap");
+        pixmap.fill(resvg::tiny_skia::Color::WHITE);
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::identity(),
+            &mut pixmap.as_mut(),
+        );
+        assert!(
+            !pixmap
+                .pixels()
+                .iter()
+                .any(|p| p.red() > 200 && p.green() < 50 && p.blue() > 200),
+            "export_png usvg options must never load local image hrefs"
+        );
+    }
+
+    #[test]
+    fn draw_code_box_stops_at_height_limit() {
+        let huge_code = "line\n".repeat(1000);
+        let md = format!("```\n{huge_code}```\n");
+        let err = export_png(&md, "Huge Code", None).expect_err("oversized code block refused");
+        assert!(err.contains("longa demais"), "{err}");
+    }
 }

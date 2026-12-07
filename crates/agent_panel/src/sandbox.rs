@@ -769,7 +769,9 @@ const MAC_SYSTEM_READS: &str = "(subpath \"/System\") (subpath \"/usr/bin\") (su
   (subpath \"/dev\")";
 
 const MAC_TAIL: &str = "(allow file-ioctl (subpath \"/dev\"))
-(allow network*)
+(allow network-outbound (remote ip) (literal \"/private/var/run/mDNSResponder\"))
+(allow network-bind (local ip \"localhost:*\"))
+(allow network-inbound (local ip \"localhost:*\"))
 (allow system-socket)
 (allow mach-lookup
   (global-name \"com.apple.trustd.agent\") (global-name \"com.apple.trustd\")

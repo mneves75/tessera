@@ -4,11 +4,15 @@
 #![cfg(target_os = "macos")]
 
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use agent_panel::sandbox::{AgentHome, AgentId, HomeLock, SandboxSpec, agents_root, macos_profile};
+use agent_panel::sandbox::{
+    AgentHome, AgentId, HomeLock, SandboxSpec, agents_root, macos_profile, wrap,
+};
 
 struct Home {
     _tmp: tempfile::TempDir,
@@ -294,4 +298,73 @@ fn codex_profile_reads_no_keychain() {
     refused_touch(&h, &ro, &cfg.join("sessions/AGENTS.md"), "AGENTS.md denied");
     let keychain = h.spec.home.join("Library/Keychains/login.keychain-db");
     refused_read(&h, &ro, &keychain, "Codex never reads the Keychain");
+}
+
+#[test]
+fn claude_profile_blocks_af_unix_connect_outside_sandbox() {
+    let h = home(AgentId::Claude);
+    // Bind a real AF_UNIX socket in a temp dir outside every sandbox-allowed path (and short for sun_path).
+    let sock_dir = tempfile::Builder::new()
+        .prefix("ap-sock-")
+        .tempdir_in("/tmp")
+        .expect("sock tempdir");
+    let sock_real = fs::canonicalize(sock_dir.path()).expect("canonical sock dir");
+    let sock_path = sock_real.join("host.sock");
+    let listener = UnixListener::bind(&sock_path).expect("bind unix listener");
+
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    listener.set_nonblocking(true).expect("nonblocking");
+    let server = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if stop_rx.try_recv().is_ok() {
+                break;
+            }
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(b"PONG\n");
+                let _ = stream.flush();
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    });
+
+    let perl_script = "use Socket; socket(my $s, PF_UNIX, SOCK_STREAM, 0) or die $!; connect($s, sockaddr_un($ARGV[0])) or die $!; my $r = <$s>; print $r // '';";
+    let sock_arg = s(&sock_path);
+
+    // Control profile must succeed so the denial proves sandbox-exec enforcement.
+    let ctl_out = run(&h.control, &["/usr/bin/perl", "-e", perl_script, &sock_arg]);
+    assert!(
+        ctl_out.status.success(),
+        "control profile failed to connect to AF_UNIX socket: {ctl_out:?}"
+    );
+    assert_eq!(String::from_utf8_lossy(&ctl_out.stdout), "PONG\n");
+
+    let (program, args) = wrap(
+        &h.spec,
+        &[],
+        Path::new("/usr/bin/perl"),
+        &["-e".into(), perl_script.into(), sock_arg.into()],
+    )
+    .expect("wrap");
+    let sandboxed = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run wrapped");
+
+    let _ = stop_tx.send(());
+    let _ = server.join();
+
+    assert!(
+        !sandboxed.status.success(),
+        "sandboxed child connected to host AF_UNIX socket outside allowed paths! stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&sandboxed.stdout),
+        String::from_utf8_lossy(&sandboxed.stderr),
+    );
+    let stderr = String::from_utf8_lossy(&sandboxed.stderr);
+    assert!(
+        stderr.contains("Operation not permitted") || stderr.contains("Permission denied"),
+        "expected EPERM/EACCES in stderr, got: {stderr:?}"
+    );
 }

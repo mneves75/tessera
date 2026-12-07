@@ -1,13 +1,18 @@
 //! `stylers.xml` and the themes (chapter `docs/spec/02-formats/stylers.md`).
 
 use std::borrow::Cow;
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
-use super::FormatError;
 use super::langs::keyword_class;
 use super::xml::Tree;
+use super::{FormatError, MAX_FILE_BYTES};
+
+/// Maximum leading indentation width honoured when cloning or re-indenting model entries.
+/// Inputs with deeper indentation fall back to `"    "` so a malformed file cannot amplify
+/// into gigabytes of whitespace.
+const MAX_INDENT_BYTES: usize = 64;
 
 /// `COLORSTYLE_ALL` (`MISC/Common/NppConstants.h:314`): foreground and background applied.
 pub const COLORSTYLE_ALL: i32 = 3;
@@ -411,8 +416,8 @@ pub fn merge_stylers_from_model(
 
     let mut merger = StylersMerger::new(&u, &m);
     merger.merge_all()?;
-    merger.set_attr_value(u.root, "modelDate", model_date);
-    let merged = merger.apply();
+    merger.set_attr_value(u.root, "modelDate", model_date)?;
+    let merged = merger.apply()?;
 
     Tree::parse(merged.as_bytes())?
         .root_element("NotepadPlus")
@@ -568,6 +573,9 @@ impl<'a> XmlDoc<'a> {
         let mut k = start;
         while k > bom_end && matches!(bytes[k - 1], b' ' | b'\t') {
             k -= 1;
+            if start - k > MAX_INDENT_BYTES {
+                return None;
+            }
         }
         if k > bom_end && !matches!(bytes[k - 1], b'\n' | b'\r') {
             return None;
@@ -773,6 +781,7 @@ fn detect_indent_unit<'a>(doc: &XmlDoc<'a>) -> &'a str {
         if let (Some(ci), Some(pi)) = (doc.indent_of(idx), doc.indent_of(parent))
             && ci.len() > pi.len()
             && let Some(step) = ci.strip_prefix(pi)
+            && step.len() <= MAX_INDENT_BYTES
         {
             return step;
         }
@@ -813,6 +822,7 @@ struct StylersMerger<'a> {
     pend: BTreeMap<usize, Pending<'a>>,
     edits: Vec<TextEdit>,
     seq: usize,
+    output_bytes: usize,
 }
 
 impl<'a> StylersMerger<'a> {
@@ -826,7 +836,35 @@ impl<'a> StylersMerger<'a> {
             pend: BTreeMap::new(),
             edits: Vec::new(),
             seq: 0,
+            output_bytes: u.text.len(),
         }
+    }
+
+    fn check_output_budget(&self, extra: usize) -> Result<(), FormatError> {
+        let next = self.output_bytes.saturating_add(extra);
+        if next > MAX_FILE_BYTES {
+            return Err(FormatError::TooLarge(next));
+        }
+        Ok(())
+    }
+
+    fn push_edit(&mut self, loc: usize, len: usize, text: String) -> Result<(), FormatError> {
+        let next = self
+            .output_bytes
+            .saturating_sub(len)
+            .saturating_add(text.len());
+        if next > MAX_FILE_BYTES {
+            return Err(FormatError::TooLarge(next));
+        }
+        self.output_bytes = next;
+        self.edits.push(TextEdit {
+            loc,
+            len,
+            text,
+            seq: self.seq,
+        });
+        self.seq += 1;
+        Ok(())
     }
 
     fn add_attr(&mut self, elem: usize, name: &'a str, value: &'a str, quote: char) {
@@ -837,18 +875,18 @@ impl<'a> StylersMerger<'a> {
             .push((name, value, quote));
     }
 
-    fn set_attr_value(&mut self, elem: usize, name: &'a str, value: &'a str) {
+    fn set_attr_value(
+        &mut self,
+        elem: usize,
+        name: &'a str,
+        value: &'a str,
+    ) -> Result<(), FormatError> {
         if let Some(attr) = self.u.attr(elem, name) {
-            self.edits.push(TextEdit {
-                loc: attr.value.start,
-                len: attr.value.len(),
-                text: value.to_owned(),
-                seq: self.seq,
-            });
-            self.seq += 1;
+            self.push_edit(attr.value.start, attr.value.len(), value.to_owned())?;
         } else {
             self.add_attr(elem, name, value, '"');
         }
+        Ok(())
     }
 
     fn add_child(&mut self, parent: usize, src_elem: usize, before: Option<usize>) {
@@ -953,33 +991,38 @@ impl<'a> StylersMerger<'a> {
         }
     }
 
-    fn clone_text(&self, src_elem: usize, indent: &str) -> String {
+    fn clone_text(&self, src_elem: usize, indent: &str) -> Result<String, FormatError> {
         let elem = &self.m.elems[src_elem];
         let raw = &self.m.text[elem.start..elem.end];
         let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
         let model_indent = self.m.indent_of(src_elem).unwrap_or("");
         let mut out = String::with_capacity(normalized.len());
+        let mut push_checked = |s: &str| -> Result<(), FormatError> {
+            self.check_output_budget(out.len().saturating_add(s.len()))?;
+            out.push_str(s);
+            Ok(())
+        };
         for (idx, line) in normalized.split('\n').enumerate() {
             if idx > 0 {
-                out.push_str(self.eol);
+                push_checked(self.eol)?;
             }
             if idx > 0
                 && !line.is_empty()
                 && let Some(mut rest) = line.strip_prefix(model_indent)
             {
-                out.push_str(indent);
+                push_checked(indent)?;
                 while !self.model_unit.is_empty()
                     && let Some(tail) = rest.strip_prefix(self.model_unit)
                 {
-                    out.push_str(self.unit);
+                    push_checked(self.unit)?;
                     rest = tail;
                 }
-                out.push_str(rest);
+                push_checked(rest)?;
             } else {
-                out.push_str(line);
+                push_checked(line)?;
             }
         }
-        out
+        Ok(out)
     }
 
     fn child_indent_for(&self, elem: usize) -> String {
@@ -989,10 +1032,13 @@ impl<'a> StylersMerger<'a> {
         {
             return ci.to_owned();
         }
+        if pi.len() + self.unit.len() > MAX_INDENT_BYTES {
+            return "    ".to_owned();
+        }
         format!("{pi}{}", self.unit)
     }
 
-    fn emit(&mut self) {
+    fn emit(&mut self) -> Result<(), FormatError> {
         let pend = std::mem::take(&mut self.pend);
         for (elem, pending) in pend {
             let x = &self.u.elems[elem];
@@ -1001,6 +1047,8 @@ impl<'a> StylersMerger<'a> {
 
             let mut attr_text = String::new();
             for (name, value, quote) in pending.attrs {
+                let added = 1 + name.len() + 2 + value.len() + 1;
+                self.check_output_budget(attr_text.len().saturating_add(added))?;
                 attr_text.push(' ');
                 attr_text.push_str(name);
                 attr_text.push('=');
@@ -1013,17 +1061,27 @@ impl<'a> StylersMerger<'a> {
             for (src_elem, before) in pending.children {
                 if let Some(before_elem) = before {
                     let bi = self.u.indent_of(before_elem).unwrap_or(&ci);
-                    let cloned = self.clone_text(src_elem, bi);
+                    let cloned = self.clone_text(src_elem, bi)?;
+                    self.check_output_budget(
+                        attr_text
+                            .len()
+                            .saturating_add(appended.len())
+                            .saturating_add(cloned.len())
+                            .saturating_add(self.eol.len())
+                            .saturating_add(bi.len()),
+                    )?;
                     let text = format!("{cloned}{}{bi}", self.eol);
-                    self.edits.push(TextEdit {
-                        loc: self.u.elems[before_elem].start,
-                        len: 0,
-                        text,
-                        seq: self.seq,
-                    });
-                    self.seq += 1;
+                    self.push_edit(self.u.elems[before_elem].start, 0, text)?;
                 } else {
-                    let cloned = self.clone_text(src_elem, &ci);
+                    let cloned = self.clone_text(src_elem, &ci)?;
+                    self.check_output_budget(
+                        attr_text
+                            .len()
+                            .saturating_add(appended.len())
+                            .saturating_add(self.eol.len())
+                            .saturating_add(ci.len())
+                            .saturating_add(cloned.len()),
+                    )?;
                     appended.push_str(self.eol);
                     appended.push_str(&ci);
                     appended.push_str(&cloned);
@@ -1031,65 +1089,85 @@ impl<'a> StylersMerger<'a> {
             }
 
             if x.self_closing && !appended.is_empty() {
-                let text = format!(
-                    "{attr_text}>{appended}{eol}{pi}</{name}>",
-                    eol = self.eol,
-                    name = self.u.name(elem)
-                );
-                self.edits.push(TextEdit {
-                    loc: x.attrs_end,
-                    len: x.start_tag_end - x.attrs_end,
-                    text,
-                    seq: self.seq,
-                });
-                self.seq += 1;
+                let name = self.u.name(elem);
+                let replaced_len = x.start_tag_end - x.attrs_end;
+                let extra = attr_text.len()
+                    + 1
+                    + appended.len()
+                    + self.eol.len()
+                    + pi.len()
+                    + 2
+                    + name.len()
+                    + 1;
+                if self
+                    .output_bytes
+                    .saturating_sub(replaced_len)
+                    .saturating_add(extra)
+                    > MAX_FILE_BYTES
+                {
+                    return Err(FormatError::TooLarge(
+                        self.output_bytes
+                            .saturating_sub(replaced_len)
+                            .saturating_add(extra),
+                    ));
+                }
+                let text = format!("{attr_text}>{appended}{eol}{pi}</{name}>", eol = self.eol,);
+                self.push_edit(x.attrs_end, replaced_len, text)?;
                 continue;
             }
             if !attr_text.is_empty() {
-                self.edits.push(TextEdit {
-                    loc: x.attrs_end,
-                    len: 0,
-                    text: attr_text,
-                    seq: self.seq,
-                });
-                self.seq += 1;
+                self.push_edit(x.attrs_end, 0, attr_text)?;
             }
             if !appended.is_empty() {
                 if let Some(&last_child) = x.children.last() {
-                    self.edits.push(TextEdit {
-                        loc: self.u.elems[last_child].end,
-                        len: 0,
-                        text: appended,
-                        seq: self.seq,
-                    });
+                    self.push_edit(self.u.elems[last_child].end, 0, appended)?;
                 } else {
                     let multiline = self.u.content(elem).contains(['\r', '\n']);
                     let text = if multiline {
                         appended
                     } else {
+                        self.check_output_budget(
+                            appended
+                                .len()
+                                .saturating_add(self.eol.len())
+                                .saturating_add(pi.len()),
+                        )?;
                         format!("{appended}{}{pi}", self.eol)
                     };
-                    self.edits.push(TextEdit {
-                        loc: x.content_start,
-                        len: 0,
-                        text,
-                        seq: self.seq,
-                    });
+                    self.push_edit(x.content_start, 0, text)?;
                 }
-                self.seq += 1;
             }
         }
+        Ok(())
     }
 
-    fn apply(mut self) -> String {
-        self.emit();
-        self.edits
-            .sort_by_key(|ed| (Reverse(ed.loc), Reverse(ed.seq)));
-        let mut out = self.u.text.to_owned();
-        for ed in self.edits {
-            out.replace_range(ed.loc..ed.loc + ed.len, &ed.text);
+    fn apply(mut self) -> Result<String, FormatError> {
+        self.emit()?;
+        self.edits.sort_by_key(|ed| (ed.loc, ed.seq));
+
+        let mut final_len = 0_usize;
+        let mut cursor = 0_usize;
+        for ed in &self.edits {
+            debug_assert!(ed.loc >= cursor, "overlapping or out-of-order edit");
+            final_len = final_len
+                .saturating_add(ed.loc.saturating_sub(cursor))
+                .saturating_add(ed.text.len());
+            cursor = ed.loc + ed.len;
         }
-        out
+        final_len = final_len.saturating_add(self.u.text.len().saturating_sub(cursor));
+        if final_len > MAX_FILE_BYTES {
+            return Err(FormatError::TooLarge(final_len));
+        }
+
+        let mut out = String::with_capacity(final_len);
+        let mut cursor = 0_usize;
+        for ed in &self.edits {
+            out.push_str(&self.u.text[cursor..ed.loc]);
+            out.push_str(&ed.text);
+            cursor = ed.loc + ed.len;
+        }
+        out.push_str(&self.u.text[cursor..]);
+        Ok(out)
     }
 }
 
@@ -1244,5 +1322,24 @@ mod tests {
         );
         assert!(merge_stylers_from_model("<NotNotepadPlus/>", model).is_err());
         assert!(merge_stylers_from_model("<NotepadPlus modelDate=\"20200101\">", model).is_err());
+    }
+
+    #[test]
+    fn merge_stylers_bounds_large_indentation_without_oom_amplification() {
+        let model = include_str!("../../tests/fixtures/npp/stylers.model.xml");
+        let indent = " ".repeat(10_240);
+        let user = format!(
+            "<NotepadPlus modelDate=\"1\">\n{indent}<LexerStyles/>\n<GlobalStyles/>\n</NotepadPlus>\n"
+        );
+        let merged = merge_stylers_from_model(&user, model)
+            .expect("merge succeeds")
+            .expect("modelDate is older");
+        assert!(
+            merged.len() < 1_000_000,
+            "merged output amplified to {} bytes",
+            merged.len()
+        );
+        let parsed = StylersFile::parse(merged.as_bytes()).expect("merged XML parses cleanly");
+        assert!(parsed.stylers.lexer("rust").is_some());
     }
 }
