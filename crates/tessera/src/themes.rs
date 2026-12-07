@@ -333,15 +333,15 @@ fn is_stylers_backup_name(name: &str) -> bool {
     let Some(rest) = name.strip_prefix(prefix) else {
         return false;
     };
-    if rest.len() == 8 {
-        return rest.bytes().all(|b| b.is_ascii_digit());
+    let bytes = rest.as_bytes();
+    if bytes.len() == 8 {
+        return bytes.iter().all(u8::is_ascii_digit);
     }
-    if rest.len() == 25 {
-        let (date, tag) = rest.split_at(8);
-        return date.bytes().all(|b| b.is_ascii_digit())
-            && tag.starts_with('-')
-            && tag[1..]
-                .bytes()
+    if bytes.len() == 25 {
+        return bytes[..8].iter().all(u8::is_ascii_digit)
+            && bytes[8] == b'-'
+            && bytes[9..]
+                .iter()
                 .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     }
     false
@@ -2017,5 +2017,9 @@ pub(crate) mod tests {
             rev_b,
             "backup must hold the exact revision B bytes that were replaced"
         );
+        // Multibyte UTF-8 filenames whose 25-byte suffix crosses byte 8 must never panic.
+        assert!(!is_stylers_backup_name(
+            "stylers.xml.bak-1234567\u{754c}abcdefghijklmno"
+        ));
     }
 }
