@@ -14,11 +14,12 @@ Observed (2026-12-01, runner exit 0):
 
 | Config | Purpose | Exit | Distinct / generated | Violated |
 |---|---|---|---|---|
-| `VaultMove.cfg` | fixed `move_note` pre-check + `NoteMove::abort` rollback | 0 | 56 / 94 | |
+| `VaultMove.cfg` | fixed `move_note` pre-check + `NoteMove::abort` rollback + V9-1 `save_locked_durably` | 0 | 164 / 326 | |
 | `VaultMoveAsShipped.cfg` | as shipped (`move_note` called `cover` before checking destination) | 12 | 19 / 25 | `RefusedRenameNeverExcludesOther` (Residual 25) |
 | `VaultMoveNoRollback.cfg` | pre-check only, without `NoteMove::abort` on post-cover move failure | 12 | 35 / 46 | `FailedMoveLeavesListClean` |
 | `MutNoLock.cfg` | negative: omit `VaultLock` mutual exclusion | 12 | 52 / 163 | `ExcludedNeverInSnapshot` |
 | `MutNoPreCover.cfg` | negative: defer `cover` until after filesystem move | 12 | 29 / 37 | `ExcludedNoteStaysCovered` |
+| `MutNoDurableCover.cfg` | negative (V9-1): `cover`/`exclude` use `save_locked` instead of `save_locked_durably` | 12 | 66 / 102 | `ExcludedNoteStaysCovered` |
 
 ## States (`MoveState`)
 
@@ -35,7 +36,8 @@ Observed (2026-12-01, runner exit 0):
 |---|---|---|
 | `MoveBeginRename` / `MoveBeginTrash` / `MoveBeginRestore` | `NoteMove::begin` (`meta.rs:129-139`) | Acquires `VaultLock::try_acquire` (else `MetaError::Busy`); reads `agent-exclude.json` and `covers` |
 | `MoveCheckDest` | `ops::move_note` (`ops.rs:217-222`), `ops::restore` (`:377-382`) | Checks `to.symlink_metadata()` before touching `agent-exclude.json`; refuses taken names cleanly |
-| `MoveCover` / `MoveCoverFail` | `NoteMove::cover` (`meta.rs:145-153`), `NoteMove::exclude` (`:160-187`) | Saves destination to `agent-exclude.json` before moving; records newly added path in `MoveState::Covered` |
+| `MoveCover` / `MoveCoverUnsynced` / `MoveCoverFail` | `NoteMove::cover` (`meta.rs:152-160`), `NoteMove::exclude` (`:170-206`) | Saves destination durably (`save_locked_durably`) before moving; `Unsynced` removes the unconfirmed entry and refuses the move |
+| `PowerCut` | power cut after durable move | Reverts `excludeList` to `durableExcl`; proves `save_locked_durably` prevents V9-1 |
 | `MoveFsOk` / `MoveFsFail` | `move_bound` (`ops.rs:231-240`), `trash` (`:246-272`), `restore_trashed` (`:303-315`) | Renames / trashes / restores via `safe_save`; failures route to `MoveAbort` |
 | `MoveAbort` | `NoteMove::abort` (`meta.rs:193-211`) | Under `VaultLock`, removes only entries in `added` while leaving pre-existing entries intact |
 | `MoveFinish` | `NoteMove::finish` (`meta.rs:218-228`), `NoteMove::keep` (`:236-238`) | Drops `from` for renames; keeps `from` for `trash`; releases `VaultLock` |

@@ -145,8 +145,7 @@ pub(crate) async fn close_windows_with_rescues(
         } else {
             Question::DoSaveOrNot
         },
-        save_to_all: false,
-        no_save_to_all: false,
+        prompt_all: PromptAll::AskEach,
         discarded: Vec::new(),
         approvals: HashMap::new(),
     };
@@ -197,17 +196,17 @@ pub(crate) async fn close_windows_with_rescues(
                 stale
             },
             |cx| {
-                enter_closing_on_quit(cx);
-                for (window, _, tabs) in &closes {
-                    let tabs = tabs
-                        .iter()
-                        .map(|(pane, item)| (pane.clone(), item.boxed_clone()))
-                        .collect();
-                    window
-                        .update(cx, |_, window, cx| remove(tabs, window, cx))
-                        .ok();
-                }
-                cx.defer(leave_closing_on_quit);
+                with_closing_on_quit(cx, |cx| {
+                    for (window, _, tabs) in &closes {
+                        let tabs = tabs
+                            .iter()
+                            .map(|(pane, item)| (pane.clone(), item.boxed_clone()))
+                            .collect();
+                        window
+                            .update(cx, |_, window, cx| remove(tabs, window, cx))
+                            .ok();
+                    }
+                });
                 true
             },
         )
@@ -216,8 +215,7 @@ pub(crate) async fn close_windows_with_rescues(
             Ok(CloseOutcome::Closed(rescued)) => return Some(rescued),
             Ok(CloseOutcome::Stale(stale)) => {
                 // Re-prompt explicitly for tabs that became dirty or changed after ask_each.
-                asking.save_to_all = false;
-                asking.no_save_to_all = false;
+                asking.prompt_all = PromptAll::AskEach;
                 cx.update(|cx| {
                     for (_, (_, item)) in &stale {
                         let id = document(item.as_ref(), cx);
@@ -280,6 +278,41 @@ impl gpui::Global for ClosingOnQuit {}
 pub(crate) fn closing_on_quit(cx: &gpui::App) -> bool {
     cx.try_global::<ClosingOnQuit>()
         .is_some_and(|closing| closing.active > 0)
+}
+
+struct ClosingGuard<'a> {
+    cx: &'a mut gpui::App,
+    deferred: bool,
+}
+
+impl<'a> ClosingGuard<'a> {
+    fn enter(cx: &'a mut gpui::App) -> Self {
+        enter_closing_on_quit(cx);
+        Self {
+            cx,
+            deferred: false,
+        }
+    }
+
+    fn finish(mut self) {
+        self.deferred = true;
+        self.cx.defer(leave_closing_on_quit);
+    }
+}
+
+impl Drop for ClosingGuard<'_> {
+    fn drop(&mut self) {
+        if !self.deferred {
+            leave_closing_on_quit(self.cx);
+        }
+    }
+}
+
+fn with_closing_on_quit<R>(cx: &mut gpui::App, f: impl FnOnce(&mut gpui::App) -> R) -> R {
+    let guard = ClosingGuard::enter(cx);
+    let result = f(guard.cx);
+    guard.finish();
+    result
 }
 
 fn enter_closing_on_quit(cx: &mut gpui::App) {
@@ -444,8 +477,7 @@ async fn close(
         all: std::rc::Rc::new(all),
         counted,
         question: Question::DoSaveOrNot,
-        save_to_all: false,
-        no_save_to_all: false,
+        prompt_all: PromptAll::AskEach,
         discarded: Vec::new(),
         approvals: HashMap::new(),
     };
@@ -478,8 +510,7 @@ async fn close(
         match outcome {
             Ok(CloseOutcome::Closed(_)) => return Ok(()),
             Ok(CloseOutcome::Stale(stale)) => {
-                asking.save_to_all = false;
-                asking.no_save_to_all = false;
+                asking.prompt_all = PromptAll::AskEach;
                 let stale_docs: HashSet<EntityId> = cx.update(|_, cx| {
                     stale
                         .iter()
@@ -542,6 +573,14 @@ fn current_format(buffer: &Entity<Buffer>, cx: &App) -> Option<npp_core::doc::Fo
         .and_then(|(format, _)| format)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PromptAll {
+    #[default]
+    AskEach,
+    SaveToAll,
+    NoSaveToAll,
+}
+
 /// The answers so far of one question sequence (`noSaveToAll`, `saveToAll`), and the tabs whose
 /// unsaved documents `getNbDirtyBuffers` counts (`NppIO.cpp:1270`).
 #[derive(Clone)]
@@ -550,8 +589,7 @@ struct Asking {
     /// A count taken once, for `fileCloseAllGiven`.
     counted: Option<usize>,
     question: Question,
-    save_to_all: bool,
-    no_save_to_all: bool,
+    prompt_all: PromptAll,
     discarded: Vec<Entity<Buffer>>,
     approvals: HashMap<EntityId, Approval>,
 }
@@ -592,17 +630,17 @@ async fn ask_each(
             answered.push((pane, item));
             continue;
         }
-        let answer = if asking.no_save_to_all {
-            Answer::No
-        } else if asking.save_to_all {
-            Answer::Yes
-        } else {
-            let multi = asking.question == Question::DoSaveOrNot
-                && match asking.counted {
-                    Some(count) => count,
-                    None => cx.update(|_, cx| unsaved(&asking.all, cx))?,
-                } > 1;
-            ask(&pane, item.as_ref(), asking.question, multi, cx).await?
+        let answer = match asking.prompt_all {
+            PromptAll::NoSaveToAll => Answer::No,
+            PromptAll::SaveToAll => Answer::Yes,
+            PromptAll::AskEach => {
+                let multi = asking.question == Question::DoSaveOrNot
+                    && match asking.counted {
+                        Some(count) => count,
+                        None => cx.update(|_, cx| unsaved(&asking.all, cx))?,
+                    } > 1;
+                ask(&pane, item.as_ref(), asking.question, multi, cx).await?
+            }
         };
         match answer {
             Answer::Yes | Answer::YesToAll => {
@@ -623,13 +661,17 @@ async fn ask_each(
                     // answered so far (`:1427`).
                     return Ok((answered, false));
                 }
-                asking.save_to_all |= answer == Answer::YesToAll;
+                if answer == Answer::YesToAll {
+                    asking.prompt_all = PromptAll::SaveToAll;
+                }
                 let doc = cx.update(|_, cx| document(item.as_ref(), cx))?;
                 asking.approvals.insert(doc, Approval::CleanOrSaved);
                 answered.push((pane, item));
             }
             Answer::No | Answer::NoToAll => {
-                asking.no_save_to_all |= answer == Answer::NoToAll;
+                if answer == Answer::NoToAll {
+                    asking.prompt_all = PromptAll::NoSaveToAll;
+                }
                 let (doc, buffer, snapshot, format) = cx.update(|_, cx| {
                     let doc = document(item.as_ref(), cx);
                     let buffer = item_buffer(item.as_ref(), cx);
@@ -1469,5 +1511,21 @@ mod tests {
         assert_eq!(a.read_with(cx, |e, cx| e.text(cx)), "post-prompt a\n");
         let (left, _) = views(cx, &workspace);
         assert_eq!(left[0].len(), 2, "Cancel keeps both tabs: {left:?}");
+    }
+
+    #[gpui::test]
+    async fn closing_on_quit_resets_if_remove_panics_before_defer(cx: &mut TestAppContext) {
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cx.update(|cx| {
+                super::with_closing_on_quit(cx, |_| {
+                    panic!("simulated panic during remove");
+                });
+            });
+        }));
+        assert!(panicked.is_err());
+        assert!(
+            !cx.read(super::closing_on_quit),
+            "ClosingOnQuit must not leak when remove panics before cx.defer"
+        );
     }
 }

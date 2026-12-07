@@ -73,27 +73,50 @@ Rename (`crates/tessera/src/fs.rs`) log the failure. Verified by
 own sync test was dropped in ticket 08 (`restore_trashed` and `sync_at` are at cognitive
 complexity 3).
 
-## New findings (not fixed in Track C)
+## Findings from Track C (`v1.0.0-beta` closure)
 
-### V9-1: a note move can be durable before the list that excludes it
+### V9-1 (fixed): a note move can be durable before the list that excludes it
 
-`NoteMove::cover` and `NoteMove::exclude` (`crates/notes_core/src/meta.rs`) save the list with
-`save_locked`, which tolerates an unsynced folder, before the move. Now that the move itself is
-synced (residual 8), a power cut after an unsynced list save can leave an excluded note durable at
-its new, unlisted place. Proposed fix: `cover` and `exclude` use `save_locked_durably`, so the
-move is refused before the file moves (`Failed { refused: true }` keeps the undo offered).
+`NoteMove::cover` and `NoteMove::exclude` (`crates/notes_core/src/meta.rs`) previously saved the
+list with `save_locked`, which tolerates an unsynced folder, before the move. Now that the move
+itself is synced (residual 8), a power cut after an unsynced list save could leave an excluded
+note durable at its new, unlisted place.
 
-### V9-2: a new `.agentnotes` folder is not synced into the vault root
+**Status: fixed.** `NoteMove::exclude` (and `NoteMove::cover` through it) now saves with
+`save_locked_durably`, taking `to` back out if the save wrote without confirming its folder so
+a retry does not skip the save, and refusing the move before the file moves (`MetaError::Unsynced`,
+reported as `Failed { refused: true }` so undo stays offered). Verified by `VaultMove.tla`
+(`MutNoDurableCover.cfg` exit 12 -> `VaultMove.cfg` exit 0) and Rust tests
+`notes_core::tests::a_note_move_waits_for_its_exclusion_to_be_durable` and
+`notes_core::tests::a_note_move_into_a_listed_place_waits_for_the_list_to_be_durable`.
 
-`meta_folder_made` creates `.agentnotes` with `mkdir` and does not fsync the vault root. The first
-list saved into a fresh vault can be lost with its folder after a power cut, even when
-`save_locked_durably` confirmed the list's own folder. The same holds for the Trash folder
-(`run_workspace::private_trash`) and the import's note folders (`ensure_real_dir`). Proposed fix:
-fsync the parent after each `mkdir` that created the folder, and treat a failure there as the list
-being unconfirmed.
+### V9-2 (fixed): a new `.agentnotes` folder is not synced into the vault root
 
-### V9-3: `run_workspace` ignores the new `unsynced` reports
+`meta_folder_made` creates `.agentnotes` with `mkdir` and previously did not fsync the vault root.
+The first list saved into a fresh vault could be lost with its folder after a power cut, even when
+`save_locked_durably` confirmed the list's own folder. The same held for the Trash folder
+(`run_workspace::private_trash`) and the import's note folders (`ensure_real_dir`).
+
+**Status: fixed.** `meta_folder_made` (`crates/notes_core/src/meta.rs`) syncs the vault root via
+`safe_save::sync_parent` when creating `.agentnotes` or when `sync_root` is true (used by
+`save_locked_durably`), returning any root sync failure as `unsynced` so `save_locked_durably`
+refuses with `MetaError::Unsynced`. `private_trash` (`crates/run_workspace/src/dir.rs`) syncs the
+vault folder and propagates `unsynced` into `Trashed::unsynced`, and `ensure_real_dir`
+(`crates/notes_core/src/import/mod.rs`) syncs each created folder into its parent and retries
+unconfirmed folders on subsequent calls. Verified by
+`notes_core::tests::a_durable_list_save_confirms_its_folder_in_the_vault_root`,
+`run_workspace::tests::a_trash_folder_the_system_did_not_confirm_makes_its_note_unconfirmed`, and
+`notes_core::import::tests::a_new_folder_the_system_did_not_confirm_makes_its_note_a_warning` (plus
+`docs/formal/FINDINGS-v11.md`).
+
+### V9-3 (fixed): `run_workspace` ignores the new `unsynced` reports
 
 `run_workspace::apply` trashes and restores notes through `trash_bound_into` and `restore_trashed`
-and ignores `Trashed::unsynced` and `restore_trashed`'s `Some(reason)`. The folders are synced; a
-failure is not shown to the user, unlike a write's `Saved::unsynced` (`apply.rs:219`).
+and previously ignored `Trashed::unsynced` and `restore_trashed`'s `Some(reason)`.
+
+**Status: fixed.** `crates/run_workspace/src/apply.rs` surfaces `Trashed::unsynced` (from both
+`ApplyReport` deletions and `Undo` trash-of-created-files) and `restore_trashed`'s `Ok(Some(reason))`
+(also retaining trash context while unconfirmed) into `unconfirmed`. Verified by
+`run_workspace::tests::aplicar_and_desfazer_report_trash_moves_the_system_did_not_confirm`,
+`run_workspace::tests::desfazer_keeps_the_trash_context_of_an_unconfirmed_restore`, and
+`run_workspace::tests::desfazer_reports_a_created_file_it_trashed_without_confirmation`.

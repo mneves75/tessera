@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -35,21 +36,31 @@ pub(crate) const REACHES_OUT: &[&str] = &[
     "IDM_MACRO_RUNMULTIMACRODLG",
 ];
 
+#[derive(Default)]
+enum RecorderPhase {
+    #[default]
+    Idle,
+    Recording {
+        /// Deferred `InputHandled` commits queued until end-of-frame or flushed before a keystroke,
+        /// command, or Stop Recording so rapid typing never drops or reorders steps.
+        pending_inputs: Vec<PendingInput>,
+    },
+    Playing {
+        /// Playbacks started and not yet ended: prevents concurrent re-entrant playback and
+        /// simultaneous recording, and lets tests wait for completion.
+        depth: NonZeroUsize,
+    },
+}
+
 /// Notepad++'s `_recordingMacro` and `_macro`: one current macro for the app.
 #[derive(Default)]
 struct Recorder {
-    recording: bool,
+    phase: RecorderPhase,
     steps: Vec<Step>,
     /// Why the current recording cannot be played back, when it cannot.
     refused: Option<&'static str>,
     /// `_recordingSaved`: the current recording is in `shortcuts.xml` (`NppCommands.cpp:1500-1509`).
     saved: bool,
-    /// Deferred `InputHandled` commits queued until end-of-frame or flushed before a keystroke,
-    /// command, or Stop Recording so rapid typing never drops or reorders steps.
-    pending_inputs: Vec<PendingInput>,
-    /// Playbacks started and not yet ended: prevents concurrent re-entrant playback and lets tests
-    /// wait for completion.
-    playing: usize,
 }
 
 struct PendingInput {
@@ -72,7 +83,13 @@ impl Global for Recorder {}
 
 pub(crate) fn recording(cx: &App) -> bool {
     cx.try_global::<Recorder>()
-        .is_some_and(|recorder| recorder.recording)
+        .is_some_and(|recorder| matches!(recorder.phase, RecorderPhase::Recording { .. }))
+}
+
+#[cfg(test)]
+fn playing(cx: &App) -> bool {
+    cx.try_global::<Recorder>()
+        .is_some_and(|recorder| matches!(recorder.phase, RecorderPhase::Playing { .. }))
 }
 
 /// Whether the current recording was saved; Save Current Recorded Macro is greyed then.
@@ -118,20 +135,26 @@ pub(crate) fn run(
 }
 
 /// The three commands are one case: each stops a recording, or clears the macro and starts one
-/// (`NppCommands.cpp:1444-1474`).
+/// (`NppCommands.cpp:1444-1474`). Ignored while a macro is playing back.
 fn perform(_name: &str, window: &mut Window, cx: &mut Context<Workspace>) {
-    if recording(cx) {
-        flush_pending_inputs(window, cx);
-        cx.default_global::<Recorder>().recording = false;
-    } else {
-        let recorder = cx.default_global::<Recorder>();
-        recorder.steps.clear();
-        recorder.pending_inputs.clear();
-        recorder.refused = None;
-        recorder.saved = false;
-        recorder.recording = true;
+    match cx.default_global::<Recorder>().phase {
+        RecorderPhase::Recording { .. } => {
+            flush_pending_inputs(window, cx);
+            cx.default_global::<Recorder>().phase = RecorderPhase::Idle;
+            crate::menus::refresh(cx);
+        }
+        RecorderPhase::Idle => {
+            let recorder = cx.default_global::<Recorder>();
+            recorder.steps.clear();
+            recorder.refused = None;
+            recorder.saved = false;
+            recorder.phase = RecorderPhase::Recording {
+                pending_inputs: Vec::new(),
+            };
+            crate::menus::refresh(cx);
+        }
+        RecorderPhase::Playing { .. } => {}
     }
-    crate::menus::refresh(cx);
 }
 
 /// Only messages whose actions match Scintilla remain here. Selection-sensitive text
@@ -608,6 +631,62 @@ fn lines_and_caret(workspace: &Workspace, cx: &mut App) -> Option<(usize, usize)
     }))
 }
 
+fn leave_playing(cx: &mut App) {
+    if !cx.has_global::<Recorder>() {
+        return;
+    }
+    let recorder = cx.global_mut::<Recorder>();
+    if let RecorderPhase::Playing { depth } = recorder.phase {
+        recorder.phase = match NonZeroUsize::new(depth.get() - 1) {
+            Some(next) => RecorderPhase::Playing { depth: next },
+            None => RecorderPhase::Idle,
+        };
+    }
+}
+
+struct PlaybackGuard {
+    app: gpui::AsyncApp,
+    finished: bool,
+}
+
+impl PlaybackGuard {
+    fn enter(cx: &mut App) -> Option<Self> {
+        let recorder = cx.default_global::<Recorder>();
+        if !matches!(recorder.phase, RecorderPhase::Idle) {
+            return None;
+        }
+        recorder.phase = RecorderPhase::Playing {
+            depth: NonZeroUsize::MIN,
+        };
+        Some(Self {
+            app: cx.to_async(),
+            finished: false,
+        })
+    }
+
+    fn finish(&mut self, cx: &mut App) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        leave_playing(cx);
+    }
+}
+
+impl Drop for PlaybackGuard {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        self.app
+            .spawn(async move |cx| {
+                cx.update(leave_playing);
+            })
+            .detach();
+    }
+}
+
 /// Plays `steps` `times` (`macroPlayback`, `NppCommands.cpp:83-153`; `WM_MACRODLGRUNMACRO`,
 /// `NppBigSwitch.cpp:1683-1818`), every run inside one undo step per document, refused whole
 /// before any step when it holds a step Tessera cannot play. Done when the last run is.
@@ -619,7 +698,10 @@ fn play_steps(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> super::Done {
-    if cx.try_global::<Recorder>().is_some_and(|r| r.playing > 0) {
+    if !cx
+        .try_global::<Recorder>()
+        .is_none_or(|r| matches!(r.phase, RecorderPhase::Idle))
+    {
         return super::done();
     }
     let playable = refused
@@ -654,7 +736,9 @@ fn play_steps(
         }
         Ok(first) => first,
     };
-    cx.default_global::<Recorder>().playing += 1;
+    let Some(mut play_guard) = PlaybackGuard::enter(cx) else {
+        return super::done();
+    };
     let app = cx.to_async();
     let mut first = Some(first);
     let mut runs = 0usize;
@@ -690,10 +774,7 @@ fn play_steps(
             cx,
         )
         .await;
-        app.update(|cx| {
-            let recorder = cx.default_global::<Recorder>();
-            recorder.playing = recorder.playing.saturating_sub(1);
-        });
+        app.update(|cx| play_guard.finish(cx));
         played
     })
 }
@@ -768,9 +849,7 @@ pub(crate) fn set_macro(steps: Vec<Step>, cx: &mut App) {
 }
 
 fn record(cx: &mut App, f: impl FnOnce(&mut Vec<Step>)) {
-    if let Some(recorder) = cx.try_global::<Recorder>()
-        && recorder.recording
-    {
+    if recording(cx) {
         f(&mut cx.global_mut::<Recorder>().steps);
     }
 }
@@ -1031,9 +1110,9 @@ fn record_input(
         let watch = watch.borrow();
         (watch.before.clone(), watch.carets.clone())
     };
-    cx.default_global::<Recorder>()
-        .pending_inputs
-        .push(PendingInput {
+    if let RecorderPhase::Recording { pending_inputs } = &mut cx.default_global::<Recorder>().phase
+    {
+        pending_inputs.push(PendingInput {
             editor: editor.downgrade(),
             text,
             range,
@@ -1041,15 +1120,19 @@ fn record_input(
             carets,
             watch,
         });
-    window.defer(cx, flush_pending_inputs);
+        window.defer(cx, flush_pending_inputs);
+    }
 }
 
 /// Drains and records any queued `InputHandled` commits in FIFO order.
 fn flush_pending_inputs(window: &mut Window, cx: &mut App) {
-    if !cx.has_global::<Recorder>() {
+    if !recording(cx) {
         return;
     }
-    let pending = std::mem::take(&mut cx.global_mut::<Recorder>().pending_inputs);
+    let pending = match &mut cx.global_mut::<Recorder>().phase {
+        RecorderPhase::Recording { pending_inputs } => std::mem::take(pending_inputs),
+        _ => return,
+    };
     for item in pending {
         let Some(editor) = item.editor.upgrade() else {
             continue;
@@ -1654,9 +1737,7 @@ mod tests {
         // A playback waiting on the disk (a save, a reload) ends later under load; one stopped
         // at a prompt waits for the test's answer.
         let started = std::time::Instant::now();
-        while cx.update(|_, cx| cx.global::<super::Recorder>().playing) > 0
-            && !cx.has_pending_prompt()
-        {
+        while cx.update(|_, cx| super::playing(cx)) && !cx.has_pending_prompt() {
             assert!(
                 started.elapsed() < std::time::Duration::from_secs(10),
                 "playback did not end"
@@ -3448,17 +3529,41 @@ mod tests {
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         cx.update(|_, cx| {
             super::set_macro(vec![typed("x")], cx);
-            cx.default_global::<super::Recorder>().playing = 1;
+            cx.default_global::<super::Recorder>().phase = super::RecorderPhase::Playing {
+                depth: std::num::NonZeroUsize::MIN,
+            };
         });
         perform("IDM_MACRO_PLAYBACKRECORDEDMACRO", cx);
         cx.run_until_parked();
         assert_eq!(
             editor.read_with(cx, |e, cx| e.text(cx)),
             "a",
-            "second playback must be ignored while playing > 0"
+            "second playback must be ignored while playing"
+        );
+        perform("IDM_MACRO_STARTRECORDINGMACRO", cx);
+        assert!(
+            !cx.read(recording),
+            "recording must not start while playback is running"
         );
         cx.update(|_, cx| {
-            cx.default_global::<super::Recorder>().playing = 0;
+            cx.default_global::<super::Recorder>().phase = super::RecorderPhase::Idle;
         });
+    }
+
+    #[gpui::test]
+    async fn dropped_playback_task_clears_playing_phase(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            let guard = super::PlaybackGuard::enter(cx).expect("enters playing");
+            assert!(super::playing(cx));
+            drop(guard);
+            let _ = (window, &editor);
+        });
+        cx.run_until_parked();
+        assert!(
+            !cx.read(super::playing),
+            "PlaybackGuard::drop must clear Playing phase on cancellation"
+        );
     }
 }

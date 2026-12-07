@@ -53,21 +53,41 @@ thread_local! {
     static HANDING_ON: Cell<bool> = const { Cell::new(false) };
 }
 
+struct HandingOnGuard;
+
+impl HandingOnGuard {
+    fn enter() -> Option<Self> {
+        if HANDING_ON.get() {
+            return None;
+        }
+        HANDING_ON.set(true);
+        Some(Self)
+    }
+}
+
+impl Drop for HandingOnGuard {
+    fn drop(&mut self) {
+        HANDING_ON.set(false);
+    }
+}
+
 /// The capture phase runs before the editor writes the pasteboard. This takes the action, hands
 /// it to the focused element itself (where Zed's editor writes) and reads the pasteboard as soon
 /// as that dispatch returns, in the same turn, so nothing queued after the copy is read
 /// (CH-ADD-2).
 fn copy_then_record(action: &dyn Action, window: &mut Window, cx: &mut App) {
-    if HANDING_ON.get() || !cx.has_global::<History>() {
+    if !cx.has_global::<History>() {
         return;
     }
     let Some(focused) = window.focused(cx) else {
         return;
     };
+    let Some(_guard) = HandingOnGuard::enter() else {
+        return;
+    };
     let before = pasteboard_stamp(cx);
-    HANDING_ON.set(true);
     focused.dispatch_action(action, window, cx);
-    HANDING_ON.set(false);
+    drop(_guard);
     cx.stop_propagation();
     record_if_written(before, cx);
 }
@@ -489,5 +509,19 @@ mod tests {
 
         toggle_panel(cx);
         assert!(!workspace.read_with(cx, super::super::is_shown::<ClipboardHistoryPanel>));
+    }
+
+    #[test]
+    fn handing_on_guard_resets_on_panic() {
+        let panicked = std::panic::catch_unwind(|| {
+            let _guard = super::HandingOnGuard::enter().expect("enters");
+            assert!(super::HANDING_ON.get());
+            panic!("simulated dispatch panic");
+        });
+        assert!(panicked.is_err());
+        assert!(
+            !super::HANDING_ON.get(),
+            "HANDING_ON must reset on panic so clipboard capture stays active"
+        );
     }
 }

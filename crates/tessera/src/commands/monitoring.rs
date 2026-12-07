@@ -1,12 +1,12 @@
 //! View › Monitoring (tail -f) (VIEW-MON-1 in docs/spec/03-editing.md; `IDM_VIEW_MONITORING`,
 //! NppCommands.cpp:2908-2945).
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use editor::Editor;
-use gpui::{App, Context, Entity, EntityId, Global, PromptLevel, Window};
+use gpui::{App, AsyncApp, Context, Entity, EntityId, Global, PromptLevel, WeakEntity, Window};
 use language::{Buffer, Capability};
 use workspace::{Item as _, Workspace};
 
@@ -22,9 +22,26 @@ pub(crate) const REACHES_OUT: &[&str] = &["IDM_VIEW_MONITORING"];
 /// (`:127`).
 const PERIOD: Duration = Duration::from_millis(250);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MonitorCapability {
+    AlreadyReadOnly,
+    SetByMonitor,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MonitorPhase {
+    Active {
+        generation: u64,
+        capability: MonitorCapability,
+    },
+}
+
 /// The monitored documents (`Buffer::_isMonitoringOn`, Buffer.h:395-408).
 #[derive(Default)]
-struct Monitoring(HashSet<EntityId>);
+struct Monitoring {
+    next_generation: u64,
+    active: HashMap<EntityId, MonitorPhase>,
+}
 
 impl Global for Monitoring {}
 
@@ -104,8 +121,52 @@ pub(crate) fn monitor(
 
 /// Whether `buffer` is monitored.
 pub(crate) fn monitored(buffer: EntityId, cx: &App) -> bool {
-    cx.try_global::<Monitoring>()
-        .is_some_and(|monitoring| monitoring.0.contains(&buffer))
+    cx.try_global::<Monitoring>().is_some_and(|monitoring| {
+        matches!(
+            monitoring.active.get(&buffer),
+            Some(MonitorPhase::Active { .. })
+        )
+    })
+}
+
+fn is_generation_active(buffer: EntityId, generation: u64, cx: &App) -> bool {
+    cx.try_global::<Monitoring>().is_some_and(|monitoring| {
+        matches!(
+            monitoring.active.get(&buffer),
+            Some(MonitorPhase::Active { generation: current, .. }) if *current == generation
+        )
+    })
+}
+
+struct MonitorGuard {
+    buffer: WeakEntity<Buffer>,
+    id: EntityId,
+    generation: u64,
+    app: AsyncApp,
+    disarmed: bool,
+}
+
+impl MonitorGuard {
+    fn stop_now(&mut self, cx: &mut App) {
+        self.disarmed = true;
+        stop_for(&self.buffer, self.id, Some(self.generation), cx);
+    }
+}
+
+impl Drop for MonitorGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        let buffer = self.buffer.clone();
+        let id = self.id;
+        let generation = self.generation;
+        self.app
+            .spawn(async move |cx| {
+                cx.update(|cx| stop_for(&buffer, id, Some(generation), cx));
+            })
+            .detach();
+    }
 }
 
 /// `monitoringStartOrStopAndUpdateUI(buf, true)` and `createMonitoringThread`
@@ -122,19 +183,41 @@ fn start(
     cx: &mut Context<Workspace>,
 ) {
     let id = buffer.entity_id();
-    cx.default_global::<Monitoring>().0.insert(id);
-    buffer.update(cx, |buffer, cx| {
+    let monitor_cap = buffer.update(cx, |buffer, cx| {
         if buffer.capability() == Capability::ReadWrite {
             buffer.set_capability(Capability::Read, cx);
+            MonitorCapability::SetByMonitor
+        } else {
+            MonitorCapability::AlreadyReadOnly
         }
     });
+    let monitoring = cx.default_global::<Monitoring>();
+    monitoring.next_generation = monitoring.next_generation.wrapping_add(1);
+    let generation = monitoring.next_generation;
+    monitoring.active.insert(
+        id,
+        MonitorPhase::Active {
+            generation,
+            capability: monitor_cap,
+        },
+    );
     crate::menus::refresh(cx);
     let project = workspace.project().clone();
+    let app = cx.to_async();
+    let weak_buffer = buffer.downgrade();
     cx.spawn_in(window, async move |workspace, cx| {
+        let mut guard = MonitorGuard {
+            buffer: weak_buffer,
+            id,
+            generation,
+            app: app.clone(),
+            disarmed: false,
+        };
         let mut seen = stamp(&path);
         loop {
             cx.background_executor().timer(PERIOD).await;
-            if !cx.update(|_, cx| monitored(id, cx)).unwrap_or(false) {
+            if !app.update(|cx| is_generation_active(id, generation, cx)) {
+                guard.disarmed = true;
                 return;
             }
             let editors = workspace
@@ -142,7 +225,7 @@ fn start(
                 .unwrap_or_default();
             let now = stamp(&path);
             if editors.is_empty() || now.is_none() {
-                cx.update(|_, cx| stop(&buffer, cx)).ok();
+                app.update(|cx| guard.stop_now(cx));
                 return;
             }
             if now == seen {
@@ -155,7 +238,10 @@ fn start(
                 }
                 editor.reload(project.clone(), window, cx)
             });
-            let Ok(reloading) = reloading else { return };
+            let Ok(reloading) = reloading else {
+                app.update(|cx| guard.stop_now(cx));
+                return;
+            };
             if let Err(error) = reloading.await {
                 log::error!("monitoring {}: {error:#}", path.display());
                 continue;
@@ -172,16 +258,41 @@ fn start(
     .detach();
 }
 
-/// `monitoringStartOrStopAndUpdateUI(buf, false)`: not monitored, and no longer read-only.
+/// `monitoringStartOrStopAndUpdateUI(buf, false)`: not monitored, and no longer read-only if
+/// monitoring itself set it.
 fn stop(buffer: &Entity<Buffer>, cx: &mut App) {
-    cx.default_global::<Monitoring>()
-        .0
-        .remove(&buffer.entity_id());
-    buffer.update(cx, |buffer, cx| {
-        if buffer.capability() == Capability::Read {
-            buffer.set_capability(Capability::ReadWrite, cx);
-        }
-    });
+    stop_for(&buffer.downgrade(), buffer.entity_id(), None, cx);
+}
+
+fn stop_for(
+    buffer: &WeakEntity<Buffer>,
+    id: EntityId,
+    expected_generation: Option<u64>,
+    cx: &mut App,
+) {
+    let Some(monitoring) = cx.try_global::<Monitoring>() else {
+        return;
+    };
+    let Some(MonitorPhase::Active {
+        generation,
+        capability,
+    }) = monitoring.active.get(&id).copied()
+    else {
+        return;
+    };
+    if expected_generation.is_some_and(|expected| expected != generation) {
+        return;
+    }
+    cx.default_global::<Monitoring>().active.remove(&id);
+    if capability == MonitorCapability::SetByMonitor
+        && let Some(buffer) = buffer.upgrade()
+    {
+        buffer.update(cx, |buffer, cx| {
+            if buffer.capability() == Capability::Read {
+                buffer.set_capability(Capability::ReadWrite, cx);
+            }
+        });
+    }
     crate::menus::refresh(cx);
 }
 
@@ -320,6 +431,67 @@ mod tests {
         until(cx, |cx| {
             !cx.read(|cx| super::monitored(buffer.entity_id(), cx))
         });
+        assert_eq!(capability(cx, &buffer), Capability::ReadWrite);
+    }
+
+    #[gpui::test]
+    async fn closing_window_while_monitoring_restores_capability_and_stops(
+        cx: &mut TestAppContext,
+    ) {
+        let (_folder, _path, window, buffer) =
+            crate::tests::one_document("log.txt", b"one\n", cx).await;
+        run(cx, window);
+        assert!(cx.read(|cx| super::monitored(buffer.entity_id(), cx)));
+        assert_eq!(capability(cx, &buffer), Capability::Read);
+
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("remove window");
+        until(cx, |cx| {
+            !cx.read(|cx| super::monitored(buffer.entity_id(), cx))
+        });
+        assert_eq!(
+            capability(cx, &buffer),
+            Capability::ReadWrite,
+            "closing the monitored window must not leave Capability::Read stuck"
+        );
+    }
+
+    #[gpui::test]
+    async fn rapid_toggle_does_not_let_stale_task_interfere(cx: &mut TestAppContext) {
+        let (_folder, path, window, buffer) =
+            crate::tests::one_document("log.txt", b"one\n", cx).await;
+        run(cx, window);
+        // Stop and immediately restart before PERIOD elapses so the old task is still sleeping.
+        run(cx, window);
+        run(cx, window);
+        let generation = cx.read(|cx| {
+            match cx
+                .global::<super::Monitoring>()
+                .active
+                .get(&buffer.entity_id())
+            {
+                Some(super::MonitorPhase::Active { generation, .. }) => *generation,
+                None => 0,
+            }
+        });
+        assert!(generation >= 2);
+        // Advance past PERIOD: the stale gen-1 task exits without stopping gen-2.
+        cx.executor().advance_clock(super::PERIOD);
+        cx.run_until_parked();
+        assert!(cx.read(|cx| super::monitored(buffer.entity_id(), cx)));
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open")
+            .write_all(b"two\n")
+            .expect("append");
+        until(cx, |cx| {
+            buffer.read_with(cx, |buffer, _| buffer.text()) == "one\ntwo\n"
+        });
+        assert_eq!(capability(cx, &buffer), Capability::Read);
+        run(cx, window);
+        assert!(!cx.read(|cx| super::monitored(buffer.entity_id(), cx)));
         assert_eq!(capability(cx, &buffer), Capability::ReadWrite);
     }
 }
