@@ -12,7 +12,8 @@ use gpui::{
 };
 use npp_core::doc_list::{self as dl, Column, Direction, Row, Sort, Status};
 use ui::{
-    ContextMenu, Icon, IconName, IconSize, Label, LabelSize, Tooltip, h_flex, prelude::*, v_flex,
+    ContextMenu, Icon, IconName, IconPosition, IconSize, Label, LabelSize, Tooltip, h_flex,
+    prelude::*, v_flex,
 };
 use workspace::{
     Pane, SaveIntent, Workspace,
@@ -495,6 +496,60 @@ impl DocumentListPanel {
             };
             build(pane, ix, window, cx)
         };
+        self.show_menu(menu, position, window, cx);
+    }
+
+    /// Empty-area and header context menu (`_hGlobalMenu`, vfs:512-520): toggles the `Ext.` and
+    /// `Path` columns and persists the choice through `config.xml`'s `MISC` flags.
+    fn deploy_columns_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let columns = Columns::read(cx);
+        let show_ext = columns.ext.is_some();
+        let show_path = columns.path.is_some();
+        let panel = cx.entity().downgrade();
+        let menu = ContextMenu::build(window, cx, move |menu, _, _| {
+            let ext_panel = panel.clone();
+            let path_panel = panel.clone();
+            menu.toggleable_entry("Ext.", show_ext, IconPosition::Start, None, move |_, cx| {
+                Self::toggle_column("fileSwitcherWithoutExtColumn", show_ext, cx);
+                let _ = ext_panel.update(cx, |_, cx| cx.notify());
+            })
+            .toggleable_entry(
+                "Path",
+                show_path,
+                IconPosition::Start,
+                None,
+                move |_, cx| {
+                    Self::toggle_column("fileSwitcherWithoutPathColumn", show_path, cx);
+                    let _ = path_panel.update(cx, |_, cx| cx.notify());
+                },
+            )
+        });
+        self.show_menu(menu, position, window, cx);
+    }
+
+    fn toggle_column(attr: &'static str, currently_shown: bool, cx: &mut App) {
+        if !cx.has_global::<crate::preferences::Preferences>() {
+            return;
+        }
+        let raw = if currently_shown { "yes" } else { "no" };
+        cx.global_mut::<crate::preferences::Preferences>()
+            .change("MISC", Some(attr), raw);
+        crate::preferences::apply(cx);
+        crate::preferences::save(cx);
+    }
+
+    fn show_menu(
+        &mut self,
+        menu: Entity<ContextMenu>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.focus(&menu.focus_handle(cx), cx);
         let dismissed = cx.subscribe(&menu, |panel, _, _: &DismissEvent, cx| {
             panel.menu = None;
@@ -640,6 +695,7 @@ impl Render for DocumentListPanel {
                         MouseButton::Right,
                         cx.listener(move |panel, event: &gpui::MouseDownEvent, window, cx| {
                             panel.deploy_menu(right.clone(), event.position, window, cx);
+                            cx.stop_propagation();
                         }),
                     )
                     .into_any_element(),
@@ -648,6 +704,12 @@ impl Render for DocumentListPanel {
         v_flex()
             .key_context("DocumentList")
             .track_focus(&self.focus)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|panel, event: &gpui::MouseDownEvent, window, cx| {
+                    panel.deploy_columns_menu(event.position, window, cx);
+                }),
+            )
             .on_key_down(
                 cx.listener(|panel, event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.modifiers.modified() {
@@ -1327,5 +1389,100 @@ mod tests {
                 .sum::<usize>()
         });
         assert_eq!(open, 3, "a new document");
+    }
+
+    /// Empty-area right-click menu toggles `Ext.` and `Path` columns and persists through
+    /// `config.xml`'s `MISC` flags (`fileSwitcherWithoutExtColumn`, `fileSwitcherWithoutPathColumn`).
+    #[gpui::test]
+    async fn empty_area_context_menu_toggles_ext_and_path_columns(cx: &mut gpui::TestAppContext) {
+        let (_folder, _path, window, workspace) = window_with_two_files(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let id = command("IDM_VIEW_DOCLIST");
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(crate::menus::NppCommand { id }), cx)
+        });
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let empty = cx
+            .debug_bounds("dl-empty")
+            .expect("the empty area is drawn")
+            .center();
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Right,
+            position: empty,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        cx.run_until_parked();
+
+        // First item is "Ext." (shown -> toggles to hidden); second item is "Path" (hidden -> toggles to shown).
+        let menu = panel
+            .read_with(cx, |p, _| p.menu.as_ref().map(|m| m.menu.clone()))
+            .expect("empty-area column menu is shown");
+        menu.update_in(cx, |menu, window, cx| {
+            menu.select_first(&menu::SelectFirst, window, cx);
+            menu.select_next(&menu::SelectNext, window, cx);
+            menu.confirm(&menu::Confirm, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| Columns::read(cx)),
+            Columns {
+                ext: Some(50.0),
+                path: Some(50.0),
+                groups: true,
+            },
+            "Path column enabled"
+        );
+        assert_eq!(
+            cx.update(|_, cx| {
+                cx.global::<crate::preferences::Preferences>()
+                    .config
+                    .value("MISC", Some("fileSwitcherWithoutPathColumn"))
+                    .map(str::to_owned)
+            })
+            .as_deref(),
+            Some("no")
+        );
+
+        // Right-click empty area again and toggle "Ext." off.
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Right,
+            position: empty,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        cx.run_until_parked();
+        let menu = panel
+            .read_with(cx, |p, _| p.menu.as_ref().map(|m| m.menu.clone()))
+            .expect("empty-area column menu re-opens");
+        menu.update_in(cx, |menu, window, cx| {
+            menu.select_first(&menu::SelectFirst, window, cx);
+            menu.confirm(&menu::Confirm, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| Columns::read(cx)),
+            Columns {
+                ext: None,
+                path: Some(50.0),
+                groups: true,
+            },
+            "Ext. column disabled"
+        );
+        assert_eq!(
+            cx.update(|_, cx| {
+                cx.global::<crate::preferences::Preferences>()
+                    .config
+                    .value("MISC", Some("fileSwitcherWithoutExtColumn"))
+                    .map(str::to_owned)
+            })
+            .as_deref(),
+            Some("yes")
+        );
     }
 }
