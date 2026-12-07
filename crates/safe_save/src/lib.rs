@@ -1036,6 +1036,26 @@ impl Folder {
         self.publish(name, bytes, &absent, Publish::Create)
     }
 
+    /// [`Folder::create`] carrying the permissions of `source` (captured from its opened
+    /// descriptor) so a copy is never more readable than the file it came from.
+    pub fn create_like(
+        &self,
+        name: &OsStr,
+        bytes: &[u8],
+        source: &FileBinding,
+    ) -> Result<Saved, SaveError> {
+        let previous = match source {
+            FileBinding::File { permissions, .. } => Some(permissions.clone()),
+            FileBinding::Absent { previous, .. } => previous.clone(),
+            FileBinding::Unknown => None,
+        };
+        let absent = FileBinding::Absent {
+            folder: Some(self.identity),
+            previous,
+        };
+        self.publish(name, bytes, &absent, Publish::Create)
+    }
+
     fn publish(
         &self,
         name: &OsStr,

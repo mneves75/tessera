@@ -836,7 +836,7 @@ fn is_unsafe_uri(uri: &str) -> bool {
         .collect();
     let trimmed = normalized.trim_start().trim_start_matches('<').trim_start();
     let scheme_prefix = trimmed.split(['/', '?']).next().unwrap_or(trimmed);
-    if scheme_prefix.starts_with("&#")
+    if scheme_prefix.contains("&#")
         || scheme_prefix.contains("&colon;")
         || scheme_prefix
             .split_once(':')
@@ -1465,6 +1465,8 @@ mod tests {
         assert!(is_unsafe_uri("<javascript:alert(1)>"));
         assert!(is_unsafe_uri("&#106;avascript:alert(1)"));
         assert!(is_unsafe_uri("java&#x73;cript:alert(1)"));
+        assert!(is_unsafe_uri("javascript&#58;alert(1)"));
+        assert!(is_unsafe_uri("javascript&#x3a;alert(1)"));
         assert!(is_unsafe_uri("javascript&colon;alert(1)"));
         assert!(!is_unsafe_uri("https://example.com/search?a=1&b=2"));
         assert!(!is_unsafe_uri("https://example.com/docs?q=a&colon;b"));

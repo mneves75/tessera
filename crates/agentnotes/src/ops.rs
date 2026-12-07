@@ -236,13 +236,13 @@ pub fn duplicate(fs: &NotesFs, vault: &Path, from: &Path) -> Result<Moved, Strin
         // move the exclusion off `rel` between read and publication.
         let mut moving = NoteMove::begin(vault, &rel)
             .map_err(|error| format!("A nota não foi duplicada. {error}"))?;
-        let (bytes, _) = folder
+        let (bytes, source_binding) = folder
             .read_at_most(file_name, crate::fs::MAX_NOTE_BYTES)
             .map_err(|error| message(&error))?;
         moving
             .cover(&dest_rel)
             .map_err(|error| format!("A nota não foi duplicada. {error}"))?;
-        match folder.create(OsStr::new(&name), &bytes) {
+        match folder.create_like(OsStr::new(&name), &bytes, &source_binding) {
             Ok(saved) => {
                 // Keep both the original and the copy covered when excluded.
                 let excluded = moving.keep();
@@ -1226,14 +1226,26 @@ mod tests {
         let second = duplicate(&fs, &vault, &note).expect("second copy");
         assert_eq!(second.to, vault.join("Café (cópia 2).md"));
 
-        // Excluded notes carry their agent exclusion over to the copy before creation.
+        // Excluded private (0600) notes carry both their agent exclusion and restrictive
+        // permissions over to the copy before creation.
+        use std::os::unix::fs::PermissionsExt;
         let secret = vault.join("Segredo.md");
         std::fs::write(&secret, "confidencial").expect("write secret");
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).expect("chmod");
         let mut list = PathList::agent_exclude(&vault);
         list.set("Segredo.md", true);
         list.save(&vault).expect("save exclude");
         let secret_copy = duplicate(&fs, &vault, &secret).expect("excluded copy");
         assert_eq!(secret_copy.to, vault.join("Segredo (cópia).md"));
+        assert_eq!(
+            std::fs::symlink_metadata(&secret_copy.to)
+                .expect("copy meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600,
+            "duplicate of 0600 note must never broaden local read permissions"
+        );
         assert!(secret_copy.excluded.contains("Segredo.md"));
         assert!(secret_copy.excluded.contains("Segredo (cópia).md"));
         let reloaded = PathList::agent_exclude_checked(&vault).expect("reload exclude");
