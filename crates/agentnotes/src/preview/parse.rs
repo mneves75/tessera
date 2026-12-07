@@ -330,262 +330,286 @@ fn parse_alert_prefix(text: &str) -> Option<(AlertKind, String)> {
     None
 }
 
-/// Parses a note's Markdown into structured blocks, footnotes, and TOC entries.
-pub fn parse_markdown(source: &str) -> PreviewDoc {
-    let lines = LineIndex::new(source);
-    let mut doc = PreviewDoc::default();
+struct MarkdownParserState<'a> {
+    source: &'a str,
+    lines: LineIndex,
+    doc: PreviewDoc,
+    heading: Option<(u8, String, usize)>,
+    paragraph_runs: Option<(Vec<Inline>, usize)>,
+    code_block: Option<(Option<String>, String, usize)>,
+    blockquote: Option<ActiveBlockQuote>,
+    list_stack: Vec<ActiveList>,
+    table: Option<ActiveTable>,
+    footnote: Option<(String, String)>,
+    strong_depth: usize,
+    emphasis_depth: usize,
+    strike_depth: usize,
+    active_link: Option<ActiveLink>,
+}
 
-    let mut heading: Option<(u8, String, usize)> = None;
-    let mut paragraph_runs: Option<(Vec<Inline>, usize)> = None;
-    let mut code_block: Option<(Option<String>, String, usize)> = None;
-    let mut blockquote: Option<ActiveBlockQuote> = None;
-    let mut list_stack: Vec<ActiveList> = Vec::new();
-    let mut table: Option<ActiveTable> = None;
-    let mut footnote: Option<(String, String)> = None;
-
-    let mut strong_depth = 0usize;
-    let mut emphasis_depth = 0usize;
-    let mut strike_depth = 0usize;
-    let mut active_link: Option<ActiveLink> = None;
-
-    for (event, range) in
-        Parser::new_ext(source, run_workspace::markdown_options()).into_offset_iter()
-    {
-        let line = lines.line_of(range.start);
-
-        if let Some((label, body)) = footnote.as_mut() {
-            match event {
-                Event::End(TagEnd::FootnoteDefinition) => {
-                    let label = std::mem::take(label);
-                    let text = body.trim().to_owned();
-                    footnote = None;
-                    doc.footnotes.push((label, text));
-                }
-                Event::Start(Tag::Paragraph) => {
-                    if !body.is_empty() && !body.ends_with('\n') {
-                        body.push_str("\n\n");
-                    }
-                }
-                Event::Text(t) | Event::Code(t) => body.push_str(&t),
-                Event::InlineMath(tex) => {
-                    body.push('$');
-                    body.push_str(&tex);
-                    body.push('$');
-                }
-                Event::DisplayMath(tex) => {
-                    if !body.is_empty() && !body.ends_with('\n') {
-                        body.push('\n');
-                    }
-                    body.push_str("$$");
-                    body.push_str(&tex);
-                    body.push_str("$$");
-                }
-                Event::SoftBreak => body.push(' '),
-                Event::HardBreak => body.push('\n'),
-                _ => {}
-            }
-            continue;
+impl<'a> MarkdownParserState<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            source,
+            lines: LineIndex::new(source),
+            doc: PreviewDoc::default(),
+            heading: None,
+            paragraph_runs: None,
+            code_block: None,
+            blockquote: None,
+            list_stack: Vec::new(),
+            table: None,
+            footnote: None,
+            strong_depth: 0,
+            emphasis_depth: 0,
+            strike_depth: 0,
+            active_link: None,
         }
+    }
 
-        if let Some((_, code, _)) = code_block.as_mut() {
-            match event {
-                Event::End(TagEnd::CodeBlock) => {
-                    if let Some((lang, code, block_line)) = code_block.take() {
-                        let trimmed_code = code.trim_end_matches('\n').to_owned();
-                        doc.blocks.push(Block::CodeBlock {
-                            lang,
-                            code: trimmed_code,
-                            line: block_line,
-                        });
-                    }
-                }
-                Event::Text(t) => code.push_str(&t),
-                Event::SoftBreak | Event::HardBreak => code.push('\n'),
-                _ => {}
-            }
-            continue;
+    fn step(&mut self, event: Event<'_>, range: std::ops::Range<usize>) {
+        let line = self.lines.line_of(range.start);
+        if self.footnote.is_some() {
+            self.step_footnote(event);
+        } else if self.code_block.is_some() {
+            self.step_code_block(event);
+        } else if self.blockquote.is_some() {
+            self.step_blockquote(event);
+        } else if self.table.is_some() {
+            self.step_table(event);
+        } else {
+            self.step_body(event, range, line);
         }
+    }
 
-        if let Some(bq) = blockquote.as_mut() {
-            match event {
-                Event::Start(Tag::BlockQuote(_)) => {
-                    bq.depth += 1;
-                }
-                Event::End(TagEnd::BlockQuote(_)) => {
-                    if bq.depth > 1 {
-                        bq.depth -= 1;
-                    } else if let Some(finished) = blockquote.take() {
-                        let body = finished.body.trim().to_owned();
-                        if let Some(kind) = finished.kind {
-                            doc.blocks.push(Block::Alert {
-                                kind,
-                                body,
-                                line: finished.line,
-                            });
-                        } else if let Some((kind, alert_body)) = parse_alert_prefix(&body) {
-                            doc.blocks.push(Block::Alert {
-                                kind,
-                                body: alert_body,
-                                line: finished.line,
-                            });
-                        } else {
-                            doc.blocks.push(Block::Quote {
-                                text: body,
-                                line: finished.line,
-                            });
-                        }
-                    }
-                }
-                Event::Start(Tag::Paragraph) => {
-                    if !bq.body.is_empty() && !bq.body.ends_with("\n\n") {
-                        bq.body.push_str("\n\n");
-                    }
-                }
-                Event::Start(Tag::Item) => {
-                    if !bq.body.is_empty() && !bq.body.ends_with('\n') {
-                        bq.body.push('\n');
-                    }
-                    bq.body.push_str("- ");
-                }
-                Event::TaskListMarker(checked) => {
-                    bq.body.push_str(if checked { "[x] " } else { "[ ] " });
-                }
-                Event::Text(t) | Event::Code(t) => bq.body.push_str(&t),
-                Event::InlineMath(tex) => {
-                    bq.body.push('$');
-                    bq.body.push_str(&tex);
-                    bq.body.push('$');
-                }
-                Event::FootnoteReference(label) => {
-                    bq.body.push_str(&format!("[^{label}]"));
-                }
-                Event::SoftBreak => bq.body.push('\n'),
-                Event::HardBreak => bq.body.push('\n'),
-                _ => {}
-            }
-            continue;
-        }
-
-        if let Some(tbl) = table.as_mut() {
-            match event {
-                Event::End(TagEnd::Table) => {
-                    if let Some(finished) = table.take() {
-                        doc.blocks.push(Block::Table {
-                            headers: finished.headers,
-                            rows: finished.rows,
-                            line: finished.line,
-                        });
-                    }
-                }
-                Event::Start(Tag::TableHead) => {
-                    tbl.in_head = true;
-                    tbl.current_row.clear();
-                }
-                Event::End(TagEnd::TableHead) => {
-                    tbl.headers = std::mem::take(&mut tbl.current_row);
-                    tbl.in_head = false;
-                }
-                Event::Start(Tag::TableRow) => {
-                    tbl.current_row.clear();
-                }
-                Event::End(TagEnd::TableRow) => {
-                    if !tbl.in_head {
-                        tbl.rows.push(std::mem::take(&mut tbl.current_row));
-                    }
-                }
-                Event::Start(Tag::TableCell) => {
-                    tbl.current_cell = Some(String::new());
-                }
-                Event::End(TagEnd::TableCell) => {
-                    let cell = tbl.current_cell.take().unwrap_or_default();
-                    tbl.current_row.push(cell.trim().to_owned());
-                }
-                Event::Text(t) | Event::Code(t) => {
-                    if let Some(cell) = tbl.current_cell.as_mut() {
-                        cell.push_str(&t);
-                    }
-                }
-                Event::InlineMath(tex) => {
-                    if let Some(cell) = tbl.current_cell.as_mut() {
-                        cell.push('$');
-                        cell.push_str(&tex);
-                        cell.push('$');
-                    }
-                }
-                Event::SoftBreak | Event::HardBreak => {
-                    if let Some(cell) = tbl.current_cell.as_mut() {
-                        cell.push(' ');
-                    }
-                }
-                _ => {}
-            }
-            continue;
-        }
-
+    fn step_footnote(&mut self, event: Event<'_>) {
+        let Some((label, body)) = self.footnote.as_mut() else {
+            return;
+        };
         match event {
-            Event::Start(Tag::FootnoteDefinition(label)) => {
-                footnote = Some((label.into_string(), String::new()));
+            Event::End(TagEnd::FootnoteDefinition) => {
+                let label = std::mem::take(label);
+                let text = body.trim().to_owned();
+                self.footnote = None;
+                self.doc.footnotes.push((label, text));
             }
-            Event::Start(Tag::Heading { level, .. }) => {
-                heading = Some((heading_level_u8(level), String::new(), line));
+            Event::Start(Tag::Paragraph) => {
+                if !body.is_empty() && !body.ends_with('\n') {
+                    body.push_str("\n\n");
+                }
             }
-            Event::End(TagEnd::Heading(_)) => {
-                if let Some((level, text, heading_line)) = heading.take() {
-                    let clean = text.trim().to_owned();
-                    doc.toc.push(TocEntry {
-                        level,
-                        title: clean.clone(),
-                        line: heading_line,
+            Event::Text(t) | Event::Code(t) => body.push_str(&t),
+            Event::InlineMath(tex) => {
+                body.push('$');
+                body.push_str(&tex);
+                body.push('$');
+            }
+            Event::DisplayMath(tex) => {
+                if !body.is_empty() && !body.ends_with('\n') {
+                    body.push('\n');
+                }
+                body.push_str("$$");
+                body.push_str(&tex);
+                body.push_str("$$");
+            }
+            Event::SoftBreak => body.push(' '),
+            Event::HardBreak => body.push('\n'),
+            _ => {}
+        }
+    }
+
+    fn step_code_block(&mut self, event: Event<'_>) {
+        let Some((_, code, _)) = self.code_block.as_mut() else {
+            return;
+        };
+        match event {
+            Event::End(TagEnd::CodeBlock) => {
+                if let Some((lang, code, block_line)) = self.code_block.take() {
+                    let trimmed_code = code.trim_end_matches('\n').to_owned();
+                    self.doc.blocks.push(Block::CodeBlock {
+                        lang,
+                        code: trimmed_code,
+                        line: block_line,
                     });
-                    doc.blocks.push(Block::Heading {
-                        level,
-                        text: clean,
-                        line: heading_line,
-                    });
+                }
+            }
+            Event::Text(t) => code.push_str(&t),
+            Event::SoftBreak | Event::HardBreak => code.push('\n'),
+            _ => {}
+        }
+    }
+
+    fn step_blockquote(&mut self, event: Event<'_>) {
+        let Some(bq) = self.blockquote.as_mut() else {
+            return;
+        };
+        match event {
+            Event::Start(Tag::BlockQuote(_)) => bq.depth += 1,
+            Event::End(TagEnd::BlockQuote(_)) => {
+                if bq.depth > 1 {
+                    bq.depth -= 1;
+                } else {
+                    self.finish_blockquote();
                 }
             }
             Event::Start(Tag::Paragraph) => {
-                if let Some(list) = list_stack.last_mut() {
-                    if let Some(item) = list.current_item.as_mut()
-                        && !item.runs.is_empty()
-                    {
-                        push_inline(&mut item.runs, Inline::Text(" ".to_owned()));
-                    }
-                } else {
-                    paragraph_runs = Some((Vec::new(), line));
+                if !bq.body.is_empty() && !bq.body.ends_with("\n\n") {
+                    bq.body.push_str("\n\n");
                 }
             }
-            Event::End(TagEnd::Paragraph) => {
-                if list_stack.is_empty()
-                    && let Some((runs, para_line)) = paragraph_runs.take()
-                    && !runs.is_empty()
-                {
-                    doc.blocks.push(Block::Paragraph {
-                        runs,
-                        line: para_line,
+            Event::Start(Tag::Item) => {
+                if !bq.body.is_empty() && !bq.body.ends_with('\n') {
+                    bq.body.push('\n');
+                }
+                bq.body.push_str("- ");
+            }
+            Event::TaskListMarker(checked) => {
+                bq.body.push_str(if checked { "[x] " } else { "[ ] " });
+            }
+            Event::Text(t) | Event::Code(t) => bq.body.push_str(&t),
+            Event::InlineMath(tex) => {
+                bq.body.push('$');
+                bq.body.push_str(&tex);
+                bq.body.push('$');
+            }
+            Event::FootnoteReference(label) => bq.body.push_str(&format!("[^{label}]")),
+            Event::SoftBreak | Event::HardBreak => bq.body.push('\n'),
+            _ => {}
+        }
+    }
+
+    fn finish_blockquote(&mut self) {
+        let Some(finished) = self.blockquote.take() else {
+            return;
+        };
+        let body = finished.body.trim().to_owned();
+        if let Some(kind) = finished.kind {
+            self.doc.blocks.push(Block::Alert {
+                kind,
+                body,
+                line: finished.line,
+            });
+        } else if let Some((kind, alert_body)) = parse_alert_prefix(&body) {
+            self.doc.blocks.push(Block::Alert {
+                kind,
+                body: alert_body,
+                line: finished.line,
+            });
+        } else {
+            self.doc.blocks.push(Block::Quote {
+                text: body,
+                line: finished.line,
+            });
+        }
+    }
+
+    fn step_table(&mut self, event: Event<'_>) {
+        let Some(tbl) = self.table.as_mut() else {
+            return;
+        };
+        match event {
+            Event::End(TagEnd::Table) => {
+                if let Some(finished) = self.table.take() {
+                    self.doc.blocks.push(Block::Table {
+                        headers: finished.headers,
+                        rows: finished.rows,
+                        line: finished.line,
                     });
                 }
             }
-            Event::Start(Tag::CodeBlock(kind)) => {
-                let lang = match kind {
-                    CodeBlockKind::Fenced(info) => {
-                        let trimmed = info.split_whitespace().next().unwrap_or("").trim();
-                        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-                    }
-                    CodeBlockKind::Indented => None,
-                };
-                code_block = Some((lang, String::new(), line));
+            Event::Start(Tag::TableHead) => {
+                tbl.in_head = true;
+                tbl.current_row.clear();
             }
-            Event::Start(Tag::BlockQuote(kind)) => {
-                blockquote = Some(ActiveBlockQuote {
+            Event::End(TagEnd::TableHead) => {
+                tbl.headers = std::mem::take(&mut tbl.current_row);
+                tbl.in_head = false;
+            }
+            Event::Start(Tag::TableRow) => tbl.current_row.clear(),
+            Event::End(TagEnd::TableRow) => {
+                if !tbl.in_head {
+                    tbl.rows.push(std::mem::take(&mut tbl.current_row));
+                }
+            }
+            Event::Start(Tag::TableCell) => tbl.current_cell = Some(String::new()),
+            Event::End(TagEnd::TableCell) => {
+                let cell = tbl.current_cell.take().unwrap_or_default();
+                tbl.current_row.push(cell.trim().to_owned());
+            }
+            Event::Text(t) | Event::Code(t) => {
+                if let Some(cell) = tbl.current_cell.as_mut() {
+                    cell.push_str(&t);
+                }
+            }
+            Event::InlineMath(tex) => {
+                if let Some(cell) = tbl.current_cell.as_mut() {
+                    cell.push('$');
+                    cell.push_str(&tex);
+                    cell.push('$');
+                }
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                if let Some(cell) = tbl.current_cell.as_mut() {
+                    cell.push(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn step_body(&mut self, event: Event<'_>, range: std::ops::Range<usize>, line: usize) {
+        match event {
+            Event::Start(tag) => self.step_start(tag, line),
+            Event::End(tag_end) => self.step_end(tag_end),
+            Event::TaskListMarker(checked) => self.set_task_marker(checked, range, line),
+            Event::Rule => self.doc.blocks.push(Block::Rule { line }),
+            Event::DisplayMath(tex) => {
+                self.flush_paragraph(line);
+                self.doc.blocks.push(Block::DisplayMath {
+                    tex: tex.trim().to_owned(),
+                    line,
+                });
+            }
+            Event::InlineMath(tex) => self.emit_inline(Inline::InlineMath(tex.into_string())),
+            Event::FootnoteReference(label) => {
+                self.emit_inline(Inline::FootnoteRef(label.into_string()));
+            }
+            Event::Code(code) => {
+                if !self.push_to_active_link(&code) {
+                    self.emit_inline(Inline::Code(code.into_string()));
+                }
+            }
+            Event::Text(text) => self.push_text(text.into_string()),
+            Event::SoftBreak => {
+                if !self.push_to_active_link(" ") {
+                    self.emit_inline(Inline::Text(" ".to_owned()));
+                }
+            }
+            Event::HardBreak => self.push_hard_break(),
+            _ => {}
+        }
+    }
+
+    fn step_start(&mut self, tag: Tag<'_>, line: usize) {
+        match tag {
+            Tag::FootnoteDefinition(label) => {
+                self.footnote = Some((label.into_string(), String::new()));
+            }
+            Tag::Heading { level, .. } => {
+                self.heading = Some((heading_level_u8(level), String::new(), line));
+            }
+            Tag::Paragraph => self.start_paragraph(line),
+            Tag::CodeBlock(kind) => self.start_code_block(kind, line),
+            Tag::BlockQuote(kind) => {
+                self.blockquote = Some(ActiveBlockQuote {
                     line,
                     kind: kind.map(AlertKind::from_blockquote_kind),
                     depth: 1,
                     body: String::new(),
                 });
             }
-            Event::Start(Tag::Table(_)) => {
-                table = Some(ActiveTable {
+            Tag::Table(_) => {
+                self.table = Some(ActiveTable {
                     line,
                     in_head: false,
                     headers: Vec::new(),
@@ -594,92 +618,34 @@ pub fn parse_markdown(source: &str) -> PreviewDoc {
                     current_cell: None,
                 });
             }
-            Event::Start(Tag::List(first)) => {
-                if let Some(parent) = list_stack.last_mut()
-                    && let Some(item) = parent.current_item.take()
-                {
-                    let text = runs_to_plain_text(&item.runs);
-                    parent.items.push(ListItem {
-                        text,
-                        runs: item.runs,
-                        task: item.task,
-                    });
+            Tag::List(first) => {
+                if let Some(parent) = self.list_stack.last_mut() {
+                    push_active_item(parent);
                 }
-                list_stack.push(ActiveList {
+                self.list_stack.push(ActiveList {
                     ordered: first.is_some(),
                     line,
                     items: Vec::new(),
                     current_item: None,
                 });
             }
-            Event::End(TagEnd::List(_)) => {
-                if let Some(mut finished) = list_stack.pop() {
-                    if let Some(item) = finished.current_item.take() {
-                        let text = runs_to_plain_text(&item.runs);
-                        finished.items.push(ListItem {
-                            text,
-                            runs: item.runs,
-                            task: item.task,
-                        });
-                    }
-                    if let Some(parent) = list_stack.last_mut() {
-                        parent.items.extend(finished.items);
-                    } else {
-                        doc.blocks.push(Block::List {
-                            items: finished.items,
-                            ordered: finished.ordered,
-                            line: finished.line,
-                        });
-                    }
-                }
-            }
-            Event::Start(Tag::Item) => {
-                if let Some(list) = list_stack.last_mut() {
+            Tag::Item => {
+                if let Some(list) = self.list_stack.last_mut() {
                     list.current_item = Some(ActiveItem {
                         runs: Vec::new(),
                         task: None,
                     });
                 }
             }
-            Event::End(TagEnd::Item) => {
-                if let Some(list) = list_stack.last_mut()
-                    && let Some(item) = list.current_item.take()
-                {
-                    let text = runs_to_plain_text(&item.runs);
-                    list.items.push(ListItem {
-                        text,
-                        runs: item.runs,
-                        task: item.task,
-                    });
-                }
-            }
-            Event::TaskListMarker(checked) => {
-                if let Some(list) = list_stack.last_mut()
-                    && let Some(item) = list.current_item.as_mut()
-                {
-                    let bracket_offset = source
-                        .get(range.clone())
-                        .and_then(|slice| slice.find('['))
-                        .map_or(range.start, |rel| range.start + rel);
-                    item.task = Some(TaskBox {
-                        checked,
-                        byte_offset: bracket_offset,
-                        line,
-                    });
-                }
-            }
-            Event::Start(Tag::Strong) => strong_depth += 1,
-            Event::End(TagEnd::Strong) => strong_depth = strong_depth.saturating_sub(1),
-            Event::Start(Tag::Emphasis) => emphasis_depth += 1,
-            Event::End(TagEnd::Emphasis) => emphasis_depth = emphasis_depth.saturating_sub(1),
-            Event::Start(Tag::Strikethrough) => strike_depth += 1,
-            Event::End(TagEnd::Strikethrough) => strike_depth = strike_depth.saturating_sub(1),
-            Event::Start(Tag::Link {
+            Tag::Strong => self.strong_depth += 1,
+            Tag::Emphasis => self.emphasis_depth += 1,
+            Tag::Strikethrough => self.strike_depth += 1,
+            Tag::Link {
                 link_type,
                 dest_url,
                 ..
-            }) => {
-                active_link = Some(match link_type {
+            } => {
+                self.active_link = Some(match link_type {
                     LinkType::WikiLink { has_pothole } => ActiveLink::WikiLink {
                         target: dest_url.into_string(),
                         has_pothole,
@@ -691,203 +657,256 @@ pub fn parse_markdown(source: &str) -> PreviewDoc {
                     },
                 });
             }
-            Event::End(TagEnd::Link) => {
-                if let Some(link) = active_link.take() {
-                    let inline = match link {
-                        ActiveLink::Standard { url, text } => Inline::Link { text, url },
-                        ActiveLink::WikiLink {
-                            target,
-                            has_pothole,
-                            text,
-                        } => {
-                            let clean_target = target
-                                .split('#')
-                                .next()
-                                .filter(|head| !head.trim().is_empty())
-                                .unwrap_or(&target)
-                                .trim()
-                                .to_owned();
-                            let alias = if has_pothole {
-                                let trimmed = text.trim();
-                                (!trimmed.is_empty()).then(|| trimmed.to_owned())
-                            } else {
-                                None
-                            };
-                            Inline::WikiLink {
-                                target: clean_target,
-                                alias,
-                            }
-                        }
-                        ActiveLink::Image { .. } => continue,
-                    };
-                    if let Some(list) = list_stack.last_mut()
-                        && let Some(item) = list.current_item.as_mut()
-                    {
-                        push_inline(&mut item.runs, inline);
-                    } else if let Some((runs, _)) = paragraph_runs.as_mut() {
-                        push_inline(runs, inline);
-                    } else if let Some((_, htext, _)) = heading.as_mut() {
-                        htext.push_str(&inline.display_text());
-                    }
-                }
-            }
-            Event::Start(Tag::Image { dest_url, .. }) => {
-                active_link = Some(ActiveLink::Image {
+            Tag::Image { dest_url, .. } => {
+                self.active_link = Some(ActiveLink::Image {
                     src: dest_url.into_string(),
                     alt: String::new(),
                     line,
                 });
             }
-            Event::End(TagEnd::Image) => {
-                if let Some(ActiveLink::Image {
-                    src,
-                    alt,
-                    line: img_line,
-                }) = active_link.take()
-                {
-                    if let Some((runs, para_line)) = paragraph_runs.as_mut()
-                        && !runs.is_empty()
-                    {
-                        let flushed = std::mem::take(runs);
-                        let flushed_line = *para_line;
-                        *para_line = img_line;
-                        doc.blocks.push(Block::Paragraph {
-                            runs: flushed,
-                            line: flushed_line,
-                        });
-                    }
-                    doc.blocks.push(Block::Image {
-                        alt: alt.trim().to_owned(),
-                        src,
-                        line: img_line,
-                    });
-                }
-            }
-            Event::Rule => {
-                doc.blocks.push(Block::Rule { line });
-            }
-            Event::DisplayMath(tex) => {
-                if let Some((runs, para_line)) = paragraph_runs.as_mut()
-                    && !runs.is_empty()
-                {
-                    let flushed = std::mem::take(runs);
-                    let flushed_line = *para_line;
-                    *para_line = line;
-                    doc.blocks.push(Block::Paragraph {
-                        runs: flushed,
-                        line: flushed_line,
-                    });
-                }
-                doc.blocks.push(Block::DisplayMath {
-                    tex: tex.trim().to_owned(),
-                    line,
-                });
-            }
-            Event::InlineMath(tex) => {
-                let inline = Inline::InlineMath(tex.into_string());
-                if let Some(list) = list_stack.last_mut()
-                    && let Some(item) = list.current_item.as_mut()
-                {
-                    push_inline(&mut item.runs, inline);
-                } else if let Some((runs, _)) = paragraph_runs.as_mut() {
-                    push_inline(runs, inline);
-                } else if let Some((_, htext, _)) = heading.as_mut() {
-                    htext.push_str(&inline.display_text());
-                }
-            }
-            Event::FootnoteReference(label) => {
-                let inline = Inline::FootnoteRef(label.into_string());
-                if let Some(list) = list_stack.last_mut()
-                    && let Some(item) = list.current_item.as_mut()
-                {
-                    push_inline(&mut item.runs, inline);
-                } else if let Some((runs, _)) = paragraph_runs.as_mut() {
-                    push_inline(runs, inline);
-                } else if let Some((_, htext, _)) = heading.as_mut() {
-                    htext.push_str(&inline.display_text());
-                }
-            }
-            Event::Code(code) => {
-                if let Some(link) = active_link.as_mut() {
-                    match link {
-                        ActiveLink::Standard { text, .. } | ActiveLink::WikiLink { text, .. } => {
-                            text.push_str(&code)
-                        }
-                        ActiveLink::Image { alt, .. } => alt.push_str(&code),
-                    }
-                } else if let Some((_, htext, _)) = heading.as_mut() {
-                    htext.push_str(&code);
-                } else if let Some(list) = list_stack.last_mut()
-                    && let Some(item) = list.current_item.as_mut()
-                {
-                    push_inline(&mut item.runs, Inline::Code(code.into_string()));
-                } else if let Some((runs, _)) = paragraph_runs.as_mut() {
-                    push_inline(runs, Inline::Code(code.into_string()));
-                }
-            }
-            Event::Text(text) => {
-                if let Some(link) = active_link.as_mut() {
-                    match link {
-                        ActiveLink::Standard { text: buf, .. }
-                        | ActiveLink::WikiLink { text: buf, .. } => buf.push_str(&text),
-                        ActiveLink::Image { alt, .. } => alt.push_str(&text),
-                    }
-                    continue;
-                }
-                if let Some((_, htext, _)) = heading.as_mut() {
-                    htext.push_str(&text);
-                    continue;
-                }
-                let s = text.into_string();
-                let inline = if strike_depth > 0 {
-                    Inline::Strike(s)
-                } else if strong_depth > 0 {
-                    Inline::Strong(s)
-                } else if emphasis_depth > 0 {
-                    Inline::Emphasis(s)
-                } else {
-                    Inline::Text(s)
-                };
-                if let Some(list) = list_stack.last_mut()
-                    && let Some(item) = list.current_item.as_mut()
-                {
-                    push_inline(&mut item.runs, inline);
-                } else if let Some((runs, _)) = paragraph_runs.as_mut() {
-                    push_inline(runs, inline);
-                }
-            }
-            Event::SoftBreak => {
-                if let Some(link) = active_link.as_mut() {
-                    match link {
-                        ActiveLink::Standard { text, .. } | ActiveLink::WikiLink { text, .. } => {
-                            text.push(' ')
-                        }
-                        ActiveLink::Image { alt, .. } => alt.push(' '),
-                    }
-                } else if let Some((_, htext, _)) = heading.as_mut() {
-                    htext.push(' ');
-                } else if let Some(list) = list_stack.last_mut()
-                    && let Some(item) = list.current_item.as_mut()
-                {
-                    push_inline(&mut item.runs, Inline::Text(" ".to_owned()));
-                } else if let Some((runs, _)) = paragraph_runs.as_mut() {
-                    push_inline(runs, Inline::Text(" ".to_owned()));
-                }
-            }
-            Event::HardBreak => {
-                if let Some(list) = list_stack.last_mut()
-                    && let Some(item) = list.current_item.as_mut()
-                {
-                    push_inline(&mut item.runs, Inline::Text("\n".to_owned()));
-                } else if let Some((runs, _)) = paragraph_runs.as_mut() {
-                    push_inline(runs, Inline::Text("\n".to_owned()));
-                }
-            }
             _ => {}
         }
     }
 
-    doc
+    fn step_end(&mut self, tag_end: TagEnd) {
+        match tag_end {
+            TagEnd::Heading(_) => {
+                if let Some((level, text, heading_line)) = self.heading.take() {
+                    let clean = text.trim().to_owned();
+                    self.doc.toc.push(TocEntry {
+                        level,
+                        title: clean.clone(),
+                        line: heading_line,
+                    });
+                    self.doc.blocks.push(Block::Heading {
+                        level,
+                        text: clean,
+                        line: heading_line,
+                    });
+                }
+            }
+            TagEnd::Paragraph => {
+                if self.list_stack.is_empty()
+                    && let Some((runs, para_line)) = self.paragraph_runs.take()
+                    && !runs.is_empty()
+                {
+                    self.doc.blocks.push(Block::Paragraph {
+                        runs,
+                        line: para_line,
+                    });
+                }
+            }
+            TagEnd::List(_) => {
+                if let Some(mut finished) = self.list_stack.pop() {
+                    push_active_item(&mut finished);
+                    if let Some(parent) = self.list_stack.last_mut() {
+                        parent.items.extend(finished.items);
+                    } else {
+                        self.doc.blocks.push(Block::List {
+                            items: finished.items,
+                            ordered: finished.ordered,
+                            line: finished.line,
+                        });
+                    }
+                }
+            }
+            TagEnd::Item => {
+                if let Some(list) = self.list_stack.last_mut() {
+                    push_active_item(list);
+                }
+            }
+            TagEnd::Strong => self.strong_depth = self.strong_depth.saturating_sub(1),
+            TagEnd::Emphasis => self.emphasis_depth = self.emphasis_depth.saturating_sub(1),
+            TagEnd::Strikethrough => self.strike_depth = self.strike_depth.saturating_sub(1),
+            TagEnd::Link => self.finish_link(),
+            TagEnd::Image => self.finish_image(),
+            _ => {}
+        }
+    }
+
+    fn start_paragraph(&mut self, line: usize) {
+        if let Some(list) = self.list_stack.last_mut() {
+            if let Some(item) = list.current_item.as_mut()
+                && !item.runs.is_empty()
+            {
+                push_inline(&mut item.runs, Inline::Text(" ".to_owned()));
+            }
+        } else {
+            self.paragraph_runs = Some((Vec::new(), line));
+        }
+    }
+
+    fn start_code_block(&mut self, kind: CodeBlockKind<'_>, line: usize) {
+        let lang = match kind {
+            CodeBlockKind::Fenced(info) => {
+                let trimmed = info.split_whitespace().next().unwrap_or("").trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
+            CodeBlockKind::Indented => None,
+        };
+        self.code_block = Some((lang, String::new(), line));
+    }
+
+    fn set_task_marker(&mut self, checked: bool, range: std::ops::Range<usize>, line: usize) {
+        let Some(list) = self.list_stack.last_mut() else {
+            return;
+        };
+        let Some(item) = list.current_item.as_mut() else {
+            return;
+        };
+        let bracket_offset = self
+            .source
+            .get(range.clone())
+            .and_then(|slice| slice.find('['))
+            .map_or(range.start, |rel| range.start + rel);
+        item.task = Some(TaskBox {
+            checked,
+            byte_offset: bracket_offset,
+            line,
+        });
+    }
+
+    fn finish_link(&mut self) {
+        let Some(link) = self.active_link.take() else {
+            return;
+        };
+        let inline = match link {
+            ActiveLink::Standard { url, text } => Inline::Link { text, url },
+            ActiveLink::WikiLink {
+                target,
+                has_pothole,
+                text,
+            } => {
+                let clean_target = target
+                    .split('#')
+                    .next()
+                    .filter(|head| !head.trim().is_empty())
+                    .unwrap_or(&target)
+                    .trim()
+                    .to_owned();
+                let alias = if has_pothole {
+                    let trimmed = text.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                } else {
+                    None
+                };
+                Inline::WikiLink {
+                    target: clean_target,
+                    alias,
+                }
+            }
+            ActiveLink::Image { .. } => return,
+        };
+        self.emit_inline(inline);
+    }
+
+    fn finish_image(&mut self) {
+        let Some(ActiveLink::Image {
+            src,
+            alt,
+            line: img_line,
+        }) = self.active_link.take()
+        else {
+            return;
+        };
+        self.flush_paragraph(img_line);
+        self.doc.blocks.push(Block::Image {
+            alt: alt.trim().to_owned(),
+            src,
+            line: img_line,
+        });
+    }
+
+    fn flush_paragraph(&mut self, next_line: usize) {
+        if let Some((runs, para_line)) = self.paragraph_runs.as_mut()
+            && !runs.is_empty()
+        {
+            let flushed = std::mem::take(runs);
+            let flushed_line = *para_line;
+            *para_line = next_line;
+            self.doc.blocks.push(Block::Paragraph {
+                runs: flushed,
+                line: flushed_line,
+            });
+        }
+    }
+
+    fn push_to_active_link(&mut self, s: &str) -> bool {
+        let Some(link) = self.active_link.as_mut() else {
+            return false;
+        };
+        match link {
+            ActiveLink::Standard { text, .. } | ActiveLink::WikiLink { text, .. } => {
+                text.push_str(s);
+            }
+            ActiveLink::Image { alt, .. } => alt.push_str(s),
+        }
+        true
+    }
+
+    fn push_text(&mut self, text: String) {
+        if self.push_to_active_link(&text) {
+            return;
+        }
+        if let Some((_, htext, _)) = self.heading.as_mut() {
+            htext.push_str(&text);
+            return;
+        }
+        let inline = if self.strike_depth > 0 {
+            Inline::Strike(text)
+        } else if self.strong_depth > 0 {
+            Inline::Strong(text)
+        } else if self.emphasis_depth > 0 {
+            Inline::Emphasis(text)
+        } else {
+            Inline::Text(text)
+        };
+        self.emit_inline(inline);
+    }
+
+    fn push_hard_break(&mut self) {
+        if let Some(list) = self.list_stack.last_mut()
+            && let Some(item) = list.current_item.as_mut()
+        {
+            push_inline(&mut item.runs, Inline::Text("\n".to_owned()));
+        } else if let Some((runs, _)) = self.paragraph_runs.as_mut() {
+            push_inline(runs, Inline::Text("\n".to_owned()));
+        }
+    }
+
+    fn emit_inline(&mut self, inline: Inline) {
+        if let Some(list) = self.list_stack.last_mut()
+            && let Some(item) = list.current_item.as_mut()
+        {
+            push_inline(&mut item.runs, inline);
+        } else if let Some((runs, _)) = self.paragraph_runs.as_mut() {
+            push_inline(runs, inline);
+        } else if let Some((_, htext, _)) = self.heading.as_mut() {
+            htext.push_str(&inline.display_text());
+        }
+    }
+}
+
+fn push_active_item(list: &mut ActiveList) {
+    if let Some(item) = list.current_item.take() {
+        let text = runs_to_plain_text(&item.runs);
+        list.items.push(ListItem {
+            text,
+            runs: item.runs,
+            task: item.task,
+        });
+    }
+}
+
+/// Parses a note's Markdown into structured blocks, footnotes, and TOC entries.
+pub fn parse_markdown(source: &str) -> PreviewDoc {
+    let mut state = MarkdownParserState::new(source);
+    for (event, range) in
+        Parser::new_ext(source, run_workspace::markdown_options()).into_offset_iter()
+    {
+        state.step(event, range);
+    }
+    state.doc
 }
 
 /// Flips the rendered task checkbox whose `[` sits at `byte_offset` in `source`, but only while

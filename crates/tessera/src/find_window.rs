@@ -244,16 +244,13 @@ pub(crate) fn before_quit(cx: &mut App) {
 }
 
 /// The incremental bar's Match case, Highlight all and Count boxes as `config.xml` holds them
-/// (`FindReplaceDlg.cpp:6507-6509`), for the bar to start from. Track T3's bar
-/// (`incremental.rs`) applies them; until then only the tests call this.
-#[cfg_attr(not(test), allow(dead_code))]
+/// (`FindReplaceDlg.cpp:6507-6509`), for `incremental.rs` to start from.
 pub(crate) fn incremental(cx: &App) -> settings::Incremental {
     settings::FindHistory::read(&config(cx)).incremental
 }
 
 /// A click on one of the bar's boxes writes it to `<FindHistory>` at once (`:6566-6579`), so
-/// the exit write keeps it whether or not the Find dialog was opened. Track T3's bar calls it.
-#[cfg_attr(not(test), allow(dead_code))]
+/// the exit write keeps it whether or not the Find dialog was opened. Called by `incremental.rs`.
 pub(crate) fn set_incremental(boxes: settings::Incremental, cx: &mut App) {
     if !cx.has_global::<Preferences>() {
         return;

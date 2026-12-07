@@ -318,172 +318,150 @@ impl Doc {
         } else {
             false
         };
-        let baan = symbols.quirk == Quirk::BaanC;
 
-        let comment = if baan {
-            symbols.line.to_owned()
-        } else {
-            format!("{} ", symbols.line)
-        };
-        let comment_length = comment.len() as i64;
-        let adv_start = format!("{} ", symbols.start);
-        let adv_end = format!(" {}", symbols.end);
-        let (adv_start_length, adv_end_length) = (adv_start.len() as i64, adv_end.len() as i64);
-
-        let mut selection_start = self.selection_start();
-        let mut selection_end = self.selection_end();
-        let move_caret = self.caret < selection_end;
-        let sel_start_line = self.line_from_position(selection_start);
-        let mut sel_end_line = self.line_from_position(selection_end);
-        if sel_end_line > sel_start_line && selection_end == self.line_start(sel_end_line) {
-            sel_end_line -= 1;
-        }
+        let spec = BlockSpec::new(symbols, advanced);
+        let mut sel = BlockSelection::from_doc(self);
         let mut uncomments = 0;
-        let avoid_indent = matches!(symbols.quirk, Quirk::Fortran77 | Quirk::BaanC);
-        let comment_empty_lines = baan;
 
-        for i in sel_start_line..=sel_end_line {
+        for i in sel.start_line..=sel.end_line {
             let line_start = self.line_start(i);
             let mut line_indent = self.line_indent(i);
             let line_end = self.line_end(i);
-            if line_indent == line_end && !comment_empty_lines {
+            if line_indent == line_end && !spec.comment_empty_lines {
                 continue;
             }
-            if avoid_indent {
+            if spec.avoid_indent {
                 line_indent = line_start;
             }
-            let line = self.c_text(line_indent, line_end);
-            let at = |k: i64| line.get(k as usize).copied().unwrap_or(0);
-
-            if mode != BlockMode::Comment && !advanced {
-                let n = if baan {
-                    comment_length
-                } else {
-                    comment_length - 1
-                };
-                if strnicmp(&line, comment.as_bytes(), n) {
-                    let len = if at(comment_length - 1) == b' ' || baan {
-                        comment_length
-                    } else {
-                        comment_length - 1
-                    };
-                    self.delete(line_indent, line_indent + len);
-                    if i == sel_start_line {
-                        if selection_start > line_indent + len {
-                            selection_start -= len;
-                        } else if selection_start > line_indent {
-                            selection_start = line_indent;
-                        }
-                    }
-                    if i == sel_end_line {
-                        if selection_end > line_indent + len {
-                            selection_end -= len;
-                        } else if selection_end > line_indent {
-                            selection_end = line_indent;
-                            if line_indent == line_start && i != sel_start_line {
-                                selection_end = self.snap_utf8_forward(selection_end + 1);
-                            }
-                        }
-                    } else {
-                        selection_end -= len;
-                    }
-                    uncomments += 1;
-                    continue;
-                }
-            } else if mode != BlockMode::Comment {
-                let l = line.len() as i64;
-                let min_len = (adv_start_length - 1) + (adv_end_length - 1);
-                // `substr` past the end throws in Notepad++ (`:5725`); a line too short to hold
-                // both delimiters without overlapping is left alone here.
-                let ends = l >= min_len
-                    && strnicmp(
-                        &line[(l - adv_end_length + 1) as usize..],
-                        symbols.end.as_bytes(),
-                        adv_end_length - 1,
-                    );
-                if strnicmp(&line, adv_start.as_bytes(), adv_start_length - 1) && ends {
-                    let start_len = if at(adv_start_length - 1) == b' '
-                        && adv_start_length + (adv_end_length - 1) <= l
-                    {
-                        adv_start_length
-                    } else {
-                        adv_start_length - 1
-                    };
-                    let end_len = if l >= adv_end_length
-                        && at(l - adv_end_length) == b' '
-                        && start_len + adv_end_length <= l
-                    {
-                        adv_end_length
-                    } else {
-                        adv_end_length - 1
-                    };
-                    self.delete(line_indent, line_indent + start_len);
-                    self.delete(line_end - start_len - end_len, line_end - start_len);
-                    if i == sel_start_line {
-                        if selection_start > line_end - end_len {
-                            selection_start = line_end - start_len - end_len;
-                        } else if selection_start > line_indent + start_len {
-                            selection_start -= start_len;
-                        } else if selection_start > line_indent {
-                            selection_start = line_indent;
-                        }
-                    }
-                    if i == sel_end_line {
-                        if selection_end > line_end {
-                            selection_end -= start_len + end_len;
-                        } else if selection_end > line_end - end_len {
-                            selection_end = line_end - start_len - end_len;
-                        } else if selection_end > line_indent + start_len {
-                            selection_end -= start_len;
-                        } else if selection_end > line_indent {
-                            selection_end = line_indent;
-                            if line_indent == line_start && i != sel_start_line {
-                                selection_end = self.snap_utf8_forward(selection_end + 1);
-                            }
-                        }
-                    } else {
-                        selection_end -= start_len + end_len;
-                    }
-                    uncomments += 1;
-                    continue;
-                }
+            let bounds = LineBounds {
+                index: i,
+                start: line_start,
+                indent: line_indent,
+                end: line_end,
+            };
+            let line = self.c_text(bounds.indent, bounds.end);
+            if mode != BlockMode::Comment
+                && self.try_uncomment_on_line(&bounds, &line, &spec, &mut sel)
+            {
+                uncomments += 1;
+                continue;
             }
-
             if mode != BlockMode::Uncomment {
-                if !advanced {
-                    self.insert(line_indent, &comment);
-                    if i == sel_start_line && selection_start >= line_indent {
-                        selection_start += comment_length;
-                    }
-                    if i == sel_end_line {
-                        if selection_end >= line_indent {
-                            selection_end += comment_length;
-                        }
-                    } else {
-                        selection_end += comment_length;
-                    }
-                } else {
-                    self.insert(line_indent, &adv_start);
-                    self.insert(line_end + adv_start_length, &adv_end);
-                    if i == sel_start_line && selection_start >= line_indent {
-                        selection_start += adv_start_length;
-                    }
-                    if i == sel_end_line {
-                        if selection_end > line_end {
-                            selection_end += adv_start_length + adv_end_length;
-                        } else if selection_end >= line_indent {
-                            selection_end += adv_start_length;
-                        }
-                    } else {
-                        selection_end += adv_start_length + adv_end_length;
-                    }
-                }
+                self.insert_block_comment_on_line(&bounds, &spec, &mut sel);
             }
         }
 
-        self.reset_selection(move_caret, selection_start, selection_end);
+        self.reset_selection(sel.move_caret, sel.start, sel.end);
         if mode == BlockMode::Uncomment && uncomments == 0 {
             self.undo_stream_comment(symbols, false);
+        }
+    }
+
+    fn try_uncomment_on_line(
+        &mut self,
+        bounds: &LineBounds,
+        line: &[u8],
+        spec: &BlockSpec<'_>,
+        sel: &mut BlockSelection,
+    ) -> bool {
+        if !spec.advanced {
+            self.try_uncomment_line(bounds, line, spec, sel)
+        } else {
+            self.try_uncomment_stream_line(bounds, line, spec, sel)
+        }
+    }
+
+    fn try_uncomment_line(
+        &mut self,
+        bounds: &LineBounds,
+        line: &[u8],
+        spec: &BlockSpec<'_>,
+        sel: &mut BlockSelection,
+    ) -> bool {
+        let n = if spec.baan {
+            spec.comment_len
+        } else {
+            spec.comment_len - 1
+        };
+        if !strnicmp(line, spec.comment.as_bytes(), n) {
+            return false;
+        }
+        let has_space = line
+            .get((spec.comment_len - 1) as usize)
+            .copied()
+            .unwrap_or(0)
+            == b' ';
+        let len = if has_space || spec.baan {
+            spec.comment_len
+        } else {
+            spec.comment_len - 1
+        };
+        self.delete(bounds.indent, bounds.indent + len);
+        sel.adjust_delete_prefix(self, bounds, len);
+        true
+    }
+
+    fn try_uncomment_stream_line(
+        &mut self,
+        bounds: &LineBounds,
+        line: &[u8],
+        spec: &BlockSpec<'_>,
+        sel: &mut BlockSelection,
+    ) -> bool {
+        let l = line.len() as i64;
+        let min_len = (spec.adv_start_len - 1) + (spec.adv_end_len - 1);
+        // `substr` past the end throws in Notepad++ (`:5725`); a line too short to hold
+        // both delimiters without overlapping is left alone here.
+        let ends = l >= min_len
+            && strnicmp(
+                &line[(l - spec.adv_end_len + 1) as usize..],
+                spec.symbols.end.as_bytes(),
+                spec.adv_end_len - 1,
+            );
+        if !strnicmp(line, spec.adv_start.as_bytes(), spec.adv_start_len - 1) || !ends {
+            return false;
+        }
+        let at = |k: i64| line.get(k as usize).copied().unwrap_or(0);
+        let start_len = if at(spec.adv_start_len - 1) == b' '
+            && spec.adv_start_len + (spec.adv_end_len - 1) <= l
+        {
+            spec.adv_start_len
+        } else {
+            spec.adv_start_len - 1
+        };
+        let end_len = if l >= spec.adv_end_len
+            && at(l - spec.adv_end_len) == b' '
+            && start_len + spec.adv_end_len <= l
+        {
+            spec.adv_end_len
+        } else {
+            spec.adv_end_len - 1
+        };
+        self.delete(bounds.indent, bounds.indent + start_len);
+        self.delete(bounds.end - start_len - end_len, bounds.end - start_len);
+        sel.adjust_delete_wrapped(self, bounds, start_len, end_len);
+        true
+    }
+
+    fn insert_block_comment_on_line(
+        &mut self,
+        bounds: &LineBounds,
+        spec: &BlockSpec<'_>,
+        sel: &mut BlockSelection,
+    ) {
+        if !spec.advanced {
+            self.insert(bounds.indent, &spec.comment);
+            sel.adjust_insert_prefix(bounds.index, bounds.indent, spec.comment_len);
+        } else {
+            self.insert(bounds.indent, &spec.adv_start);
+            self.insert(bounds.end + spec.adv_start_len, &spec.adv_end);
+            sel.adjust_insert_wrapped(
+                bounds.index,
+                bounds.indent,
+                bounds.end,
+                spec.adv_start_len,
+                spec.adv_end_len,
+            );
         }
     }
 
@@ -597,6 +575,174 @@ impl Doc {
                 selection_start + selection_start_move,
                 selection_end + selection_end_move,
             );
+        }
+    }
+}
+
+struct LineBounds {
+    index: usize,
+    start: i64,
+    indent: i64,
+    end: i64,
+}
+
+struct BlockSpec<'a> {
+    symbols: Symbols<'a>,
+    advanced: bool,
+    baan: bool,
+    comment: String,
+    comment_len: i64,
+    adv_start: String,
+    adv_start_len: i64,
+    adv_end: String,
+    adv_end_len: i64,
+    avoid_indent: bool,
+    comment_empty_lines: bool,
+}
+
+impl<'a> BlockSpec<'a> {
+    fn new(symbols: Symbols<'a>, advanced: bool) -> Self {
+        let baan = symbols.quirk == Quirk::BaanC;
+        let comment = if baan {
+            symbols.line.to_owned()
+        } else {
+            format!("{} ", symbols.line)
+        };
+        let comment_len = comment.len() as i64;
+        let adv_start = format!("{} ", symbols.start);
+        let adv_end = format!(" {}", symbols.end);
+        let (adv_start_len, adv_end_len) = (adv_start.len() as i64, adv_end.len() as i64);
+        Self {
+            symbols,
+            advanced,
+            baan,
+            comment,
+            comment_len,
+            adv_start,
+            adv_start_len,
+            adv_end,
+            adv_end_len,
+            avoid_indent: matches!(symbols.quirk, Quirk::Fortran77 | Quirk::BaanC),
+            comment_empty_lines: baan,
+        }
+    }
+}
+
+struct BlockSelection {
+    start: i64,
+    end: i64,
+    move_caret: bool,
+    start_line: usize,
+    end_line: usize,
+}
+
+impl BlockSelection {
+    fn from_doc(doc: &Doc) -> Self {
+        let start = doc.selection_start();
+        let end = doc.selection_end();
+        let move_caret = doc.caret < end;
+        let start_line = doc.line_from_position(start);
+        let mut end_line = doc.line_from_position(end);
+        if end_line > start_line && end == doc.line_start(end_line) {
+            end_line -= 1;
+        }
+        Self {
+            start,
+            end,
+            move_caret,
+            start_line,
+            end_line,
+        }
+    }
+
+    fn adjust_delete_prefix(&mut self, doc: &Doc, bounds: &LineBounds, len: i64) {
+        if bounds.index == self.start_line {
+            if self.start > bounds.indent + len {
+                self.start -= len;
+            } else if self.start > bounds.indent {
+                self.start = bounds.indent;
+            }
+        }
+        if bounds.index == self.end_line {
+            if self.end > bounds.indent + len {
+                self.end -= len;
+            } else if self.end > bounds.indent {
+                self.end = bounds.indent;
+                if bounds.indent == bounds.start && bounds.index != self.start_line {
+                    self.end = doc.snap_utf8_forward(self.end + 1);
+                }
+            }
+        } else {
+            self.end -= len;
+        }
+    }
+
+    fn adjust_delete_wrapped(
+        &mut self,
+        doc: &Doc,
+        bounds: &LineBounds,
+        start_len: i64,
+        end_len: i64,
+    ) {
+        if bounds.index == self.start_line {
+            if self.start > bounds.end - end_len {
+                self.start = bounds.end - start_len - end_len;
+            } else if self.start > bounds.indent + start_len {
+                self.start -= start_len;
+            } else if self.start > bounds.indent {
+                self.start = bounds.indent;
+            }
+        }
+        if bounds.index == self.end_line {
+            if self.end > bounds.end {
+                self.end -= start_len + end_len;
+            } else if self.end > bounds.end - end_len {
+                self.end = bounds.end - start_len - end_len;
+            } else if self.end > bounds.indent + start_len {
+                self.end -= start_len;
+            } else if self.end > bounds.indent {
+                self.end = bounds.indent;
+                if bounds.indent == bounds.start && bounds.index != self.start_line {
+                    self.end = doc.snap_utf8_forward(self.end + 1);
+                }
+            }
+        } else {
+            self.end -= start_len + end_len;
+        }
+    }
+
+    fn adjust_insert_prefix(&mut self, line_idx: usize, line_indent: i64, len: i64) {
+        if line_idx == self.start_line && self.start >= line_indent {
+            self.start += len;
+        }
+        if line_idx == self.end_line {
+            if self.end >= line_indent {
+                self.end += len;
+            }
+        } else {
+            self.end += len;
+        }
+    }
+
+    fn adjust_insert_wrapped(
+        &mut self,
+        line_idx: usize,
+        line_indent: i64,
+        line_end: i64,
+        start_len: i64,
+        end_len: i64,
+    ) {
+        if line_idx == self.start_line && self.start >= line_indent {
+            self.start += start_len;
+        }
+        if line_idx == self.end_line {
+            if self.end > line_end {
+                self.end += start_len + end_len;
+            } else if self.end >= line_indent {
+                self.end += start_len;
+            }
+        } else {
+            self.end += start_len + end_len;
         }
     }
 }
