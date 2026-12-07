@@ -8,18 +8,25 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use editor::{Editor, MultiBufferOffset, SelectionEffects, actions::Newline, scroll::Autoscroll};
-use gpui::{
-    Action as _, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    Subscription, WeakEntity, Window, actions, prelude::*, px,
+use editor::{
+    Editor, EditorEvent, MultiBufferOffset, SelectionEffects, ToPoint as _,
+    actions::{Copy, Newline, SelectAll},
+    scroll::Autoscroll,
 };
-use language::{Buffer, Point, language_settings::SoftWrap};
+use gpui::{
+    Action as _, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Subscription, WeakEntity, Window, actions, prelude::*, px,
+};
+use language::{Bias, Buffer, Point, language_settings::SoftWrap};
 use npp_core::search::finder::{
-    Block, Cursor, FileResult, FileSource, HitLines, Summary, finder_block_with,
+    Block, Cursor, FileResult, FileSource, HitLines, Kind, Summary, finder_block_with,
 };
 use npp_core::search::settings::Finder;
 use npp_core::search::{Direction, Error, Options};
-use ui::{ContextMenu, IconName, IconPosition, prelude::*, v_flex};
+use ui::{
+    Button, Checkbox, Color, ContextMenu, IconName, IconPosition, Label, LabelSize, ToggleState,
+    h_flex, prelude::*, v_flex,
+};
 
 use crate::preferences::Preferences;
 
@@ -60,7 +67,19 @@ actions!(
     search_results,
     [
         /// Shows or hides the search results panel.
-        ToggleSearchResults
+        ToggleSearchResults,
+        /// Focuses the inline filter bar in the search results panel.
+        FindInResults,
+        /// Folds every file section in the search results panel.
+        FoldAllResults,
+        /// Unfolds every folded section in the search results panel.
+        UnfoldAllResults,
+        /// Copies visible selected hit lines without their `\tLine N: ` prefix.
+        CopyLines,
+        /// Copies unique file paths of visible matching hits.
+        CopyPathnames,
+        /// Clears all results from the search results panel.
+        ClearAllResults,
     ]
 );
 
@@ -148,10 +167,21 @@ pub(crate) struct Searched {
 
 type DiagnosticTarget = (Arc<PathBuf>, u32, Option<u32>);
 
+struct FilteredView {
+    block: Block,
+    /// Maps each displayed line index back to its index in `ResultsPanel::block`.
+    source_lines: Vec<usize>,
+    match_count: usize,
+}
+
 pub(crate) struct ResultsPanel {
     workspace: WeakEntity<Workspace>,
     editor: Entity<Editor>,
+    filter_input: Entity<Editor>,
+    filter_match_case: bool,
+    filter_whole_word: bool,
     block: Option<Block>,
+    filtered: Option<FilteredView>,
     /// The document each line of `block` opens, line for line.
     documents: Vec<Option<Document>>,
     /// Exact `(path, line, column)` override for CLI diagnostic / `find --gui` lines (`MAC-CLI-2`).
@@ -168,58 +198,321 @@ impl ResultsPanel {
     fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let config = finder_config(cx);
         let panel = cx.entity().downgrade();
+        let filter_input = cx.new(|cx| {
+            let mut input = Editor::single_line(window, cx);
+            input.set_placeholder_text("Filter results…", window, cx);
+            input
+        });
         let editor = cx.new(|cx| {
             let mut editor = Editor::multi_line(window, cx);
             editor.set_read_only(true);
             editor.set_soft_wrap_mode(soft_wrap(config.wrapped_lines), cx);
-            // The Finder's menu ends with its two configuration items (`:6366-6383`).
             let menu = panel.clone();
             editor.set_custom_context_menu(move |_, _, window, cx| {
                 let panel = menu.upgrade()?;
-                let (wrapped, purge) = {
-                    let panel = panel.read(cx);
-                    (panel.wrapped, panel.purge)
-                };
-                let (wrap, purged) = (panel.clone(), panel);
-                Some(ContextMenu::build(window, cx, move |menu, _, _| {
-                    menu.toggleable_entry(
-                        "Word wrap long lines",
-                        wrapped,
-                        IconPosition::Start,
-                        None,
-                        move |window, cx| {
-                            wrap.update(cx, |panel, cx| panel.toggle_wrap(window, cx))
-                        },
-                    )
-                    .toggleable_entry(
-                        "Purge for every search",
-                        purge,
-                        IconPosition::Start,
-                        None,
-                        move |_, cx| purged.update(cx, |panel, cx| panel.toggle_purge(cx)),
-                    )
-                }))
+                Some(Self::build_context_menu(&panel, window, cx))
             });
             editor
         });
         // Enter in the read-only editor is `Newline`, which it ignores; the panel opens the hit.
+        let enter_panel = panel.clone();
         let enter = editor.update(cx, |editor, _| {
             editor.register_action(move |_: &Newline, window, cx| {
-                if let Some(panel) = panel.upgrade() {
+                if let Some(panel) = enter_panel.upgrade() {
                     panel.update(cx, |panel, cx| panel.enter(window, cx));
                 }
             })
         });
+        let copy_panel = panel.clone();
+        let copy = editor.update(cx, |editor, _| {
+            editor.register_action(move |_: &Copy, _, cx| {
+                if let Some(panel) = copy_panel.upgrade() {
+                    panel.update(cx, |panel, cx| panel.copy_visible(cx));
+                }
+            })
+        });
+        let filter_sub = cx.subscribe_in(
+            &filter_input,
+            window,
+            |panel, _, event: &EditorEvent, window, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    panel.apply_filter(window, cx);
+                }
+            },
+        );
         ResultsPanel {
             workspace,
             editor,
+            filter_input,
+            filter_match_case: false,
+            filter_whole_word: false,
             block: None,
+            filtered: None,
             documents: Vec::new(),
             diagnostic_targets: Vec::new(),
             position: DockPosition::Bottom,
             wrapped: config.wrapped_lines,
             purge: config.purge_before_every_search,
-            _subscriptions: vec![enter],
+            _subscriptions: vec![enter, copy, filter_sub],
+        }
+    }
+
+    fn build_context_menu(
+        panel: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<ContextMenu> {
+        let (wrapped, purge) = {
+            let panel = panel.read(cx);
+            (panel.wrapped, panel.purge)
+        };
+        let p = panel.clone();
+        ContextMenu::build(window, cx, move |menu, _, _| {
+            let (
+                find,
+                fold,
+                unfold,
+                copy,
+                copy_lines,
+                copy_paths,
+                select_all,
+                clear_all,
+                wrap,
+                purged,
+            ) = (
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+            );
+            menu.entry(
+                "Find in these search results...",
+                None,
+                move |window, cx| find.update(cx, |panel, cx| panel.focus_filter(window, cx)),
+            )
+            .separator()
+            .entry("Fold all", None, move |window, cx| {
+                fold.update(cx, |panel, cx| panel.fold_all(window, cx))
+            })
+            .entry("Unfold all", None, move |window, cx| {
+                unfold.update(cx, |panel, cx| panel.unfold_all(window, cx))
+            })
+            .separator()
+            .entry("Copy", None, move |_, cx| {
+                copy.update(cx, |panel, cx| panel.copy_visible(cx))
+            })
+            .entry("Copy Lines", None, move |_, cx| {
+                copy_lines.update(cx, |panel, cx| panel.copy_lines(cx))
+            })
+            .entry("Copy Pathnames", None, move |_, cx| {
+                copy_paths.update(cx, |panel, cx| panel.copy_pathnames(cx))
+            })
+            .entry("Select all", None, move |window, cx| {
+                select_all.update(cx, |panel, cx| panel.select_all(window, cx))
+            })
+            .entry("Clear all", None, move |window, cx| {
+                clear_all.update(cx, |panel, cx| panel.clear_all(window, cx))
+            })
+            .separator()
+            .toggleable_entry(
+                "Word wrap long lines",
+                wrapped,
+                IconPosition::Start,
+                None,
+                move |window, cx| wrap.update(cx, |panel, cx| panel.toggle_wrap(window, cx)),
+            )
+            .toggleable_entry(
+                "Purge for every search",
+                purge,
+                IconPosition::Start,
+                None,
+                move |_, cx| purged.update(cx, |panel, cx| panel.toggle_purge(cx)),
+            )
+        })
+    }
+
+    fn active_block(&self) -> Option<&Block> {
+        self.filtered
+            .as_ref()
+            .map(|view| &view.block)
+            .or(self.block.as_ref())
+    }
+
+    fn source_line(&self, display_line: usize) -> Option<usize> {
+        match &self.filtered {
+            Some(view) => view.source_lines.get(display_line).copied(),
+            None => Some(display_line),
+        }
+    }
+
+    fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.filter_input.focus_handle(cx), cx);
+    }
+
+    fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter_input.update(cx, |input, cx| {
+            input.set_text("", window, cx);
+        });
+        self.apply_filter(window, cx);
+    }
+
+    fn apply_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.filter_input.read(cx).text(cx);
+        let Some(block) = &self.block else {
+            self.filtered = None;
+            cx.notify();
+            return;
+        };
+        let (text, filtered) = if query.is_empty() {
+            (block.text.replace("\r\n", "\n"), None)
+        } else {
+            let view = filter_block(
+                block,
+                &query,
+                self.filter_match_case,
+                self.filter_whole_word,
+            );
+            (view.block.text.replace("\r\n", "\n"), Some(view))
+        };
+        self.filtered = filtered;
+        self.set_editor_text(text, window, cx);
+        cx.notify();
+    }
+
+    fn set_editor_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            editor.set_read_only(false);
+            editor.set_text(text, window, cx);
+            editor.set_read_only(true);
+            editor.change_selections(
+                SelectionEffects::scroll(Autoscroll::top()),
+                window,
+                cx,
+                |s| s.select_ranges([MultiBufferOffset(0)..MultiBufferOffset(0)]),
+            );
+        });
+    }
+
+    fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            editor.select_all(&SelectAll, window, cx);
+        });
+    }
+
+    fn clear_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.block = None;
+        self.filtered = None;
+        self.documents.clear();
+        self.diagnostic_targets.clear();
+        self.set_editor_text(String::new(), window, cx);
+        cx.notify();
+    }
+
+    fn fold_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(block) = self.active_block() else {
+            return;
+        };
+        let ranges = file_fold_ranges(block);
+        if ranges.is_empty() {
+            return;
+        }
+        self.editor.update(cx, |editor, cx| {
+            editor.fold_ranges(ranges, false, window, cx);
+        });
+    }
+
+    fn unfold_all(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            let display = editor.display_snapshot(cx);
+            let buffer = display.buffer_snapshot();
+            let ranges: Vec<Range<Point>> = display
+                .folds_in_range(MultiBufferOffset(0)..buffer.len())
+                .map(|fold| fold.range.start.to_point(buffer)..fold.range.end.to_point(buffer))
+                .collect();
+            if !ranges.is_empty() {
+                editor.unfold_ranges(&ranges, true, false, cx);
+            }
+        });
+    }
+
+    /// Visibility-aware `Copy`: copies visible (non-collapsed, non-filtered) lines within the
+    /// active selection, skipping folded rows.
+    pub(crate) fn copy_visible(&mut self, cx: &mut Context<Self>) {
+        let text = self.editor.update(cx, |editor, cx| {
+            let (start_row, end_row, _) = selected_row_range(editor, cx);
+            let lines = visible_editor_lines(editor, start_row, end_row, cx);
+            let mut out = String::new();
+            for (_, line_text) in lines {
+                if !line_text.is_empty() {
+                    out.push_str(&line_text);
+                    out.push('\n');
+                }
+            }
+            out
+        });
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// Copies visible selected hit lines with their `\tLine N: ` prefix stripped.
+    pub(crate) fn copy_lines(&mut self, cx: &mut Context<Self>) {
+        let rows = self.editor.update(cx, |editor, cx| {
+            let (start_row, end_row, _) = selected_row_range(editor, cx);
+            visible_editor_lines(editor, start_row, end_row, cx)
+        });
+        let Some(block) = self.active_block() else {
+            return;
+        };
+        let mut out = String::new();
+        for (row, line_text) in rows {
+            if let Some(Kind::Hit(line_number)) = block.lines.get(row).map(|line| line.kind)
+                && let Some(stripped) = strip_hit_line_prefix(&line_text, line_number)
+            {
+                out.push_str(stripped);
+                out.push('\n');
+            }
+        }
+        if !out.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(out));
+        }
+    }
+
+    /// Copies unique file paths of visible matching hits (or all visible lines when nothing is
+    /// selected).
+    pub(crate) fn copy_pathnames(&mut self, cx: &mut Context<Self>) {
+        let rows = self.editor.update(cx, |editor, cx| {
+            let (start_row, end_row, has_selection) = selected_row_range(editor, cx);
+            let (from, to) = if has_selection {
+                (start_row, end_row)
+            } else {
+                let max_row = editor.display_snapshot(cx).buffer_snapshot().max_row().0;
+                (0, max_row)
+            };
+            visible_editor_lines(editor, from, to, cx)
+        });
+        let mut paths: Vec<String> = Vec::new();
+        for (row, _) in rows {
+            let Some(orig) = self.source_line(row) else {
+                continue;
+            };
+            if let Some(Some(doc)) = self.documents.get(orig)
+                && let Some(path) = &doc.path
+            {
+                let text = path.to_string_lossy().into_owned();
+                if !paths.contains(&text) {
+                    paths.push(text);
+                }
+            }
+        }
+        if !paths.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(paths.join("\n")));
         }
     }
 
@@ -334,22 +627,10 @@ impl ResultsPanel {
             documents.append(&mut self.documents);
             targets.append(&mut self.diagnostic_targets);
         }
-        let text = block.text.replace("\r\n", "\n");
         self.block = Some(block);
         self.documents = documents;
         self.diagnostic_targets = targets;
-        self.editor.update(cx, |editor, cx| {
-            editor.set_read_only(false);
-            editor.set_text(text, window, cx);
-            editor.set_read_only(true);
-            editor.change_selections(
-                SelectionEffects::scroll(Autoscroll::top()),
-                window,
-                cx,
-                |s| s.select_ranges([MultiBufferOffset(0)..MultiBufferOffset(0)]),
-            );
-        });
-        cx.notify();
+        self.apply_filter(window, cx);
         hits
     }
 
@@ -376,8 +657,7 @@ impl ResultsPanel {
     /// The hit at `cursor`, opened.
     fn open_at(&mut self, cursor: Cursor, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self
-            .block
-            .as_ref()
+            .active_block()
             .and_then(|block| block.hit_at(cursor.line, cursor.column))
         else {
             return;
@@ -389,8 +669,7 @@ impl ResultsPanel {
     pub(crate) fn go(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
         let cursor = self.cursor(cx);
         let Some((line, index)) = self
-            .block
-            .as_ref()
+            .active_block()
             .and_then(|block| block.next_result(cursor, direction))
         else {
             return;
@@ -401,11 +680,14 @@ impl ResultsPanel {
     /// `gotoFoundLine(n)`: opens the document of `line` with its hit `index` selected, and
     /// selects the hit's segment in the panel, cut at the line end.
     fn open(&mut self, line: usize, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(block) = &self.block else {
+        let Some(orig) = self.source_line(line) else {
+            return;
+        };
+        let Some(block) = self.active_block() else {
             return;
         };
         let (Some(marking), Some(Some(document))) =
-            (block.lines.get(line), self.documents.get(line))
+            (block.lines.get(line), self.documents.get(orig))
         else {
             return;
         };
@@ -418,6 +700,7 @@ impl ResultsPanel {
         let line_len = block.line_len(line);
         let (first, second) = (first.min(line_len), second.min(line_len));
         let row = line as u32;
+        let document = document.clone();
         self.editor.update(cx, |editor, cx| {
             editor.change_selections(
                 SelectionEffects::scroll(Autoscroll::fit()),
@@ -428,7 +711,7 @@ impl ResultsPanel {
                 },
             );
         });
-        if let Some(Some((path, target_line, target_col))) = self.diagnostic_targets.get(line) {
+        if let Some(Some((path, target_line, target_col))) = self.diagnostic_targets.get(orig) {
             open_diagnostic_hit(
                 &self.workspace,
                 path.as_ref().clone(),
@@ -438,9 +721,182 @@ impl ResultsPanel {
                 cx,
             );
         } else {
-            open_hit(&self.workspace, document.clone(), hit, window, cx);
+            open_hit(&self.workspace, document, hit, window, cx);
         }
     }
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn matches_word_boundaries(haystack: &str, needle: &str) -> bool {
+    for (idx, _) in haystack.match_indices(needle) {
+        let prev = haystack[..idx].chars().next_back();
+        let next = haystack[idx + needle.len()..].chars().next();
+        if !prev.is_some_and(is_word_char) && !next.is_some_and(is_word_char) {
+            return true;
+        }
+    }
+    false
+}
+
+fn matches_filter(line: &str, query: &str, match_case: bool, whole_word: bool) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    if match_case {
+        if whole_word {
+            matches_word_boundaries(line, query)
+        } else {
+            line.contains(query)
+        }
+    } else {
+        let hay = line.to_lowercase();
+        let needle = query.to_lowercase();
+        if whole_word {
+            matches_word_boundaries(&hay, &needle)
+        } else {
+            hay.contains(&needle)
+        }
+    }
+}
+
+fn filter_block(block: &Block, query: &str, match_case: bool, whole_word: bool) -> FilteredView {
+    let raw_lines: Vec<&str> = block.text.split_inclusive('\n').collect();
+    let mut keep = vec![false; block.lines.len()];
+    let mut current_file: Option<usize> = None;
+    let mut match_count = 0;
+
+    for (idx, line_meta) in block.lines.iter().enumerate() {
+        match line_meta.kind {
+            Kind::Search => {
+                keep[idx] = true;
+                current_file = None;
+            }
+            Kind::File => {
+                current_file = Some(idx);
+            }
+            Kind::Hit(_) => {
+                let text = raw_lines
+                    .get(idx)
+                    .map(|line| line.trim_end_matches(['\r', '\n']))
+                    .unwrap_or("");
+                if matches_filter(text, query, match_case, whole_word) {
+                    keep[idx] = true;
+                    match_count += 1;
+                    if let Some(file_idx) = current_file.take() {
+                        keep[file_idx] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut text = String::new();
+    let mut lines = Vec::new();
+    let mut source_lines = Vec::new();
+    for (idx, (line_meta, raw)) in block.lines.iter().zip(raw_lines.iter()).enumerate() {
+        if keep[idx] {
+            text.push_str(raw);
+            lines.push(line_meta.clone());
+            source_lines.push(idx);
+        }
+    }
+    FilteredView {
+        block: Block { text, lines },
+        source_lines,
+        match_count,
+    }
+}
+
+fn strip_hit_line_prefix(line: &str, line_number: usize) -> Option<&str> {
+    let rest = line.strip_prefix("\tLine ")?;
+    let rest = rest.trim_start_matches(' ');
+    let digits = line_number.to_string();
+    let rest = rest.strip_prefix(&digits)?;
+    rest.strip_prefix(": ")
+}
+
+fn file_fold_ranges(block: &Block) -> Vec<Range<Point>> {
+    let mut ranges = Vec::new();
+    let mut i = 0;
+    while i < block.lines.len() {
+        if block.lines[i].kind != Kind::File {
+            i += 1;
+            continue;
+        }
+        let mut last = i;
+        while last + 1 < block.lines.len() && matches!(block.lines[last + 1].kind, Kind::Hit(_)) {
+            last += 1;
+        }
+        if last > i {
+            let start_col = block.line_len(i) as u32;
+            let end_col = block.line_len(last) as u32;
+            ranges.push(Point::new(i as u32, start_col)..Point::new(last as u32, end_col));
+        }
+        i = last + 1;
+    }
+    ranges
+}
+
+fn selected_row_range(editor: &mut Editor, cx: &mut Context<Editor>) -> (u32, u32, bool) {
+    let display = editor.display_snapshot(cx);
+    let selection = editor.selections.newest::<Point>(&display);
+    let (start, end) = (selection.start, selection.end);
+    let has_selection = start != end;
+    let last_row = if end.row > start.row && end.column == 0 {
+        end.row - 1
+    } else {
+        end.row
+    };
+    (start.row, last_row, has_selection)
+}
+
+fn is_row_collapsed(folds: &[(Point, Point)], row: u32, line_len: u32) -> bool {
+    let row_start = Point::new(row, 0);
+    let row_end = Point::new(row, line_len);
+    folds.iter().any(|&(start, end)| {
+        if line_len == 0 {
+            start < row_start && row_end < end
+        } else {
+            start <= row_start && row_end <= end
+        }
+    })
+}
+
+fn visible_editor_lines(
+    editor: &mut Editor,
+    start_row: u32,
+    end_row: u32,
+    cx: &mut Context<Editor>,
+) -> Vec<(usize, String)> {
+    let display = editor.display_snapshot(cx);
+    let buffer = display.buffer_snapshot();
+    let max_row = buffer.max_row().0;
+    let end_row = end_row.min(max_row);
+    if start_row > end_row {
+        return Vec::new();
+    }
+    let folds: Vec<(Point, Point)> = display
+        .folds_in_range(MultiBufferOffset(0)..buffer.len())
+        .map(|fold| {
+            (
+                fold.range.start.to_point(buffer),
+                fold.range.end.to_point(buffer),
+            )
+        })
+        .collect();
+    let mut out = Vec::new();
+    for row in start_row..=end_row {
+        let end = buffer.clip_point(Point::new(row, u32::MAX), Bias::Left);
+        if is_row_collapsed(&folds, row, end.column) {
+            continue;
+        }
+        let text: String = buffer.text_for_range(Point::new(row, 0)..end).collect();
+        out.push((row as usize, text));
+    }
+    out
 }
 
 /// Opens or activates `path` through the normal bound loader and places the caret at `(line, column)`.
@@ -806,25 +1262,136 @@ impl Focusable for ResultsPanel {
 
 impl Render for ResultsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.filter_input.read(cx).text(cx);
+        let status = self.filtered.as_ref().map(|view| {
+            if view.match_count > 0 {
+                let noun = if view.match_count == 1 {
+                    "match"
+                } else {
+                    "matches"
+                };
+                (format!("{} {noun}", view.match_count), Color::Muted)
+            } else {
+                ("Not found".to_owned(), Color::Error)
+            }
+        });
+        let border = cx.theme().colors().border;
         v_flex()
             .key_context("SearchResults")
             .size_full()
             .bg(cx.theme().colors().editor_background)
+            .on_action(cx.listener(|panel, _: &FindInResults, window, cx| {
+                panel.focus_filter(window, cx);
+            }))
+            .on_action(cx.listener(|panel, _: &FoldAllResults, window, cx| {
+                panel.fold_all(window, cx);
+            }))
+            .on_action(cx.listener(|panel, _: &UnfoldAllResults, window, cx| {
+                panel.unfold_all(window, cx);
+            }))
+            .on_action(cx.listener(|panel, _: &CopyLines, _, cx| {
+                panel.copy_lines(cx);
+            }))
+            .on_action(cx.listener(|panel, _: &CopyPathnames, _, cx| {
+                panel.copy_pathnames(cx);
+            }))
+            .on_action(cx.listener(|panel, _: &ClearAllResults, window, cx| {
+                panel.clear_all(window, cx);
+            }))
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(border)
+                    .on_key_down(
+                        cx.listener(|panel, event: &gpui::KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "escape"
+                                && !event.keystroke.modifiers.modified()
+                            {
+                                panel.clear_filter(window, cx);
+                                window.focus(&panel.editor.focus_handle(cx), cx);
+                                cx.stop_propagation();
+                            }
+                        }),
+                    )
+                    .child(
+                        Label::new("Filter:")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(120.))
+                            .border_1()
+                            .border_color(border)
+                            .rounded_sm()
+                            .px_2()
+                            .py_0p5()
+                            .debug_selector(|| "results-filter-input".into())
+                            .child(self.filter_input.clone()),
+                    )
+                    .child(
+                        Checkbox::new(
+                            "results-filter-case",
+                            ToggleState::from(self.filter_match_case),
+                        )
+                        .label("Match Case")
+                        .on_click(cx.listener(
+                            |panel, state, window, cx| {
+                                panel.filter_match_case = *state == ToggleState::Selected;
+                                panel.apply_filter(window, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        Checkbox::new(
+                            "results-filter-word",
+                            ToggleState::from(self.filter_whole_word),
+                        )
+                        .label("Whole Word")
+                        .on_click(cx.listener(
+                            |panel, state, window, cx| {
+                                panel.filter_whole_word = *state == ToggleState::Selected;
+                                panel.apply_filter(window, cx);
+                            },
+                        )),
+                    )
+                    .when_some(status, |this, (text, color)| {
+                        this.child(Label::new(text).size(LabelSize::Small).color(color))
+                    })
+                    .child(
+                        Button::new("results-filter-clear", "Clear")
+                            .disabled(query.is_empty())
+                            .on_click(cx.listener(|panel, _, window, cx| {
+                                panel.clear_filter(window, cx);
+                            })),
+                    ),
+            )
             // A double-click opens the hit under the click (`SCN_DOUBLECLICK`,
             // `FindReplaceDlg.cpp:583-612`, the caret set at the clicked position, `:592-597`):
             // the caret the first click put there, read before the second press makes the
             // editor select a word and move its caret to the word's end.
-            .capture_any_mouse_down(cx.listener(
-                |panel, event: &gpui::MouseDownEvent, window, cx| {
-                    if event.button == gpui::MouseButton::Left && event.click_count == 2 {
-                        let cursor = panel.cursor(cx);
-                        cx.defer_in(window, move |panel, window, cx| {
-                            panel.open_at(cursor, window, cx)
-                        });
-                    }
-                },
-            ))
-            .child(self.editor.clone())
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .size_full()
+                    .capture_any_mouse_down(cx.listener(
+                        |panel, event: &gpui::MouseDownEvent, window, cx| {
+                            if event.button == gpui::MouseButton::Left && event.click_count == 2 {
+                                let cursor = panel.cursor(cx);
+                                cx.defer_in(window, move |panel, window, cx| {
+                                    panel.open_at(cursor, window, cx)
+                                });
+                            }
+                        },
+                    ))
+                    .child(self.editor.clone()),
+            )
     }
 }
 
@@ -1394,5 +1961,253 @@ mod tests {
             cx.read(crate::commands::recorded_steps).is_empty(),
             "no step recorded"
         );
+    }
+
+    #[test]
+    fn filter_matching_handles_case_whole_word_and_prefix_stripping() {
+        assert!(super::matches_filter(
+            "\tLine 1: alpha beta",
+            "alpha",
+            false,
+            false
+        ));
+        assert!(super::matches_filter(
+            "\tLine 1: Alpha beta",
+            "alpha",
+            false,
+            false
+        ));
+        assert!(!super::matches_filter(
+            "\tLine 1: Alpha beta",
+            "alpha",
+            true,
+            false
+        ));
+        assert!(!super::matches_filter(
+            "\tLine 1: prealpha",
+            "alpha",
+            false,
+            true
+        ));
+        // Whole word finds a later whole-word occurrence even when an earlier substring fails boundary.
+        assert!(super::matches_filter(
+            "\tLine 1: prealpha alpha",
+            "alpha",
+            false,
+            true
+        ));
+        assert_eq!(
+            super::strip_hit_line_prefix("\tLine   12: x ab ab", 12),
+            Some("x ab ab")
+        );
+        assert_eq!(
+            super::strip_hit_line_prefix("  /tmp/a.txt (1 hit)", 1),
+            None
+        );
+    }
+
+    #[gpui::test]
+    async fn filter_bar_filters_lines_preserves_headers_and_clears(cx: &mut TestAppContext) {
+        let (window, workspace, editor, folder) =
+            open(b"ab one\nab two\nab THREE\ncab ab\n", cx).await;
+        let folder_path = folder.path().canonicalize().expect("canonical");
+        let second = folder_path.join("b.txt");
+        std::fs::write(&second, b"ab other\n").expect("write");
+        let open_task = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_abs_path(second.clone(), Default::default(), window, cx)
+                })
+            })
+            .expect("window");
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if open_task.is_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        open_task.await.expect("opened");
+
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query("ab", cx);
+        in_find_window(FindAllOpened, cx);
+
+        let results = panel(&workspace, cx);
+        let full_text = panel_text(&results, cx);
+        assert!(full_text.contains("a.txt"), "{full_text}");
+        assert!(full_text.contains("b.txt"), "{full_text}");
+
+        // Filter for "two" -> keeps Search header, a.txt header, and Line 2; hides b.txt and non-matching lines.
+        window
+            .update(cx, |_, window, cx| {
+                results.update(cx, |panel, cx| {
+                    panel.filter_input.update(cx, |input, cx| {
+                        input.set_text("two", window, cx);
+                    });
+                });
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let filtered = panel_text(&results, cx);
+        assert!(filtered.starts_with("Search \"ab\""), "{filtered}");
+        assert!(filtered.contains("a.txt"), "{filtered}");
+        assert!(filtered.contains("ab two"), "{filtered}");
+        assert!(!filtered.contains("ab one"), "{filtered}");
+        assert!(!filtered.contains("b.txt"), "{filtered}");
+
+        // Navigating to the filtered hit still opens the exact byte range in a.txt.
+        send(window, command("IDM_SEARCH_GOTONEXTFOUND"), cx);
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 7..9);
+
+        // Match Case + Whole Word check on "THREE" / "two".
+        window
+            .update(cx, |_, window, cx| {
+                results.update(cx, |panel, cx| {
+                    panel.filter_match_case = true;
+                    panel.filter_input.update(cx, |input, cx| {
+                        input.set_text("three", window, cx);
+                    });
+                });
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let case_miss = panel_text(&results, cx);
+        assert!(!case_miss.contains("ab THREE"), "{case_miss}");
+        assert!(!case_miss.contains("a.txt"), "{case_miss}");
+
+        window
+            .update(cx, |_, window, cx| {
+                results.update(cx, |panel, cx| {
+                    panel.filter_match_case = false;
+                    panel.filter_whole_word = true;
+                    panel.filter_input.update(cx, |input, cx| {
+                        input.set_text("cab", window, cx);
+                    });
+                });
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let word_hit = panel_text(&results, cx);
+        assert!(word_hit.contains("cab ab"), "{word_hit}");
+
+        // Clear restores all lines.
+        window
+            .update(cx, |_, window, cx| {
+                results.update(cx, |panel, cx| {
+                    panel.clear_filter(window, cx);
+                });
+            })
+            .expect("window");
+        cx.run_until_parked();
+        assert_eq!(panel_text(&results, cx), full_text);
+    }
+
+    #[gpui::test]
+    async fn copy_copy_lines_and_copy_pathnames_respect_folds_and_filters(cx: &mut TestAppContext) {
+        let (window, workspace, _editor, folder) = open(b"ab one\nab two\n", cx).await;
+        let folder_path = folder.path().canonicalize().expect("canonical");
+        let file_a = folder_path.join("a.txt");
+        let file_b = folder_path.join("b.txt");
+        std::fs::write(&file_b, b"ab beta\n").expect("write");
+        let open_task = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_abs_path(file_b.clone(), Default::default(), window, cx)
+                })
+            })
+            .expect("window");
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if open_task.is_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        open_task.await.expect("opened");
+
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query("ab", cx);
+        in_find_window(FindAllOpened, cx);
+
+        let results = panel(&workspace, cx);
+        // Fold all file sections: only search header + file headers remain visible, hits are collapsed.
+        window
+            .update(cx, |_, window, cx| {
+                results.update(cx, |panel, cx| {
+                    panel.fold_all(window, cx);
+                    panel.select_all(window, cx);
+                    panel.copy_visible(cx);
+                });
+            })
+            .expect("window");
+        let copied_folded = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        assert!(copied_folded.contains("a.txt (2 hits)"), "{copied_folded}");
+        assert!(copied_folded.contains("b.txt (1 hit)"), "{copied_folded}");
+        assert!(
+            !copied_folded.contains("\tLine 1:"),
+            "collapsed hits skipped: {copied_folded}"
+        );
+
+        // Unfold all, then Copy Lines over the whole selection strips "\tLine N: ".
+        window
+            .update(cx, |_, window, cx| {
+                results.update(cx, |panel, cx| {
+                    panel.unfold_all(window, cx);
+                    panel.select_all(window, cx);
+                    panel.copy_lines(cx);
+                });
+            })
+            .expect("window");
+        let copied_lines = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        assert_eq!(copied_lines, "ab one\nab two\nab beta\n");
+
+        // Filter to "beta" -> only b.txt matches; Copy Pathnames (with empty selection) copies only b.txt.
+        window
+            .update(cx, |_, window, cx| {
+                results.update(cx, |panel, cx| {
+                    panel.filter_input.update(cx, |input, cx| {
+                        input.set_text("beta", window, cx);
+                    });
+                });
+            })
+            .expect("window");
+        cx.run_until_parked();
+        window
+            .update(cx, |_, _, cx| {
+                results.update(cx, |panel, cx| {
+                    panel.copy_pathnames(cx);
+                });
+            })
+            .expect("window");
+        let filtered_paths = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        assert_eq!(filtered_paths, file_b.to_string_lossy());
+
+        // Clear filter and Copy Pathnames with no selection -> both unique paths in order.
+        window
+            .update(cx, |_, window, cx| {
+                results.update(cx, |panel, cx| {
+                    panel.clear_filter(window, cx);
+                    panel.copy_pathnames(cx);
+                });
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let all_paths = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        let expected_paths = format!("{}\n{}", file_a.to_string_lossy(), file_b.to_string_lossy());
+        assert_eq!(all_paths, expected_paths);
     }
 }
