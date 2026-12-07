@@ -768,12 +768,19 @@ fn is_word_char(c: char) -> bool {
 }
 
 fn matches_word_boundaries(haystack: &str, needle: &str) -> bool {
-    for (idx, _) in haystack.match_indices(needle) {
+    if needle.is_empty() {
+        return true;
+    }
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let idx = start + rel;
         let prev = haystack[..idx].chars().next_back();
         let next = haystack[idx + needle.len()..].chars().next();
         if !prev.is_some_and(is_word_char) && !next.is_some_and(is_word_char) {
             return true;
         }
+        let step = haystack[idx..].chars().next().map_or(1, char::len_utf8);
+        start = idx + step;
     }
     false
 }
@@ -2310,5 +2317,12 @@ mod tests {
             .and_then(|item| item.text())
             .unwrap_or_default();
         assert_eq!(after_empty, "ab one\n\tLine 2: ab");
+    }
+
+    #[test]
+    fn matches_word_boundaries_handles_overlapping_hyphenated_needle() {
+        assert!(super::matches_word_boundaries("xa-a-a", "a-a"));
+        assert!(!super::matches_word_boundaries("xa-ab", "a-a"));
+        assert!(super::matches_word_boundaries("foo", ""));
     }
 }

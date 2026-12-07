@@ -224,21 +224,20 @@ QueueProcessNext(g) ==
        /\ pending' = pending - 1
        /\ UNCHANGED <<queueState, queueGen, nextQueueGen, activeQueueTasks, pendingQueueGuards>>
      ELSE
-       \* Queue drained cleanly and disarmed QueueGuard
+       \* Queue drained cleanly; under FixQueueGuardGen, QueueGuard is disarmed.
        /\ queueState' = "idle"
        /\ activeQueueTasks' = activeQueueTasks \ {g}
-       /\ UNCHANGED <<queueGen, nextQueueGen, pending, pendingQueueGuards>>
+       /\ pendingQueueGuards' = IF FixQueueGuardGen THEN pendingQueueGuards ELSE pendingQueueGuards \cup {g}
+       /\ UNCHANGED <<queueGen, nextQueueGen, pending>>
   /\ UNCHANGED <<windowOpen, tabOpen, fileExists,
                  monState, monGen, nextMonGen, priorCap, capability, activeMonTasks, reloadingTasks, staleTaskActed>>
 
-(* Task g cancelled/dropped early, scheduling a deferred QueueGuard::drop on AsyncApp *)
+(* Task g cancelled/dropped early, retaining queueState until deferred QueueGuard::drop runs on AsyncApp *)
 QueueTaskDroppedEarly(g) ==
   /\ g \in activeQueueTasks
   /\ activeQueueTasks' = activeQueueTasks \ {g}
-  /\ queueState' = "idle"
-  /\ pending' = 0
   /\ pendingQueueGuards' = pendingQueueGuards \cup {g}
-  /\ UNCHANGED <<queueGen, nextQueueGen,
+  /\ UNCHANGED <<queueState, pending, queueGen, nextQueueGen,
                  windowOpen, tabOpen, fileExists,
                  monState, monGen, nextMonGen, priorCap, capability, activeMonTasks, reloadingTasks, staleTaskActed>>
 
@@ -280,7 +279,7 @@ NoStuckReadOnlyCapability ==
 NoStaleMonitorTask == ~staleTaskActed
 
 QueueMatchesWorker ==
-  /\ (queueState = "running") => (queueGen \in activeQueueTasks)
+  /\ (queueState = "running") => (queueGen \in (activeQueueTasks \cup pendingQueueGuards))
   /\ (activeQueueTasks # {}) => (queueState = "running")
   /\ (queueState = "idle") => (pending = 0)
 

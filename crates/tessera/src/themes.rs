@@ -257,24 +257,25 @@ fn upgrade_stylers_from_model_with(root: &Root, before_write: impl FnOnce()) {
     before_write();
     let backup_name = format!("{STYLERS}.bak-{date}");
     let backup_rel = Path::new(&backup_name);
-    let created_backup_stamp = match root.seed_private(backup_rel, &user_bytes) {
-        Ok(door::Seeded::Written) => root
-            .read_with_stamp(backup_rel, MAX_FILE_BYTES)
-            .ok()
-            .and_then(|(bytes, stamp)| (bytes == user_bytes).then_some(stamp)),
-        Ok(door::Seeded::Kept) => None,
+    match root.seed_private(backup_rel, &user_bytes) {
+        Ok(door::Seeded::Written) => {}
+        Ok(door::Seeded::Kept) => {
+            if let Err(error) = root.file_stamp(backup_rel) {
+                log::error!(
+                    "stylers.xml backup path is invalid ({error}); leaving stylers.xml untouched"
+                );
+                return;
+            }
+        }
         Err(error) => {
             log::error!("stylers.xml backup failed ({error}); leaving stylers.xml untouched");
             return;
         }
-    };
+    }
     match root.write_observed(stylers, merged.as_bytes(), stamp) {
         Ok(true) => prune_old_stylers_backups(root, &backup_name),
         Ok(false) => {
             log::warn!("stylers.xml changed concurrently; preserving newer save");
-            if let Some(created_stamp) = created_backup_stamp {
-                let _ = root.remove_observed(backup_rel, created_stamp);
-            }
         }
         Err(error) => {
             log::error!("stylers.xml merge write failed ({error}); leaving stylers.xml untouched");
@@ -1835,9 +1836,48 @@ pub(crate) mod tests {
             "concurrent save must not be overwritten"
         );
         let date = local_yyyymmdd().expect("local date");
-        assert!(
-            !folder.join(format!("stylers.xml.bak-{date}")).exists(),
-            "stale backup must be removed when merge aborts"
+        assert_eq!(
+            std::fs::read_to_string(folder.join(format!("stylers.xml.bak-{date}")))
+                .expect("daily backup kept intact"),
+            old,
+            "daily backup must remain intact instead of risking deletion of a winner's backup"
+        );
+    }
+
+    #[test]
+    fn upgrade_stylers_from_model_refuses_non_regular_backup_path() {
+        let (_dir, folder, root) = settings_root();
+        let old = concat!(
+            "<NotepadPlus modelDate=\"20200101\">\n",
+            "  <LexerStyles/>\n",
+            "  <GlobalStyles/>\n",
+            "</NotepadPlus>\n",
+        );
+        let date = local_yyyymmdd().expect("local date");
+        let backup_path = folder.join(format!("stylers.xml.bak-{date}"));
+        std::fs::write(folder.join("stylers.xml"), old).expect("write old stylers");
+
+        // Directory at the daily backup path must cause upgrade to abort without modifying stylers.xml.
+        std::fs::create_dir(&backup_path).expect("create dir at backup path");
+        upgrade_stylers_from_model_with(&root, || {});
+        assert_eq!(
+            std::fs::read_to_string(folder.join("stylers.xml")).expect("read stylers"),
+            old
+        );
+        std::fs::remove_dir(&backup_path).expect("remove dir");
+
+        // Symlink at the daily backup path must also cause upgrade to abort without modifying stylers.xml.
+        let target = folder.join("elsewhere.xml");
+        std::fs::write(&target, "secret").expect("write symlink target");
+        std::os::unix::fs::symlink(&target, &backup_path).expect("create symlink");
+        upgrade_stylers_from_model_with(&root, || {});
+        assert_eq!(
+            std::fs::read_to_string(folder.join("stylers.xml")).expect("read stylers"),
+            old
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).expect("symlink target untouched"),
+            "secret"
         );
     }
 

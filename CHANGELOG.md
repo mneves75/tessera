@@ -24,7 +24,8 @@ security remediation release built on **Zed v1.31.0** and **Rust 1.100.0**.
 - **Stylers XML merge OOM & linear assembly (`crates/npp_core/src/formats/stylers.rs`,
   `crates/tessera/src/themes.rs`):** Capped extracted indentation slices (`MAX_INDENT_BYTES = 64`),
   enforced `MAX_FILE_BYTES` incrementally during merge, replaced quadratic `replace_range` edits
-  with single-pass assembly, and wrote `stylers.xml.bak-<YYYYMMDD>` via `root.write_private`.
+  with single-pass assembly, and seeded `stylers.xml.bak-<YYYYMMDD>` via `root.seed_private` with
+  revision-bound `root.write_observed`.
 - **Additional hardening:** Added `--ignore-scripts` to CI `everystate` install, wrapped
   `tessera_submit_front_document_intent` FFI entrypoint in `catch_unwind`, enforced `svg.at_limit()`
   inside `draw_code_box`, and guarded `npp_core::sort::sort_key` against `Columns.from > Columns.to`

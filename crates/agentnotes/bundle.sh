@@ -110,11 +110,13 @@ for sub in deps build incremental .fingerprint examples; do
 done
 check_private_file "$CARGO_TARGET_DIR/release/agentnotes"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+# CFBundleShortVersionString must be up to three period-separated integers (strip any -beta.N suffix).
+short_version="${version%%-*}"
 build_number="$(git rev-list --count HEAD 2>/dev/null || print 1)"
 
 # Fonts, themes and keymaps are embedded in the binary through Zed's assets.
 cp "$CARGO_TARGET_DIR/release/agentnotes" "$staging/Contents/MacOS/AgentNotes"
-sed -e "s/@@SHORT_VERSION@@/$version/" -e "s/@@BUILD_NUMBER@@/$build_number/" \
+sed -e "s/@@SHORT_VERSION@@/$short_version/" -e "s/@@BUILD_NUMBER@@/$build_number/" \
 	"$crate/Info.plist.in" > "$staging/Contents/Info.plist"
 plutil -lint -s "$staging/Contents/Info.plist"
 printf 'APPL????' > "$staging/Contents/PkgInfo"

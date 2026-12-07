@@ -53,7 +53,12 @@ pub fn apply_transform(input: &str, transform: TextTransform) -> String {
             join_preserving_nl(&kept, trailing_nl)
         }
         TextTransform::TrimTrailingSpaces => {
-            transform_text(input, TransformOp::StripTrailingWhitespace)
+            let trailing_nl = input.ends_with('\n');
+            let trimmed: Vec<&str> = input
+                .lines()
+                .map(|line| line.trim_end_matches([' ', '\t']))
+                .collect();
+            join_preserving_nl(&trimmed, trailing_nl)
         }
         TextTransform::JoinLines => input
             .lines()
@@ -212,6 +217,14 @@ mod tests {
         assert_eq!(
             apply_transform("“oi” ‘x’", TextTransform::CurlyToStraightQuotes),
             "\"oi\" 'x'"
+        );
+        assert_eq!(
+            apply_transform(" \n", TextTransform::TrimTrailingSpaces),
+            ""
+        );
+        assert_eq!(
+            apply_transform("a \n \t\n", TextTransform::TrimTrailingSpaces),
+            "a\n\n"
         );
     }
 

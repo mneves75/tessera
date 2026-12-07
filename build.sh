@@ -176,6 +176,8 @@ else:
 ')"
 lilex="${zed_assets_manifest:h:h:h}/assets/fonts/lilex"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+# CFBundleShortVersionString must be up to three period-separated integers (strip any -beta.N suffix).
+short_version="${version%%-*}"
 build_number="$(git rev-list --count HEAD 2>/dev/null || print 1)"
 
 cp "$binary" "$staging/Contents/MacOS/Tessera"
@@ -197,7 +199,7 @@ xcrun actool "$repo/apple/AppIcon.icon" \
 	--minimum-deployment-target 12.0 \
 	--platform macosx \
 	--output-partial-info-plist "$main_intents_work/icon-info.plist" >/dev/null
-sed -e "s/@@SHORT_VERSION@@/$version/" -e "s/@@BUILD_NUMBER@@/$build_number/" \
+sed -e "s/@@SHORT_VERSION@@/$short_version/" -e "s/@@BUILD_NUMBER@@/$build_number/" \
 	Info.plist.in > "$staging/Contents/Info.plist"
 printf 'APPL????' > "$staging/Contents/PkgInfo"
 # Register BCP-47 .lproj stubs for shipped localizations so macOS knows supported UI languages
@@ -218,7 +220,7 @@ xattr -cr "$staging"
 # The Quick Look preview and the App Intents extension (MAC-QL-1, MAC-INT-1/2), built with swiftc
 # and signed with their sandbox entitlements; nothing registers them here.
 TESSERA_SIGN_ARGS="${(F)sign_args}" "$repo/tools/build_apple.sh" "$staging/Contents" \
-	"$version" "$build_number" "$apple_work" "$CARGO_TARGET_DIR/$profile/libshortcuts_text.a"
+	"$short_version" "$build_number" "$apple_work" "$CARGO_TARGET_DIR/$profile/libshortcuts_text.a"
 # A nested executable is signed before the bundle that seals it.
 codesign "${sign_args[@]}" "$staging/Contents/MacOS/tessera-cli"
 codesign "${sign_args[@]}" "$staging"
