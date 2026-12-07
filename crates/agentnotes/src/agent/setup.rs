@@ -429,17 +429,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn claude_is_withheld_on_macos_alone() {
-        assert_eq!(
-            WITHHELD.contains(&AgentId::Claude),
-            cfg!(target_os = "macos")
-        );
-        for agent in [AgentId::Codex, AgentId::Gemini, AgentId::Pi] {
-            assert!(!WITHHELD.contains(&agent), "{agent:?}");
-        }
-    }
-
-    #[test]
     fn the_shipped_backend_withholds_claude_on_macos() {
         let fake = http_client::FakeHttpClient::create(|_| async {
             Ok(http_client::Response::builder()

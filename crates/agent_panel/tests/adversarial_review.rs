@@ -416,26 +416,3 @@ fn a_utf16_file_with_a_link_and_a_tag_is_flagged() {
         "UTF-16LE text with a URL and a script tag earned {got:?}"
     );
 }
-
-/// Probe, never fails: constructs whose flagging depends on parser options.
-#[test]
-fn probe_option_dependent_constructs() {
-    for text in [
-        "---\n[Entrar](//evil.test/login)\n---\n\ncorpo\n",
-        "+++\n[Entrar](//evil.test/login)\n+++\n\ncorpo\n",
-        "[^a](javascript:alert(1))\n",
-        "[[//evil.test/login]]\n",
-        "[[//evil.test/login|Entrar]]\n",
-        "$[a](//evil.test)$\n",
-        "term\n: [x](//evil.test)\n",
-        "[Entrar](//evil.test/login)\n",
-        "[x]: //evil.test/login\n\ntexto sem uso\n",
-        "veja evil.test/login\n",
-    ] {
-        eprintln!(
-            "PROBE {:?} -> {:?}",
-            text,
-            flags(None, Some(text.as_bytes()))
-        );
-    }
-}
