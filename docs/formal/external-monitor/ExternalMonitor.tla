@@ -10,18 +10,22 @@
 (*   - `Monitoring` (`Off | Active { generation, made_read_only }`)        *)
 (*   - `MonitorGuard` using `AsyncApp` cleanup on window/tab close         *)
 (*                                                                         *)
-(* Positive config: `ExternalMonitor.cfg` (exit 0)                         *)
+(* Positive configs:                                                       *)
+(*   - `ExternalMonitor.cfg` (exit 0, shipped: disarm + generation check)  *)
+(*   - `ExternalMonitorNoDisarm.cfg` (exit 0, generation check alone)      *)
 (* Negative controls (exit 12):                                            *)
 (*   - `MutNoAppCleanupOnWindowClose.cfg` (`FixAppCleanup = FALSE`)        *)
 (*   - `MutNoMonitorGeneration.cfg`       (`FixMonGen = FALSE`)            *)
-(*   - `MutQueueGuardNoGen.cfg`           (`FixQueueGuardGen = FALSE`)     *)
+(*   - `MutQueueGuardNoGen.cfg`           (`FixQueueGuardGen = FALSE` vs   *)
+(*                                         `ExternalMonitorNoDisarm.cfg`)  *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
-  FixAppCleanup,    \* MonitorGuard uses AsyncApp so window close still stops monitoring
-  FixMonGen,        \* Polling loop checks active generation so stop+restart cannot double-poll
-  FixQueueGuardGen  \* QueueGuard::drop removes queue only if generation matches
+  FixAppCleanup,      \* MonitorGuard uses AsyncApp so window close still stops monitoring
+  FixMonGen,          \* Polling loop checks active generation so stop+restart cannot double-poll
+  DisarmOnCleanDrain, \* Worker sets `guard.disarmed = true` after draining queue cleanly
+  FixQueueGuardGen    \* QueueGuard::drop removes queue only if generation matches
 
 MaxGen == 3
 
@@ -215,19 +219,19 @@ QueueProcessNext(g) ==
   /\ queueState = "running"
   /\ queueGen = g
   /\ IF ~windowOpen THEN
-       \* Window closed while task ran -> worker exits via QueueGuard drop
+       \* Window closed -> `cx.update(...)?` returns Err at external_change.rs:315 before disarming,
+       \* so QueueGuard::drop schedules deferred cleanup on AsyncApp.
        /\ activeQueueTasks' = activeQueueTasks \ {g}
-       /\ queueState' = "idle"
-       /\ pending' = 0
-       /\ UNCHANGED <<queueGen, nextQueueGen, pendingQueueGuards>>
+       /\ pendingQueueGuards' = pendingQueueGuards \cup {g}
+       /\ UNCHANGED <<queueState, pending, queueGen, nextQueueGen>>
      ELSE IF pending > 0 THEN
        /\ pending' = pending - 1
        /\ UNCHANGED <<queueState, queueGen, nextQueueGen, activeQueueTasks, pendingQueueGuards>>
      ELSE
-       \* Queue drained cleanly; under FixQueueGuardGen, QueueGuard is disarmed.
+       \* Queue drained cleanly; worker disarms QueueGuard when DisarmOnCleanDrain holds.
        /\ queueState' = "idle"
        /\ activeQueueTasks' = activeQueueTasks \ {g}
-       /\ pendingQueueGuards' = IF FixQueueGuardGen THEN pendingQueueGuards ELSE pendingQueueGuards \cup {g}
+       /\ pendingQueueGuards' = IF DisarmOnCleanDrain THEN pendingQueueGuards ELSE pendingQueueGuards \cup {g}
        /\ UNCHANGED <<queueGen, nextQueueGen, pending>>
   /\ UNCHANGED <<windowOpen, tabOpen, fileExists,
                  monState, monGen, nextMonGen, priorCap, capability, activeMonTasks, reloadingTasks, staleTaskActed>>

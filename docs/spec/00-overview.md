@@ -52,7 +52,7 @@ Upgrades follow [16-upstream-tracking.md](16-upstream-tracking.md).
 
 Milestones M0–M9, macOS power tools (`docs/specs/bbedit-features/spec.md`), speed and audit
 hardening, Agents Notes and sandboxed ACP agents (`docs/specs/agentnotes/plan.md`), formal
-verification (96 TLA+ checks), property-testing suites, and security residual closure are all
+verification (97 TLA+ checks), property-testing suites, and security residual closure are all
 consolidated into **`1.0.0-beta.2`** on **Zed v1.31.0** ([15-roadmap.md](15-roadmap.md)). Counts
 from the generated docs:
 

@@ -58,7 +58,7 @@ security remediation release built on **Zed v1.31.0** and **Rust 1.100.0**.
 - **Document List:** Added right-click empty-area/header menu to toggle `Ext.` and `Path` columns.
 
 ### Formal Verification, Refactoring, Testing & CI
-- **TLA+ suite expanded 80 -> 96 checks (`docs/formal/check.sh`, `everystate 0.4.1`):** Formally
+- **TLA+ suite expanded 80 -> 97 checks (`docs/formal/check.sh`, `everystate 0.4.1`):** Formally
   closed `V9-1..V9-3` in `VaultMove.tla` and added 3 new explicit state machines (`close-rescue`,
   `external-monitor`, `macro-playback`) with Rust enums and RAII Drop guards (`ClosingGuard`,
   `BatchPhase`, `MonitorGuard`, `QueueGuard`, `RecorderPhase`/`PlaybackGuard`, `HandingOnGuard`,

@@ -255,23 +255,9 @@ fn upgrade_stylers_from_model_with(root: &Root, before_write: impl FnOnce()) {
         return;
     };
     before_write();
-    let backup_name = format!("{STYLERS}.bak-{date}");
-    let backup_rel = Path::new(&backup_name);
-    match root.seed_private(backup_rel, &user_bytes) {
-        Ok(door::Seeded::Written) => {}
-        Ok(door::Seeded::Kept) => {
-            if let Err(error) = root.file_stamp(backup_rel) {
-                log::error!(
-                    "stylers.xml backup path is invalid ({error}); leaving stylers.xml untouched"
-                );
-                return;
-            }
-        }
-        Err(error) => {
-            log::error!("stylers.xml backup failed ({error}); leaving stylers.xml untouched");
-            return;
-        }
-    }
+    let Some(backup_name) = ensure_stylers_backup(root, &date, &user_bytes) else {
+        return;
+    };
     match root.write_observed(stylers, merged.as_bytes(), stamp) {
         Ok(true) => prune_old_stylers_backups(root, &backup_name),
         Ok(false) => {
@@ -281,6 +267,47 @@ fn upgrade_stylers_from_model_with(root: &Root, before_write: impl FnOnce()) {
             log::error!("stylers.xml merge write failed ({error}); leaving stylers.xml untouched");
         }
     }
+}
+
+/// Seeds a private daily backup matching `user_bytes` before `stylers.xml` is replaced.
+/// Uses `stylers.xml.bak-YYYYMMDD` first; if an earlier same-day backup holds different bytes
+/// (e.g. from a superseded or aborted upgrade), falls back to a content-tagged daily name
+/// `stylers.xml.bak-YYYYMMDD-<fnv64>` so the bytes about to be replaced are always preserved
+/// without overwriting or deleting an earlier backup.
+fn ensure_stylers_backup(root: &Root, date: &str, user_bytes: &[u8]) -> Option<String> {
+    let primary = format!("{STYLERS}.bak-{date}");
+    let fallback = format!("{STYLERS}.bak-{date}-{:016x}", fnv1a_64(user_bytes));
+    for candidate in [primary, fallback] {
+        let rel = Path::new(&candidate);
+        match root.seed_private(rel, user_bytes) {
+            Ok(door::Seeded::Written) => return Some(candidate),
+            Ok(door::Seeded::Kept) => match root.read_with_stamp(rel, MAX_FILE_BYTES) {
+                Ok((existing, _)) if existing == user_bytes => return Some(candidate),
+                Ok(_) => continue,
+                Err(error) => {
+                    log::error!(
+                        "stylers.xml backup path is invalid ({error}); leaving stylers.xml untouched"
+                    );
+                    return None;
+                }
+            },
+            Err(error) => {
+                log::error!("stylers.xml backup failed ({error}); leaving stylers.xml untouched");
+                return None;
+            }
+        }
+    }
+    log::error!("stylers.xml backup collision; leaving stylers.xml untouched");
+    None
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
 }
 
 fn local_yyyymmdd() -> Option<String> {
@@ -303,8 +330,21 @@ fn local_yyyymmdd() -> Option<String> {
 
 fn is_stylers_backup_name(name: &str) -> bool {
     let prefix = "stylers.xml.bak-";
-    name.strip_prefix(prefix)
-        .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
+    let Some(rest) = name.strip_prefix(prefix) else {
+        return false;
+    };
+    if rest.len() == 8 {
+        return rest.bytes().all(|b| b.is_ascii_digit());
+    }
+    if rest.len() == 25 {
+        let (date, tag) = rest.split_at(8);
+        return date.bytes().all(|b| b.is_ascii_digit())
+            && tag.starts_with('-')
+            && tag[1..]
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    }
+    false
 }
 
 fn prune_old_stylers_backups(root: &Root, keep_name: &str) {
@@ -1920,6 +1960,62 @@ pub(crate) mod tests {
             std::fs::read_to_string(folder.join(&backup_rel)).expect("read backup"),
             existing_backup,
             "existing daily backup must never be overwritten or removed on abort"
+        );
+    }
+
+    #[test]
+    fn upgrade_stylers_from_model_backs_up_newer_revision_after_stale_backup() {
+        let (_dir, folder, root) = settings_root();
+        let rev_a = concat!(
+            "<NotepadPlus modelDate=\"20200101\">\n",
+            "  <LexerStyles/>\n",
+            "  <GlobalStyles>\n",
+            "    <WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"111111\" bgColor=\"222222\" />\n",
+            "  </GlobalStyles>\n",
+            "</NotepadPlus>\n",
+        );
+        let rev_b = concat!(
+            "<NotepadPlus modelDate=\"20200102\">\n",
+            "  <LexerStyles/>\n",
+            "  <GlobalStyles>\n",
+            "    <WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"333333\" bgColor=\"444444\" />\n",
+            "  </GlobalStyles>\n",
+            "</NotepadPlus>\n",
+        );
+        std::fs::write(folder.join("stylers.xml"), rev_a).expect("write rev A");
+
+        // Upgrade 1 reads rev A, pauses while user saves upgradeable rev B, then resumes:
+        // it seeds the daily backup with A and aborts write_observed without clobbering B.
+        upgrade_stylers_from_model_with(&root, || {
+            root.write(Path::new(STYLERS), rev_b.as_bytes())
+                .expect("save rev B");
+        });
+        assert_eq!(
+            std::fs::read_to_string(folder.join("stylers.xml")).expect("read rev B"),
+            rev_b
+        );
+
+        // Upgrade 2 runs the same day on rev B: it must NOT treat rev A's backup as rev B's,
+        // must back up rev B before replacing stylers.xml, and prune the stale rev A backup.
+        upgrade_stylers_from_model_with(&root, || {});
+        let upgraded = std::fs::read_to_string(folder.join("stylers.xml")).expect("read upgraded");
+        assert!(upgraded.contains("fgColor=\"333333\""), "rev B merged");
+        assert!(
+            upgraded.contains("modelDate=\"20260525\""),
+            "modelDate bumped"
+        );
+
+        let backups: Vec<String> = std::fs::read_dir(&folder)
+            .expect("list settings folder")
+            .filter_map(|e| e.ok())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| is_stylers_backup_name(name))
+            .collect();
+        assert_eq!(backups.len(), 1, "exactly one backup kept after upgrade");
+        assert_eq!(
+            std::fs::read_to_string(folder.join(&backups[0])).expect("read backup"),
+            rev_b,
+            "backup must hold the exact revision B bytes that were replaced"
         );
     }
 }

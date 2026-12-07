@@ -240,7 +240,7 @@ MoveFsFail ==
                  moveExcluded, addedB, snapPhase, snapExcl, leakedExcluded,
                  movedWhileBusy, priorUnsyncedB>>
 
-(* NoteMove::abort (`meta.rs` rollback on move failure)                    *)
+(* NoteMove::abort (`meta.rs:212-231` rollback on move failure)            *)
 MoveAbort ==
   /\ movePhase = "fsFailed"
   /\ IF FixRollback /\ addedB THEN
@@ -248,6 +248,21 @@ MoveAbort ==
        /\ durableExcl' = durableExcl \ {"B"}
      ELSE
        UNCHANGED <<excludeList, durableExcl>>
+  /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "none"
+  /\ moveOp' = "idle"
+  /\ movePhase' = "idle"
+  /\ moveExcluded' = FALSE
+  /\ addedB' = FALSE
+  /\ UNCHANGED <<slots, trashWasExcl, crashed, snapPhase, snapExcl, leakedExcluded, movedWhileBusy, priorUnsyncedB>>
+
+(* `meta.rs:224` calls `save_locked` (not `save_locked_durably`), so rollback can return Ok
+   with `excludeList` updated while folder fsync fails and `durableExcl` still retains "B". *)
+MoveAbortUnsynced ==
+  /\ AllowSyncFail
+  /\ movePhase = "fsFailed"
+  /\ FixRollback /\ addedB
+  /\ excludeList' = excludeList \ {"B"}
+  /\ UNCHANGED durableExcl
   /\ vaultLock' = IF Mut = "noLock" THEN vaultLock ELSE "none"
   /\ moveOp' = "idle"
   /\ movePhase' = "idle"
@@ -326,6 +341,7 @@ Next ==
   \/ MoveFsOk
   \/ MoveFsFail
   \/ MoveAbort
+  \/ MoveAbortUnsynced
   \/ MoveFinish
   \/ PowerCut
   \/ SnapBegin
@@ -344,11 +360,13 @@ ExcludedNeverInSnapshot == ~leakedExcluded
 RefusedRenameNeverExcludesOther ==
   (slots["B"] = "otherNote") => ("B" \notin excludeList)
 
-(* When a move is idle (without a crash or prior unsynced cover leaving "B" pre-listed)
-   and "B" is empty, no durable phantom exclusion remains at "B". *)
+(* When a move is idle without a crash (or prior unsynced cover leaving "B" pre-listed)
+   and "B" is empty, rollback removes "B" from the live exclusion list (`excludeList`);
+   if a power cut follows an unsynced rollback (`crashed = TRUE`), safe over-exclusion of
+   empty slot "B" may return from `durableExcl` without ever leaking `exclNote`. *)
 FailedMoveLeavesListClean ==
   (~crashed /\ ~priorUnsyncedB /\ movePhase = "idle" /\ slots["B"] = "none") =>
-    ("B" \notin durableExcl)
+    ("B" \notin excludeList)
 
 (* Whenever idle, the excluded note's current vault slot is covered by excludeList. *)
 ExcludedNoteStaysCovered ==

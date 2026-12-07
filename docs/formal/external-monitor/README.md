@@ -12,10 +12,11 @@ Observed (`everystate 0.4.1`, runner exit 0):
 
 | Config | Purpose | Exit | Distinct / generated | Violated |
 |---|---|---|---|---|
-| `ExternalMonitor.cfg` | `AsyncApp` monitor cleanup + generation-tagged monitor & queue guards | 0 | 1,924 / 8,850 | |
-| `MutNoAppCleanupOnWindowClose.cfg` | negative (as shipped): `AsyncWindowContext` fails on window close, leaving `Capability::Read` stuck | 12 | 32 / 41 | `NoStuckReadOnlyCapability` |
-| `MutNoMonitorGeneration.cfg` | negative (as shipped): stop+restart within 250 ms leaves superseded polling task active | 12 | 53 / 84 | `NoStaleMonitorTask` |
-| `MutQueueGuardNoGen.cfg` | negative (as shipped): `QueueGuard::drop` removes workspace entry without checking generation | 12 | 101 / 205 | `QueueMatchesWorker` |
+| `ExternalMonitor.cfg` | `AsyncApp` monitor cleanup + generation-tagged monitor & queue guards (shipped: disarms on clean drain) | 0 | | |
+| `ExternalMonitorNoDisarm.cfg` | defense-in-depth proof: `FixQueueGuardGen` alone preserves `QueueMatchesWorker` even without disarming on clean drain | 0 | | |
+| `MutNoAppCleanupOnWindowClose.cfg` | negative (as shipped): `AsyncWindowContext` fails on window close, leaving `Capability::Read` stuck | 12 | | `NoStuckReadOnlyCapability` |
+| `MutNoMonitorGeneration.cfg` | negative (as shipped): stop+restart within 250 ms leaves superseded polling task active | 12 | | `NoStaleMonitorTask` |
+| `MutQueueGuardNoGen.cfg` | negative vs `ExternalMonitorNoDisarm.cfg`: removes only `QueueGuard::drop` generation check | 12 | | `QueueMatchesWorker` |
 
 ## Invariants
 
