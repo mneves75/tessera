@@ -16,10 +16,10 @@ on **Zed v1.31.0** and **Rust 1.100.0**.
   and Task Toggle (`⌘⇧T`/`Ctrl+Shift+T`).
 - **Library & shortcut parity (`src/library.rs`, `src/ops.rs`, `src/routes.rs`, `src/app.rs`):**
   Added `DuplicarNota` (`⌘D`/`Ctrl+D`, descriptor-bound `Folder::read_at_most`/`Folder::create_like`
-  numbered `<stem> (cópia).md` with symlink/size refusal, `0600` permission preservation, and
-  pre-creation `NoteMove` agent exclusion carry-over), `CopiarLinkNota` (`agentnotes://abrir?nota=...`
-  round-trip verified), `CopiarCaminhoNota`, `FocarBuscaBiblioteca` (`⌘F`/`Ctrl+F`), and
-  `AlternarAgente` (`⌘L`/`Ctrl+L`).
+  numbered `<stem> (cópia).<ext>` preserving the source extension, with symlink/size refusal,
+  `0600` permission preservation, and pre-creation `NoteMove` agent exclusion carry-over),
+  `CopiarLinkNota` (`agentnotes://abrir?nota=...` round-trip verified), `CopiarCaminhoNota`,
+  `FocarBuscaBiblioteca` (`⌘F`/`Ctrl+F`), and `AlternarAgente` (`⌘L`/`Ctrl+L`).
 
 ### Agents Notes — Performance (Empirical Hillclimb, `--release` median of 7 runs)
 - **Keystroke vault-index storm eliminated (`crates/agentnotes/src/preview/view.rs`):** Stopped

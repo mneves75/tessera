@@ -888,6 +888,9 @@ fn entry_spelling(dir: &Path, name: &str) -> Result<Option<String>, ImportError>
         }
         Err(err) => return Err(refused(dir.join(name), err)),
     };
+    if target.file_type().is_symlink() || !target.is_dir() {
+        return Ok(None);
+    }
     let mut alias = None;
     for entry in fs::read_dir(dir).map_err(|err| refused(dir.to_path_buf(), err))? {
         let entry = entry.map_err(|err| refused(dir.to_path_buf(), err))?;
@@ -898,9 +901,11 @@ fn entry_spelling(dir: &Path, name: &str) -> Result<Option<String>, ImportError>
             return Ok(Some(entry_name));
         }
         if alias.is_none()
-            && entry
-                .metadata()
-                .is_ok_and(|found| found.dev() == target.dev() && found.ino() == target.ino())
+            && fs::symlink_metadata(entry.path()).is_ok_and(|found| {
+                !found.file_type().is_symlink()
+                    && found.dev() == target.dev()
+                    && found.ino() == target.ino()
+            })
         {
             alias = Some(entry_name);
         }
@@ -2645,5 +2650,21 @@ mod tests {
         assert_eq!(second.updated, 0);
         assert_eq!(second.conflicts, 0);
         assert_eq!(second.unchanged, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disk_spelling_never_descends_into_symlinked_folder() {
+        use std::os::unix::fs::symlink;
+
+        let vault = tempfile::tempdir().expect("vault");
+        let outside = tempfile::tempdir().expect("outside");
+        fs::create_dir(outside.path().join("SubReal")).expect("sub");
+        symlink(outside.path(), vault.path().join("Linked")).expect("ln -s");
+
+        let mut cache = HashMap::new();
+        // Must not follow `Linked` outside the vault to discover `SubReal`'s case spelling.
+        let spelled = disk_spelling(vault.path(), "Linked/subreal", &mut cache).expect("spell");
+        assert_eq!(spelled, "Linked/subreal");
     }
 }
