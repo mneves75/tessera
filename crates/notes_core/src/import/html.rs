@@ -6,6 +6,8 @@ use std::fmt::Write as _;
 use sha2::{Digest as _, Sha256};
 
 const MAX_NESTING_DEPTH: usize = 256;
+/// Maximum decoded size of an embedded `data:image/...;base64,...` image extracted to `i/` (16 MiB).
+const MAX_EXTRACTED_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 
 /// An image extracted from a `data:image/...;base64,...` URI during conversion.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -820,10 +822,18 @@ fn render_link(
 }
 
 fn is_unsafe_uri(uri: &str) -> bool {
-    let lower = uri.trim_start().to_ascii_lowercase();
-    lower.starts_with("javascript:")
-        || lower.starts_with("vbscript:")
-        || (lower.starts_with("data:") && !lower.starts_with("data:image/"))
+    // Strip ASCII control characters and leading whitespace before checking the scheme so
+    // `java\tscript:` or `java\nscript:` cannot bypass scheme filtering.
+    let normalized: String = uri
+        .bytes()
+        .filter(|b| !b.is_ascii_control())
+        .map(|b| (b as char).to_ascii_lowercase())
+        .collect();
+    let trimmed = normalized.trim_start();
+    trimmed.starts_with("javascript:")
+        || trimmed.starts_with("vbscript:")
+        || trimmed.starts_with("file:")
+        || trimmed.starts_with("data:")
 }
 
 fn render_image(attrs: &[(String, String)], ctx: &mut RenderCtx) -> String {
@@ -890,14 +900,18 @@ fn parse_data_image_uri(src: &str) -> Option<(&'static str, Vec<u8>)> {
 }
 
 fn decode_base64(input: &str) -> Option<Vec<u8>> {
-    let mut clean: Vec<u8> = Vec::with_capacity(input.len());
+    // Bound encoded length before allocating so an oversized `data:image/...;base64,...` payload
+    // cannot OOM or write files exceeding MAX_EXTRACTED_IMAGE_BYTES.
+    let max_encoded = (MAX_EXTRACTED_IMAGE_BYTES / 3) * 4 + 4;
+    let non_ws = input.bytes().filter(|b| !b.is_ascii_whitespace()).count();
+    if non_ws == 0 || non_ws > max_encoded || non_ws % 4 == 1 {
+        return None;
+    }
+    let mut clean: Vec<u8> = Vec::with_capacity(non_ws + 3);
     for byte in input.bytes() {
         if !byte.is_ascii_whitespace() {
             clean.push(byte);
         }
-    }
-    if clean.is_empty() || clean.len() % 4 == 1 {
-        return None;
     }
     while !clean.len().is_multiple_of(4) {
         clean.push(b'=');
@@ -1370,5 +1384,36 @@ mod tests {
         assert!(md.contains("fim"), "trailing text kept: {md}");
         assert!(!md.contains("LEAK_SCRIPT"), "script body leaked: {md}");
         assert!(!md.contains("</script>"), "closing script tag leaked: {md}");
+    }
+
+    #[test]
+    fn unsafe_uri_strips_control_chars_and_blocks_file_and_svg_data_links() {
+        let html = concat!(
+            "<p><a href=\"java&#x09;script:alert(1)\">tabjs</a> ",
+            "<a href=\"java&#x0a;script:alert(2)\">nljs</a> ",
+            "<a href=\"file:///etc/passwd\">local</a> ",
+            "<a href=\"data:image/svg+xml;base64,PHN2Zz4=\">svgdata</a> ",
+            "<a href=\"https://example.com/ok\">ok</a></p>",
+        );
+        let md = html_to_markdown(html, "").markdown;
+        assert!(!md.contains("script:"), "obfuscated js href leaked: {md}");
+        assert!(!md.contains("file://"), "file:// href leaked: {md}");
+        assert!(!md.contains("data:image/svg"), "svg data href leaked: {md}");
+        assert!(md.contains("tabjs"), "link text preserved: {md}");
+        assert!(
+            md.contains("[ok](https://example.com/ok)"),
+            "safe https kept: {md}"
+        );
+    }
+
+    #[test]
+    fn oversized_data_image_uri_is_rejected_without_extraction() {
+        // 22_400_000 base64 chars decode to ~16.8 MiB (> 16 MiB cap).
+        let mut src = String::from("data:image/png;base64,");
+        src.extend(std::iter::repeat_n('A', 22_400_000));
+        assert!(
+            parse_data_image_uri(&src).is_none(),
+            "oversized data:image URI must be refused"
+        );
     }
 }

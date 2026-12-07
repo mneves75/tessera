@@ -1,0 +1,328 @@
+//! MiaoYan `V4.12.0` Markdown formatting actions (`Helpers/TextFormatter.swift:49-380`,
+//! `Views/EditTextView.swift:384-415`): inline emphasis, links, inline/fenced code, blockquotes,
+//! and task checkbox toggling, applied in a single undoable editor transaction.
+
+use std::ops::Range;
+
+use editor::{Editor, MultiBufferOffset};
+use gpui::{Context, Window};
+
+/// Markdown formatting operations matching MiaoYan `V4.12.0` (`TextFormatter.swift`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkdownFormat {
+    /// `**text**` (`TextFormatter.swift:49-55`).
+    Bold,
+    /// `*text*` (`TextFormatter.swift:57-63`).
+    Italic,
+    /// `~~text~~` (`TextFormatter.swift:73-79`).
+    Strikethrough,
+    /// `` `text` `` (`TextFormatter.swift:323-336`).
+    InlineCode,
+    /// Fenced code block ```` ```\n...\n```\n ```` (`TextFormatter.swift:338-357`).
+    CodeBlock,
+    /// `[text]()` (`TextFormatter.swift:199-207`).
+    Link,
+    /// `> ` line prefix (`TextFormatter.swift:359-380`).
+    Blockquote,
+    /// `- [ ] ` / `- [x] ` line toggle (`TextFormatter.swift:221-241`).
+    ToggleTask,
+}
+
+/// Computes `(replace_range, replacement, new_selection)` in byte offsets for `range` inside
+/// `text`. Clamps invalid offsets safely to UTF-8 character boundaries.
+pub fn format_range(
+    text: &str,
+    range: Range<usize>,
+    kind: MarkdownFormat,
+) -> (Range<usize>, String, Range<usize>) {
+    let start = floor_char_boundary(text, range.start.min(text.len()));
+    let end = floor_char_boundary(text, range.end.min(text.len()).max(start));
+    match kind {
+        MarkdownFormat::Bold => toggle_wrap(text, start..end, "**"),
+        MarkdownFormat::Italic => toggle_wrap(text, start..end, "*"),
+        MarkdownFormat::Strikethrough => toggle_wrap(text, start..end, "~~"),
+        MarkdownFormat::InlineCode => toggle_wrap(text, start..end, "`"),
+        MarkdownFormat::Link => format_link(text, start..end),
+        MarkdownFormat::CodeBlock => format_code_block(text, start..end),
+        MarkdownFormat::Blockquote => format_blockquote(text, start..end),
+        MarkdownFormat::ToggleTask => format_toggle_task(text, start..end),
+    }
+}
+
+/// Applies `kind` to the primary selection of `editor` in a single undo step.
+/// Returns `false` if the editor is read-only or has no singleton buffer.
+pub fn apply_to_editor(
+    editor: &mut Editor,
+    kind: MarkdownFormat,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    if editor.read_only(cx) {
+        return false;
+    }
+    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+        return false;
+    };
+    let text = buffer.read(cx).text();
+    let display_snapshot = editor.display_snapshot(cx);
+    let sel = editor
+        .selections
+        .newest::<MultiBufferOffset>(&display_snapshot);
+    let (replace, replacement, new_sel) = format_range(&text, sel.start.0..sel.end.0, kind);
+    editor.transact(window, cx, |editor, window, cx| {
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(replace, replacement)], None, cx);
+        });
+        editor.change_selections(Default::default(), window, cx, |s| {
+            s.select_ranges([MultiBufferOffset(new_sel.start)..MultiBufferOffset(new_sel.end)]);
+        });
+    });
+    true
+}
+
+fn floor_char_boundary(s: &str, mut index: usize) -> usize {
+    index = index.min(s.len());
+    while index > 0 && !s.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn toggle_wrap(
+    text: &str,
+    range: Range<usize>,
+    delim: &str,
+) -> (Range<usize>, String, Range<usize>) {
+    let dlen = delim.len();
+    let selected = &text[range.clone()];
+    if !selected.is_empty()
+        && selected.len() >= 2 * dlen
+        && selected.starts_with(delim)
+        && selected.ends_with(delim)
+    {
+        let inner = &selected[dlen..selected.len() - dlen];
+        let new_end = range.start + inner.len();
+        return (range.clone(), inner.to_owned(), range.start..new_end);
+    }
+    if range.start >= dlen
+        && text.is_char_boundary(range.start - dlen)
+        && range.end + dlen <= text.len()
+        && text.is_char_boundary(range.end + dlen)
+        && &text[range.start - dlen..range.start] == delim
+        && &text[range.end..range.end + dlen] == delim
+    {
+        let outer = (range.start - dlen)..(range.end + dlen);
+        let new_start = outer.start;
+        let new_end = new_start + selected.len();
+        return (outer, selected.to_owned(), new_start..new_end);
+    }
+    let replacement = format!("{delim}{selected}{delim}");
+    let caret = if selected.is_empty() {
+        range.start + dlen
+    } else {
+        range.start + replacement.len()
+    };
+    let new_sel = if selected.is_empty() {
+        caret..caret
+    } else {
+        (range.start + dlen)..(range.start + dlen + selected.len())
+    };
+    (range, replacement, new_sel)
+}
+
+fn format_link(text: &str, range: Range<usize>) -> (Range<usize>, String, Range<usize>) {
+    let selected = &text[range.clone()];
+    let replacement = format!("[{selected}]()");
+    let caret = if selected.is_empty() {
+        range.start + 1
+    } else {
+        range.start + selected.len() + 3
+    };
+    (range, replacement, caret..caret)
+}
+
+fn format_code_block(text: &str, range: Range<usize>) -> (Range<usize>, String, Range<usize>) {
+    let selected = &text[range.clone()];
+    if selected.is_empty() {
+        let replacement = "```\n\n```\n".to_owned();
+        let caret = range.start + 4;
+        return (range, replacement, caret..caret);
+    }
+    let mut replacement = String::with_capacity(selected.len() + 10);
+    replacement.push_str("```\n");
+    replacement.push_str(selected);
+    if !selected.ends_with('\n') {
+        replacement.push('\n');
+    }
+    replacement.push_str("```\n");
+    // Place caret right after opening ``` so the user can type a language identifier.
+    let caret = range.start + 3;
+    (range, replacement, caret..caret)
+}
+
+fn line_span(text: &str, range: Range<usize>) -> Range<usize> {
+    let start = text[..range.start].rfind('\n').map_or(0, |idx| idx + 1);
+    let end_anchor =
+        if range.end > range.start && text.as_bytes().get(range.end - 1) == Some(&b'\n') {
+            range.end - 1
+        } else {
+            range.end
+        };
+    let end = text[end_anchor..]
+        .find('\n')
+        .map_or(text.len(), |off| end_anchor + off);
+    start..end
+}
+
+fn format_blockquote(text: &str, range: Range<usize>) -> (Range<usize>, String, Range<usize>) {
+    let span = line_span(text, range);
+    let slice = &text[span.clone()];
+    let lines: Vec<&str> = slice.split('\n').collect();
+    let all_quoted = !lines.is_empty()
+        && lines
+            .iter()
+            .all(|line| line.starts_with("> ") || *line == ">");
+    let updated: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            if all_quoted {
+                line.strip_prefix("> ")
+                    .or_else(|| line.strip_prefix('>'))
+                    .unwrap_or(line)
+                    .to_owned()
+            } else {
+                format!("> {line}")
+            }
+        })
+        .collect();
+    let replacement = updated.join("\n");
+    let new_end = span.start + replacement.len();
+    (span.clone(), replacement, span.start..new_end)
+}
+
+/// Finds the byte offset of the single mark character (` `, `x`, or `X`) inside a task list line
+/// (`"  - [x] a"`, `"1. [ ] b"`), matching `TextFormatter.swift:221-227`.
+fn task_box_offset(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    if matches!(bytes[i], b'-' | b'*' | b'+') {
+        i += 1;
+    } else if bytes[i].is_ascii_digit() {
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if !matches!(bytes.get(i), Some(b'.' | b')')) {
+            return None;
+        }
+        i += 1;
+    } else {
+        return None;
+    }
+    if bytes.get(i..i + 4) == Some(b" [ ]")
+        || bytes.get(i..i + 4) == Some(b" [x]")
+        || bytes.get(i..i + 4) == Some(b" [X]")
+    {
+        Some(i + 2)
+    } else {
+        None
+    }
+}
+
+fn format_toggle_task(text: &str, range: Range<usize>) -> (Range<usize>, String, Range<usize>) {
+    let span = line_span(text, range.clone());
+    let line = &text[span.clone()];
+    if let Some(rel_box) = task_box_offset(line) {
+        let abs = span.start + rel_box;
+        let replacement = if text.as_bytes()[abs] == b' ' {
+            "x".to_owned()
+        } else {
+            " ".to_owned()
+        };
+        return (abs..abs + 1, replacement, range);
+    }
+    let insert = "- [ ] ".to_owned();
+    let new_start = range.start + insert.len();
+    let new_end = range.end + insert.len();
+    (span.start..span.start, insert, new_start..new_end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn apply_str(text: &str, range: Range<usize>, kind: MarkdownFormat) -> (String, Range<usize>) {
+        let (rep, s, sel) = format_range(text, range, kind);
+        let mut out = text.to_owned();
+        out.replace_range(rep, &s);
+        (out, sel)
+    }
+
+    #[test]
+    fn inline_emphasis_wraps_and_toggles_off_with_utf8() {
+        let (bolded, sel) = apply_str(
+            "olá ação fim",
+            "olá ".len().."olá ação".len(),
+            MarkdownFormat::Bold,
+        );
+        assert_eq!(bolded, "olá **ação** fim");
+        assert_eq!(&bolded[sel.clone()], "ação");
+
+        // Running Bold again with the inner text still selected unwraps it cleanly.
+        let (unbolded, sel2) = apply_str(&bolded, sel, MarkdownFormat::Bold);
+        assert_eq!(unbolded, "olá ação fim");
+        assert_eq!(&unbolded[sel2], "ação");
+
+        // Empty selection inserts delimiters and centers caret inside.
+        let (empty, caret) = apply_str("ab", 1..1, MarkdownFormat::Italic);
+        assert_eq!(empty, "a**b");
+        assert_eq!(caret, 2..2);
+
+        let (strike, _) = apply_str("x", 0..1, MarkdownFormat::Strikethrough);
+        assert_eq!(strike, "~~x~~");
+        let (code, _) = apply_str("x", 0..1, MarkdownFormat::InlineCode);
+        assert_eq!(code, "`x`");
+    }
+
+    #[test]
+    fn link_and_code_block_place_caret_ergonomically() {
+        let (with_sel, caret) = apply_str("docs", 0..4, MarkdownFormat::Link);
+        assert_eq!(with_sel, "[docs]()");
+        assert_eq!(caret, 7..7);
+
+        let (empty_link, caret) = apply_str("", 0..0, MarkdownFormat::Link);
+        assert_eq!(empty_link, "[]()");
+        assert_eq!(caret, 1..1);
+
+        let (block, caret) = apply_str("let x = 1;", 0..10, MarkdownFormat::CodeBlock);
+        assert_eq!(block, "```\nlet x = 1;\n```\n");
+        assert_eq!(caret, 3..3);
+
+        let (empty_block, caret) = apply_str("", 0..0, MarkdownFormat::CodeBlock);
+        assert_eq!(empty_block, "```\n\n```\n");
+        assert_eq!(caret, 4..4);
+    }
+
+    #[test]
+    fn blockquote_and_task_toggle_lines() {
+        let (quoted, sel) = apply_str("um\ndois\ntrês", 0..7, MarkdownFormat::Blockquote);
+        assert_eq!(quoted, "> um\n> dois\ntrês");
+        let (unquoted, _) = apply_str(&quoted, sel, MarkdownFormat::Blockquote);
+        assert_eq!(unquoted, "um\ndois\ntrês");
+
+        let (added, sel) = apply_str("comprar café", 0..0, MarkdownFormat::ToggleTask);
+        assert_eq!(added, "- [ ] comprar café");
+        let (checked, sel2) = apply_str(&added, sel, MarkdownFormat::ToggleTask);
+        assert_eq!(checked, "- [x] comprar café");
+        let (unchecked, _) = apply_str(&checked, sel2, MarkdownFormat::ToggleTask);
+        assert_eq!(unchecked, "- [ ] comprar café");
+
+        let (numbered, _) = apply_str("  1. [ ] item", 4..4, MarkdownFormat::ToggleTask);
+        assert_eq!(numbered, "  1. [x] item");
+    }
+}

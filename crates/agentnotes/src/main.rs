@@ -10,6 +10,7 @@ mod app;
 mod cli;
 mod conflict;
 mod export;
+mod format;
 mod fs;
 mod library;
 mod ops;

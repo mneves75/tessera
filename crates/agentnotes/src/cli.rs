@@ -208,6 +208,12 @@ pub fn run_headless(command: Command, data_dir: &Path, out: &mut dyn Write) -> R
     match command {
         Command::Gui { .. } => Ok(()),
         Command::New { vault, title, text } => {
+            if (text.len() as u64) > crate::fs::MAX_NOTE_BYTES {
+                return Err(format!(
+                    "O texto da nota excede o limite de {} MiB.",
+                    crate::fs::MAX_NOTE_BYTES / (1024 * 1024)
+                ));
+            }
             let vault = resolve_vault(vault, data_dir)?;
             let path = ops::create_standalone(&vault, &title, text.as_bytes())?;
             writeln!(out, "{}", path.display()).map_err(|e| e.to_string())
@@ -269,7 +275,7 @@ pub fn run_headless(command: Command, data_dir: &Path, out: &mut dyn Write) -> R
                     std::process::id(),
                     uuid::Uuid::new_v4()
                 ));
-                std::fs::create_dir(&probe).map_err(|e| e.to_string())?;
+                run_workspace::create_private_dir(&probe).map_err(|e| e.to_string())?;
                 let result = Vault::open(&probe)
                     .map_err(|e| e.to_string())
                     .and_then(|tmp_vault| {
@@ -617,5 +623,25 @@ mod tests {
                 .expect("utf8")
                 .contains("Corpo da nota.")
         );
+    }
+
+    #[test]
+    fn new_command_rejects_oversized_text() {
+        let dir = tempfile::tempdir().expect("dir");
+        let vault = dir.path().join("vault");
+        std::fs::create_dir(&vault).expect("vault");
+        let huge = "a".repeat((crate::fs::MAX_NOTE_BYTES as usize) + 1);
+        let mut out = Vec::new();
+        let err = run_headless(
+            Command::New {
+                vault: Some(vault),
+                title: "Grande".into(),
+                text: huge,
+            },
+            dir.path(),
+            &mut out,
+        )
+        .expect_err("oversized note body must be rejected");
+        assert!(err.contains("limite"), "{err}");
     }
 }

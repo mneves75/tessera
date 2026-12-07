@@ -10,7 +10,10 @@ use gpui::{App, AppContext as _, Context, KeyBinding, PathPromptOptions, actions
 use settings::KeymapFile;
 use workspace::{AppState, OpenOptions, Workspace};
 
-use crate::library::{DesfazerOperacao, Library, MoverParaLixo, NovaNota, RenomearNota};
+use crate::library::{
+    DesfazerOperacao, DuplicarNota, FocarBuscaBiblioteca, Library, MoverParaLixo, NovaNota,
+    RenomearNota,
+};
 
 actions!(
     agentnotes,
@@ -33,6 +36,14 @@ actions!(
         Maiusculas,
         Minusculas,
         AspasTipograficas,
+        FormatarNegrito,
+        FormatarItalico,
+        FormatarRiscado,
+        FormatarCodigoInline,
+        FormatarBlocoCodigo,
+        FormatarLink,
+        FormatarCitacao,
+        AlternarTarefa,
         Sair
     ]
 );
@@ -173,6 +184,55 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
             run_text_tool(
                 workspace,
                 tessera_features::text_tools::TextTransform::StraightToCurlyQuotes,
+                window,
+                cx,
+            );
+        });
+        workspace.register_action(|workspace, _: &FormatarNegrito, window, cx| {
+            run_markdown_format(workspace, crate::format::MarkdownFormat::Bold, window, cx);
+        });
+        workspace.register_action(|workspace, _: &FormatarItalico, window, cx| {
+            run_markdown_format(workspace, crate::format::MarkdownFormat::Italic, window, cx);
+        });
+        workspace.register_action(|workspace, _: &FormatarRiscado, window, cx| {
+            run_markdown_format(
+                workspace,
+                crate::format::MarkdownFormat::Strikethrough,
+                window,
+                cx,
+            );
+        });
+        workspace.register_action(|workspace, _: &FormatarCodigoInline, window, cx| {
+            run_markdown_format(
+                workspace,
+                crate::format::MarkdownFormat::InlineCode,
+                window,
+                cx,
+            );
+        });
+        workspace.register_action(|workspace, _: &FormatarBlocoCodigo, window, cx| {
+            run_markdown_format(
+                workspace,
+                crate::format::MarkdownFormat::CodeBlock,
+                window,
+                cx,
+            );
+        });
+        workspace.register_action(|workspace, _: &FormatarLink, window, cx| {
+            run_markdown_format(workspace, crate::format::MarkdownFormat::Link, window, cx);
+        });
+        workspace.register_action(|workspace, _: &FormatarCitacao, window, cx| {
+            run_markdown_format(
+                workspace,
+                crate::format::MarkdownFormat::Blockquote,
+                window,
+                cx,
+            );
+        });
+        workspace.register_action(|workspace, _: &AlternarTarefa, window, cx| {
+            run_markdown_format(
+                workspace,
+                crate::format::MarkdownFormat::ToggleTask,
                 window,
                 cx,
             );
@@ -327,6 +387,28 @@ fn run_text_tool(
     }
 }
 
+fn run_markdown_format(
+    workspace: &mut Workspace,
+    kind: crate::format::MarkdownFormat,
+    window: &mut gpui::Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(editor) = workspace.active_item_as::<editor::Editor>(cx) else {
+        show_notice(workspace, "Abra uma nota para formatar.".to_owned(), cx);
+        return;
+    };
+    let applied = editor.update(cx, |editor, cx| {
+        crate::format::apply_to_editor(editor, kind, window, cx)
+    });
+    if !applied {
+        show_notice(
+            workspace,
+            "Esta nota está somente para leitura.".to_owned(),
+            cx,
+        );
+    }
+}
+
 /// A notice in the window's corner, in pt-BR, until dismissed.
 pub fn show_notice(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
     let id = workspace::notifications::NotificationId::named("agentnotes-aviso".into());
@@ -347,6 +429,7 @@ fn bind_keys(cx: &mut App) {
         slides,
         biblioteca,
         agente,
+        agente_alt,
         mapa,
         sumario,
         copias,
@@ -355,6 +438,16 @@ fn bind_keys(cx: &mut App) {
         nova,
         desfazer,
         lixo,
+        duplicar,
+        buscar_bib,
+        negrito,
+        italico,
+        riscado,
+        cod_inline,
+        cod_bloco,
+        link,
+        citacao,
+        tarefa,
     ] = if cfg!(target_os = "macos") {
         [
             "cmd-shift-o",
@@ -364,6 +457,7 @@ fn bind_keys(cx: &mut App) {
             "cmd-alt-p",
             "cmd-1",
             "cmd-2",
+            "cmd-l",
             "cmd-3",
             "cmd-4",
             "cmd-5",
@@ -372,6 +466,16 @@ fn bind_keys(cx: &mut App) {
             "cmd-n",
             "cmd-z",
             "cmd-backspace",
+            "cmd-d",
+            "cmd-f",
+            "cmd-b",
+            "cmd-i",
+            "cmd-shift-x",
+            "cmd-e",
+            "cmd-alt-c",
+            "cmd-k",
+            "cmd-shift-9",
+            "cmd-shift-t",
         ]
     } else {
         [
@@ -382,6 +486,7 @@ fn bind_keys(cx: &mut App) {
             "ctrl-alt-p",
             "ctrl-1",
             "ctrl-2",
+            "ctrl-l",
             "ctrl-3",
             "ctrl-4",
             "ctrl-5",
@@ -390,6 +495,16 @@ fn bind_keys(cx: &mut App) {
             "ctrl-n",
             "ctrl-z",
             "delete",
+            "ctrl-d",
+            "ctrl-f",
+            "ctrl-b",
+            "ctrl-i",
+            "ctrl-shift-x",
+            "ctrl-e",
+            "ctrl-alt-c",
+            "ctrl-k",
+            "ctrl-shift-9",
+            "ctrl-shift-t",
         ]
     };
     // In "Workspace", after Zed's keymap, so they win over Zed's bindings there (cmd-n is
@@ -402,6 +517,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(slides, AbrirSlides, None),
         KeyBinding::new(biblioteca, AlternarBiblioteca, None),
         KeyBinding::new(agente, AlternarAgente, None),
+        KeyBinding::new(agente_alt, AlternarAgente, None),
         KeyBinding::new(mapa, AlternarMapa, None),
         KeyBinding::new(sumario, tessera_features::outline::ToggleOutline, None),
         KeyBinding::new(
@@ -418,6 +534,16 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", menu::Confirm, Some("Biblioteca")),
         KeyBinding::new(desfazer, DesfazerOperacao, Some("Biblioteca")),
         KeyBinding::new(lixo, MoverParaLixo, Some("Biblioteca")),
+        KeyBinding::new(duplicar, DuplicarNota, Some("Biblioteca")),
+        KeyBinding::new(buscar_bib, FocarBuscaBiblioteca, Some("Biblioteca")),
+        KeyBinding::new(negrito, FormatarNegrito, Some("Editor")),
+        KeyBinding::new(italico, FormatarItalico, Some("Editor")),
+        KeyBinding::new(riscado, FormatarRiscado, Some("Editor")),
+        KeyBinding::new(cod_inline, FormatarCodigoInline, Some("Editor")),
+        KeyBinding::new(cod_bloco, FormatarBlocoCodigo, Some("Editor")),
+        KeyBinding::new(link, FormatarLink, Some("Editor")),
+        KeyBinding::new(citacao, FormatarCitacao, Some("Editor")),
+        KeyBinding::new(tarefa, AlternarTarefa, Some("Editor")),
         KeyBinding::new("right", crate::slides::ProximoSlide, Some("SlidesView")),
         KeyBinding::new("space", crate::slides::ProximoSlide, Some("SlidesView")),
         KeyBinding::new("down", crate::slides::ProximoSlide, Some("SlidesView")),

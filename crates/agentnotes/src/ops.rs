@@ -182,6 +182,62 @@ pub fn restore_version(fs: &NotesFs, path: &Path, bytes: &[u8]) -> Result<(), St
     Ok(())
 }
 
+/// Duplicates `from` in the same folder inside `vault` through `safe_save`
+/// (MiaoYan `V4.12.0` `Controllers/ViewController+Action.swift:549`), naming the copy
+/// `<stem> (cópia).md` or `<stem> (cópia N).md`. Refuses symlinks and oversized files.
+pub fn duplicate(fs: &NotesFs, vault: &Path, from: &Path) -> Result<PathBuf, String> {
+    let rel = in_vault(vault, from)?;
+    let parent_rel = Path::new(&rel).parent().unwrap_or_else(|| Path::new(""));
+    let folder = vault_folder(vault, parent_rel)?;
+    let source = folder.path().join(
+        from.file_name()
+            .ok_or_else(|| "A nota selecionada não tem nome válido.".to_owned())?,
+    );
+    let meta = source
+        .symlink_metadata()
+        .map_err(|error| format!("Não foi possível ler a nota: {error}"))?;
+    if !meta.file_type().is_file() {
+        return Err("Só é possível duplicar um arquivo regular.".to_owned());
+    }
+    let (bytes, _) = safe_save::read_bound_at_most(&source, crate::fs::MAX_NOTE_BYTES)
+        .map_err(|error| message(&error))?;
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(UNTITLED);
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty())
+        .unwrap_or(EXTENSION);
+
+    for attempt in 1..=100 {
+        let suffix = match attempt {
+            1 => format!(" (cópia).{ext}"),
+            n => format!(" (cópia {n}).{ext}"),
+        };
+        let max_stem = notes_core::MAX_NAME_BYTES.saturating_sub(suffix.len());
+        let mut trimmed_stem = stem;
+        while trimmed_stem.len() > max_stem {
+            let Some((idx, _)) = trimmed_stem.char_indices().next_back() else {
+                break;
+            };
+            trimmed_stem = &trimmed_stem[..idx];
+        }
+        let name = format!("{trimmed_stem}{suffix}");
+        if notes_core::check_name(&name).is_err() {
+            continue;
+        }
+        let dest = folder.path().join(name);
+        if let Some((path, binding)) = write_new(&dest, &bytes)? {
+            fs.rebind(None, &path, binding);
+            return Ok(path);
+        }
+    }
+    Err("Não há nome livre para duplicar a nota.".to_owned())
+}
+
 /// Renames the note at `from` in `vault` to the title `title` in the same folder, keeping its
 /// extension; `None` when the name is the same.
 pub fn rename(
@@ -1116,6 +1172,34 @@ mod tests {
         assert!(
             !vault.join("Fora.md").exists(),
             "outside file must not be moved into the vault"
+        );
+    }
+
+    #[gpui::test]
+    fn duplicate_creates_numbered_copies_and_refuses_symlinks(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().expect("dir");
+        let vault = dir.path().canonicalize().expect("real");
+        let note = vault.join("Café.md");
+        std::fs::write(&note, "# Café\nConteúdo.\n").expect("write");
+
+        let fs = fs(cx);
+        let first = duplicate(&fs, &vault, &note).expect("first copy");
+        assert_eq!(first, vault.join("Café (cópia).md"));
+        assert_eq!(
+            std::fs::read_to_string(&first).expect("read copy"),
+            "# Café\nConteúdo.\n"
+        );
+
+        let second = duplicate(&fs, &vault, &note).expect("second copy");
+        assert_eq!(second, vault.join("Café (cópia 2).md"));
+
+        let link = vault.join("Atalho.md");
+        symlink(&note, &link).expect("ln -s");
+        assert!(
+            duplicate(&fs, &vault, &link).is_err(),
+            "symlinked note must never be duplicated"
         );
     }
 }

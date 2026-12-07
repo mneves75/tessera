@@ -34,6 +34,10 @@ actions!(
     [
         NovaNota,
         RenomearNota,
+        DuplicarNota,
+        CopiarLinkNota,
+        CopiarCaminhoNota,
+        FocarBuscaBiblioteca,
         FixarNota,
         ExcluirDosAgentes,
         MoverParaLixo,
@@ -515,6 +519,67 @@ impl Library {
         }
     }
 
+    /// Duplicates the selected note in the same folder via `safe_save`, opening the copy
+    /// (MiaoYan `V4.12.0` `Controllers/ViewController+Action.swift:549`).
+    pub fn duplicate_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.trash.is_some() {
+            return;
+        }
+        let Some(path) = self
+            .selected
+            .as_deref()
+            .and_then(|path| self.absolute(path))
+        else {
+            return;
+        };
+        self.perform(Some(path.clone()), window, cx, move |fs, vault| {
+            let created = ops::duplicate(fs, vault, &path)?;
+            Ok(Done {
+                undo: Some(ops::Undo::Created(created.clone())),
+                changed: vec![created.clone()],
+                open: Some(created),
+                ..Done::default()
+            })
+        });
+    }
+
+    /// Copies an `agentnotes://abrir?nota=...` deep link for the selected note
+    /// (MiaoYan `V4.12.0` `Controllers/ViewController+Action.swift:612`).
+    pub fn copy_selected_link(&mut self, cx: &mut Context<Self>) {
+        if self.trash.is_some() {
+            return;
+        }
+        let Some(rel) = self.selected.as_deref() else {
+            return;
+        };
+        let Some(link) = crate::routes::note_link(rel) else {
+            self.notice("Não foi possível gerar link para esta nota.".to_owned(), cx);
+            return;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+        self.notice("Link da nota copiado.".to_owned(), cx);
+    }
+
+    /// Copies the selected note's absolute path to the clipboard
+    /// (MiaoYan `V4.12.0` `Controllers/ViewController+Action.swift:655`).
+    pub fn copy_selected_path(&mut self, cx: &mut Context<Self>) {
+        if self.trash.is_some() {
+            return;
+        }
+        let Some(path) = self.selected.as_deref().and_then(|rel| self.absolute(rel)) else {
+            return;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            path.to_string_lossy().into_owned(),
+        ));
+        self.notice("Caminho da nota copiado.".to_owned(), cx);
+    }
+
+    /// Focuses the library search box.
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.search.focus_handle(cx), cx);
+    }
+
     /// Moves the selected note to the vault's Trash; its edits are saved first.
     pub fn trash_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.trash.is_some() {
@@ -839,9 +904,13 @@ impl Library {
             menu.context(focus)
                 .action("Nova nota", Box::new(NovaNota))
                 .action("Renomear", Box::new(RenomearNota))
+                .action("Duplicar", Box::new(DuplicarNota))
                 .action(pin, Box::new(FixarNota))
                 .action(exclude, Box::new(ExcluirDosAgentes))
                 .action("Histórico de versões", Box::new(crate::app::VerVersoes))
+                .separator()
+                .action("Copiar link da nota", Box::new(CopiarLinkNota))
+                .action("Copiar caminho", Box::new(CopiarCaminhoNota))
                 .separator()
                 .action("Mover para o Lixo", Box::new(MoverParaLixo))
                 .when(can_undo, |menu| {
@@ -1084,6 +1153,18 @@ impl Render for Library {
             }))
             .on_action(cx.listener(|this, _: &RenomearNota, window, cx| {
                 this.start_rename(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DuplicarNota, window, cx| {
+                this.duplicate_selected(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopiarLinkNota, _, cx| {
+                this.copy_selected_link(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopiarCaminhoNota, _, cx| {
+                this.copy_selected_path(cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocarBuscaBiblioteca, window, cx| {
+                this.focus_search(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FixarNota, _, cx| this.toggle_pin(cx)))
             .on_action(cx.listener(|this, _: &ExcluirDosAgentes, _, cx| this.toggle_excluded(cx)))

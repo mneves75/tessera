@@ -138,7 +138,8 @@ pub(crate) fn has_allow_acl_fd(descriptor: libc::c_int) -> io::Result<bool> {
         if size < 0 {
             let error = io::Error::last_os_error();
             match error.raw_os_error() {
-                Some(libc::ENODATA | libc::EOPNOTSUPP | libc::ENOTSUP) => {}
+                // On Linux `ENOTSUP` is an alias for `EOPNOTSUPP`.
+                Some(libc::ENODATA | libc::EOPNOTSUPP) => {}
                 _ => return Err(error),
             }
         }

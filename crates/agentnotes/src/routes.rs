@@ -172,6 +172,17 @@ pub fn apply(
     }
 }
 
+/// Builds an `agentnotes://abrir?nota=...` deep link for a vault-relative Markdown path,
+/// returning `None` if `rel_path` would be rejected by [`parse`].
+pub fn note_link(rel_path: &str) -> Option<String> {
+    note_path(rel_path).ok()?;
+    let mut url = url::Url::parse("agentnotes://abrir").ok()?;
+    url.query_pairs_mut().append_pair("nota", rel_path);
+    let link = url.to_string();
+    parse(&link).ok()?;
+    Some(link)
+}
+
 /// Parses and dispatches a raw `agentnotes://` URL to `workspace`, showing a pt-BR notice on error.
 pub fn open_link(
     link: &str,
@@ -450,5 +461,19 @@ mod tests {
         assert!(parse(&format!("agentnotes://nova?texto={fits}")).is_ok());
         let query = "q".repeat(MAX_QUERY + 1);
         assert!(parse(&format!("agentnotes://buscar?q={query}")).is_err());
+    }
+
+    #[test]
+    fn note_link_round_trips_and_rejects_escapes() {
+        let link = note_link("Projetos/Ação 2026.md").expect("valid link");
+        assert_eq!(
+            parse(&link),
+            Ok(Route::Abrir {
+                nota: PathBuf::from("Projetos/Ação 2026.md"),
+            })
+        );
+        assert!(note_link("../segredo.md").is_none());
+        assert!(note_link(".oculta.md").is_none());
+        assert!(note_link("texto.txt").is_none());
     }
 }
