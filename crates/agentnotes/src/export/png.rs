@@ -715,10 +715,17 @@ fn render_wrapped_segs(
                     cursor_x = x;
                     line_h = leading;
                 }
-                let math_y = svg.y + (size - *height * 0.75).max(0.0);
-                svg.draw_math_svg(cursor_x, math_y, *width, *height, view_box, inner);
-                cursor_x += *width + 3.0;
-                line_h = line_h.max(*height + 6.0);
+                let scale = if *width > max_w && *width > 0.0 {
+                    max_w / *width
+                } else {
+                    1.0
+                };
+                let draw_w = *width * scale;
+                let draw_h = *height * scale;
+                let math_y = svg.y + (size - draw_h * 0.75).max(0.0);
+                svg.draw_math_svg(cursor_x, math_y, draw_w, draw_h, view_box, inner);
+                cursor_x += draw_w + 3.0;
+                line_h = line_h.max(draw_h + 6.0);
             }
         }
     }
@@ -840,5 +847,28 @@ mod tests {
         let single_svg = render_svg(&single_md, "Long Line", None);
         assert!(single_svg.at_limit());
         assert!(single_svg.elements.matches("<text").count() < 600);
+    }
+
+    #[test]
+    fn wide_inline_math_scales_to_fit_png_canvas() {
+        let math = MathRenderer::start();
+        let terms: Vec<String> = (1..=30).map(|i| format!("x_{{{i}}}")).collect();
+        let md = format!("Formula: ${} = 0$.\n", terms.join(" + "));
+        let svg = render_svg(&md, "Wide Math", Some(&math));
+        let inner_svg = svg
+            .elements
+            .split("<svg ")
+            .nth(1)
+            .expect("embedded inline math <svg>");
+        let width: f32 = inner_svg
+            .split("width=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .and_then(|w| w.parse().ok())
+            .expect("inline math svg width");
+        assert!(
+            width <= CONTENT_WIDTH + 0.5,
+            "wide inline math width {width} exceeded canvas content width {CONTENT_WIDTH}"
+        );
     }
 }

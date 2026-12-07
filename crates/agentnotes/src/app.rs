@@ -295,8 +295,18 @@ fn open_rich_preview(
                 .detach_and_log_err(cx);
         });
         if let Some(editor) = bound_editor {
-            let handle = editor.focus_handle(cx);
-            window.focus(&handle, cx);
+            let target_pane = workspace.panes().iter().find_map(|pane| {
+                let ix = pane.read(cx).index_for_item(&editor)?;
+                Some((pane.clone(), ix))
+            });
+            if let Some((pane, ix)) = target_pane {
+                pane.update(cx, |pane, cx| {
+                    pane.activate_item(ix, true, true, window, cx);
+                });
+            } else {
+                let handle = editor.focus_handle(cx);
+                window.focus(&handle, cx);
+            }
         }
         return;
     }
@@ -2257,7 +2267,9 @@ pub(crate) mod tests {
             })
         }));
 
-        // Dispatching again while preview is active toggles it closed and keeps one pane.
+        // Dispatching again while preview is active toggles it closed, keeps one pane, and
+        // activates and focuses the bound editor.
+        let bound_id = opened.editor.entity_id();
         opened.cx.dispatch_action(AbrirPreVisualizacao);
         assert!(wait_until(&mut opened.cx, |cx| {
             opened.workspace.read_with(cx, |ws, cx| {
@@ -2268,7 +2280,21 @@ pub(crate) mod tests {
                             .next()
                             .is_none()
                     })
+                    && ws
+                        .active_item_as::<Editor>(cx)
+                        .is_some_and(|ed| ed.entity_id() == bound_id)
             })
         }));
+        let editor_focused = opened.cx.update(|window, cx| {
+            opened
+                .editor
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+        });
+        assert!(
+            editor_focused,
+            "bound editor should be focused after closing preview"
+        );
     }
 }

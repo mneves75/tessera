@@ -44,13 +44,29 @@ pub enum Command {
     },
 }
 
+/// macOS LaunchServices passes `-psn_<high>_<low>` as the leading argument when launching a `.app`
+/// bundle; never strip it on Linux or after a subcommand.
+fn is_macos_psn(arg: &std::ffi::OsStr) -> bool {
+    cfg!(target_os = "macos")
+        && arg.to_str().is_some_and(|s| {
+            let Some(rest) = s.strip_prefix("-psn_") else {
+                return false;
+            };
+            let Some((high, low)) = rest.split_once('_') else {
+                return false;
+            };
+            !high.is_empty()
+                && !low.is_empty()
+                && high.bytes().all(|b| b.is_ascii_digit())
+                && low.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
 /// Parses `argv` (excluding `argv[0]`).
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
-    // macOS LaunchServices can pass `-psn_0_<id>` when launching a `.app` bundle.
-    let args: Vec<OsString> = args
-        .into_iter()
-        .filter(|arg| !arg.to_str().is_some_and(|s| s.starts_with("-psn_")))
-        .collect();
+    let raw: Vec<OsString> = args.into_iter().collect();
+    let leading_psn = raw.iter().take_while(|arg| is_macos_psn(arg)).count();
+    let args = &raw[leading_psn..];
     let Some(first) = args.first().and_then(|s| s.to_str()) else {
         return Ok(Command::Gui {
             vault: None,
@@ -65,7 +81,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         "cat" => parse_cat(&args[1..]),
         "import-apple-notes" => parse_import(&args[1..]),
         _ => {
-            let (flag_vault, rest) = take_vault_flag(&args)?;
+            let (flag_vault, rest) = take_vault_flag(args)?;
             let mut routes = Vec::new();
             let mut paths = Vec::new();
             for arg in rest {
@@ -655,20 +671,59 @@ mod tests {
 
     #[test]
     fn ignores_macos_launchservices_psn_and_accepts_top_level_vault_flag() {
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(
+                parse(os(&["-psn_0_123456"])),
+                Ok(Command::Gui {
+                    vault: None,
+                    notes: Vec::new(),
+                    routes: Vec::new(),
+                })
+            );
+            assert_eq!(
+                parse(os(&["-psn_0_987654", "agentnotes://buscar?q=oi"])),
+                Ok(Command::Gui {
+                    vault: None,
+                    notes: Vec::new(),
+                    routes: vec!["agentnotes://buscar?q=oi".into()],
+                })
+            );
+            // Non-PSN `-psn_*` strings are not stripped.
+            assert_eq!(
+                parse(os(&["-psn_notes"])),
+                Ok(Command::Gui {
+                    vault: Some(PathBuf::from("-psn_notes")),
+                    notes: Vec::new(),
+                    routes: Vec::new(),
+                })
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(
+                parse(os(&["-psn_0_123456"])),
+                Ok(Command::Gui {
+                    vault: Some(PathBuf::from("-psn_0_123456")),
+                    notes: Vec::new(),
+                    routes: Vec::new(),
+                })
+            );
+        }
+        // Subcommand arguments matching `-psn_0_<digits>` are always preserved on every OS.
         assert_eq!(
-            parse(os(&["-psn_0_123456"])),
-            Ok(Command::Gui {
+            parse(os(&["search", "-psn_0_123456"])),
+            Ok(Command::Search {
                 vault: None,
-                notes: Vec::new(),
-                routes: Vec::new(),
+                query: "-psn_0_123456".into(),
             })
         );
         assert_eq!(
-            parse(os(&["-psn_0_987654", "agentnotes://buscar?q=oi"])),
-            Ok(Command::Gui {
+            parse(os(&["new", "--title", "Nota", "--text", "-psn_0_123456"])),
+            Ok(Command::New {
                 vault: None,
-                notes: Vec::new(),
-                routes: vec!["agentnotes://buscar?q=oi".into()],
+                title: "Nota".into(),
+                text: "-psn_0_123456".into(),
             })
         );
         assert_eq!(
