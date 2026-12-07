@@ -817,20 +817,24 @@ fn render_link(
     } else {
         label
     };
-    let safe_href = href.replace(' ', "%20").replace(')', "%29");
+    let safe_href = href
+        .replace(' ', "%20")
+        .replace(')', "%29")
+        .replace('<', "%3C")
+        .replace('>', "%3E");
     format!("[{display}]({safe_href})")
 }
 
 fn is_unsafe_uri(uri: &str) -> bool {
-    // Strip ASCII control characters, leading whitespace, and Markdown backslash escapes so
-    // `java\tscript:`, `java\nscript:`, `java\script:`, or HTML entity-obfuscated schemes cannot
-    // survive into Markdown links and be decoded later.
+    // Strip ASCII control characters, leading whitespace/CommonMark `<` destination delimiters,
+    // and Markdown backslash escapes so `java\tscript:`, `<javascript:...>`, `java\script:`, or
+    // HTML entity-obfuscated schemes cannot survive into Markdown links and be decoded later.
     let normalized: String = uri
         .bytes()
         .filter(|b| !b.is_ascii_control() && *b != b'\\')
         .map(|b| (b as char).to_ascii_lowercase())
         .collect();
-    let trimmed = normalized.trim_start();
+    let trimmed = normalized.trim_start().trim_start_matches('<').trim_start();
     if trimmed.starts_with("&#")
         || trimmed.contains("&colon;")
         || trimmed
@@ -873,7 +877,11 @@ fn render_image(attrs: &[(String, String)], ctx: &mut RenderCtx) -> String {
         return String::new();
     }
 
-    let safe_src = src.replace(' ', "%20").replace(')', "%29");
+    let safe_src = src
+        .replace(' ', "%20")
+        .replace(')', "%29")
+        .replace('<', "%3C")
+        .replace('>', "%3E");
     format!("![{alt}]({safe_src})")
 }
 
@@ -1440,6 +1448,7 @@ mod tests {
         // Backslash-escaped and entity-obfuscated unsafe schemes are refused while normal
         // query strings with `&` remain allowed.
         assert!(is_unsafe_uri("java\\script:alert(1)"));
+        assert!(is_unsafe_uri("<javascript:alert(1)>"));
         assert!(is_unsafe_uri("&#106;avascript:alert(1)"));
         assert!(is_unsafe_uri("java&#x73;cript:alert(1)"));
         assert!(is_unsafe_uri("javascript&colon;alert(1)"));

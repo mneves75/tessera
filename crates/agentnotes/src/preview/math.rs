@@ -161,16 +161,15 @@ impl MathRenderer {
     /// costs nothing.
     pub fn start() -> Self {
         let (jobs, inbox) = mpsc::channel();
+        let cache = Arc::new(Mutex::new(MathCache::default()));
+        let worker_cache = Arc::clone(&cache);
         let spawned = std::thread::Builder::new()
             .name("matematica".into())
-            .spawn(move || serve(inbox));
+            .spawn(move || serve(inbox, worker_cache));
         if let Err(error) = spawned {
             log::error!("o motor de fórmulas não pôde iniciar: {error}");
         }
-        Self {
-            jobs,
-            cache: Arc::new(Mutex::new(MathCache::default())),
-        }
+        Self { jobs, cache }
     }
 
     /// Renders `tex` (no `$` delimiters), as a display block or inline. Blocks the calling
@@ -265,13 +264,17 @@ fn gone() -> MathError {
     MathError::Engine("a linha do motor terminou".into())
 }
 
-fn serve(inbox: mpsc::Receiver<Job>) {
+fn serve(inbox: mpsc::Receiver<Job>, cache: Arc<Mutex<MathCache>>) {
     let mut engine: Option<Engine> = None;
     for job in inbox {
         if engine.is_none() {
             match Engine::new() {
                 Ok(started) => engine = Some(started),
                 Err(error) => {
+                    cache
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .invalidate();
                     reply(job, Err(error));
                     continue;
                 }
@@ -285,9 +288,14 @@ fn serve(inbox: mpsc::Receiver<Job>) {
             #[cfg(test)]
             Job::Script { code, .. } => running.script(code),
         };
-        // After a stop the heap may be half-built: the next formula gets a fresh engine.
+        // After a stop the heap may be half-built: invalidate the shared cache BEFORE replying
+        // so no earlier in-flight render can populate under the old generation, then reset.
         if matches!(result, Err(MathError::Limit | MathError::Engine(_))) {
             engine = None;
+            cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .invalidate();
         }
         reply(job, result);
     }

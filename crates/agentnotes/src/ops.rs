@@ -194,9 +194,6 @@ pub fn duplicate(fs: &NotesFs, vault: &Path, from: &Path) -> Result<Moved, Strin
     let file_name = from
         .file_name()
         .ok_or_else(|| "A nota selecionada não tem nome válido.".to_owned())?;
-    let (bytes, _) = folder
-        .read_at_most(file_name, crate::fs::MAX_NOTE_BYTES)
-        .map_err(|error| message(&error))?;
     let source_name = Path::new(file_name);
     let stem = source_name
         .file_stem()
@@ -235,8 +232,13 @@ pub fn duplicate(fs: &NotesFs, vault: &Path, from: &Path) -> Result<Moved, Strin
         } else {
             format!("{}/{name}", parent_rel.to_string_lossy())
         };
+        // Acquire the vault exclusion lock BEFORE reading source bytes so no concurrent rename can
+        // move the exclusion off `rel` between read and publication.
         let mut moving = NoteMove::begin(vault, &rel)
             .map_err(|error| format!("A nota não foi duplicada. {error}"))?;
+        let (bytes, _) = folder
+            .read_at_most(file_name, crate::fs::MAX_NOTE_BYTES)
+            .map_err(|error| message(&error))?;
         moving
             .cover(&dest_rel)
             .map_err(|error| format!("A nota não foi duplicada. {error}"))?;

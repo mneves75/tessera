@@ -289,9 +289,6 @@ impl NotePreviewView {
                 |this, editor_entity, event: &EditorEvent, window, cx| match event {
                     EditorEvent::BufferEdited => {
                         (this.doc, this.doc_snapshot) = parse_editor(editor_entity, cx);
-                        if this.math_cache.len() > MAX_VIEW_MATH_CACHE {
-                            this.math_cache.clear();
-                        }
                         cx.notify();
                     }
                     EditorEvent::Saved => {
@@ -605,52 +602,92 @@ impl NotePreviewView {
     }
 
     fn open_vault_target(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let mut resolved = self.vault.as_deref().and_then(|vault| {
+        let resolved = self.vault.as_deref().and_then(|vault| {
             self.index
                 .as_deref()
                 .and_then(|index| resolve_wikilink_path(index, vault, target))
         });
-        if resolved.is_none()
-            && let Some(vault_root) = self.vault.as_deref()
-            && let Ok(vault) = Vault::open(vault_root)
-            && let Ok(fresh) = Index::build(&vault)
-        {
-            resolved = resolve_wikilink_path(&fresh, vault_root, target);
-            self.backlinks = self
-                .note_rel_path
+        if resolved.is_some() {
+            self.open_resolved(resolved, target, window, cx);
+            return;
+        }
+        let Some(vault_root) = self.vault.clone() else {
+            self.open_resolved(None, target, window, cx);
+            return;
+        };
+        let target_owned = target.to_owned();
+        let rel_path = self.note_rel_path.clone();
+        let task = cx.background_executor().spawn(async move {
+            let vault = Vault::open(&vault_root).ok()?;
+            let fresh = Index::build(&vault).ok()?;
+            let resolved = resolve_wikilink_path(&fresh, &vault_root, &target_owned);
+            let backlinks = rel_path
                 .as_deref()
                 .map(|rel| find_backlinks(&fresh, rel))
                 .unwrap_or_default();
-            self.index = Some(Arc::new(fresh));
-        }
-        self.open_resolved(resolved, target, window, cx);
+            Some((Arc::new(fresh), backlinks, resolved))
+        });
+        let target_for_ui = target.to_owned();
+        self.index_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let built = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.index_task = None;
+                let resolved = if let Some((index, backlinks, resolved)) = built {
+                    this.index = Some(index);
+                    this.backlinks = backlinks;
+                    resolved
+                } else {
+                    None
+                };
+                this.open_resolved(resolved, &target_for_ui, window, cx);
+                cx.notify();
+            });
+        }));
     }
 
     fn open_markdown_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         let note_dir = self.note_dir();
-        let mut resolved = self.vault.as_deref().and_then(|vault| {
+        let resolved = self.vault.as_deref().and_then(|vault| {
             let index = self.index.as_deref()?;
             resolve_markdown_link_path(index, vault, note_dir.as_deref().unwrap_or(vault), url)
         });
-        if resolved.is_none()
-            && let Some(vault_root) = self.vault.as_deref()
-            && let Ok(vault) = Vault::open(vault_root)
-            && let Ok(fresh) = Index::build(&vault)
-        {
-            resolved = resolve_markdown_link_path(
-                &fresh,
-                vault_root,
-                note_dir.as_deref().unwrap_or(vault_root),
-                url,
-            );
-            self.backlinks = self
-                .note_rel_path
+        if resolved.is_some() {
+            self.open_resolved(resolved, url, window, cx);
+            return;
+        }
+        let Some(vault_root) = self.vault.clone() else {
+            self.open_resolved(None, url, window, cx);
+            return;
+        };
+        let url_owned = url.to_owned();
+        let rel_path = self.note_rel_path.clone();
+        let task = cx.background_executor().spawn(async move {
+            let vault = Vault::open(&vault_root).ok()?;
+            let fresh = Index::build(&vault).ok()?;
+            let base = note_dir.as_deref().unwrap_or(&vault_root);
+            let resolved = resolve_markdown_link_path(&fresh, &vault_root, base, &url_owned);
+            let backlinks = rel_path
                 .as_deref()
                 .map(|rel| find_backlinks(&fresh, rel))
                 .unwrap_or_default();
-            self.index = Some(Arc::new(fresh));
-        }
-        self.open_resolved(resolved, url, window, cx);
+            Some((Arc::new(fresh), backlinks, resolved))
+        });
+        let url_for_ui = url.to_owned();
+        self.index_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let built = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.index_task = None;
+                let resolved = if let Some((index, backlinks, resolved)) = built {
+                    this.index = Some(index);
+                    this.backlinks = backlinks;
+                    resolved
+                } else {
+                    None
+                };
+                this.open_resolved(resolved, &url_for_ui, window, cx);
+                cx.notify();
+            });
+        }));
     }
 
     fn open_resolved(
@@ -698,7 +735,7 @@ impl NotePreviewView {
                         rgb: fg_rgb,
                     };
                     if !self.math_cache.contains_key(&key)
-                        && self.math_cache.len() < MAX_VIEW_MATH_CACHE
+                        && math_jobs.len() < MAX_VIEW_MATH_CACHE
                         && seen_math.insert((tex.clone(), true))
                     {
                         insert_bounded_math(&mut self.math_cache, key, MathState::Pending);
@@ -1407,7 +1444,7 @@ fn collect_inline_math(
                 rgb: fg_rgb,
             };
             if !math_cache.contains_key(&key)
-                && math_cache.len() < MAX_VIEW_MATH_CACHE
+                && jobs.len() < MAX_VIEW_MATH_CACHE
                 && seen.insert((tex.clone(), false))
             {
                 insert_bounded_math(math_cache, key, MathState::Pending);
