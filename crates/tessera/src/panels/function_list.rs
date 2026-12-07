@@ -45,11 +45,18 @@ struct Parsed {
     /// (panel:288-297: no root is added).
     root: Option<String>,
     /// The tree in Notepad++'s unsorted order, by position.
-    tree: Vec<Item>,
+    tree: Arc<Vec<Item>>,
     /// Byte offset of each line's start, for `markEntry`.
     line_starts: Vec<usize>,
     /// The parse ran out of its budget (FL-RUN-6): the root shows, with no entries.
     stopped: bool,
+}
+
+struct ShownCache {
+    source: Arc<Vec<Item>>,
+    search: String,
+    sorted: bool,
+    items: Arc<Vec<Item>>,
 }
 
 pub struct FunctionListPanel {
@@ -62,6 +69,7 @@ pub struct FunctionListPanel {
     key: String,
     parsed: Parsed,
     sorted: bool,
+    shown_cache: Option<ShownCache>,
     /// Search text and sort per document, kept across switches (`addInStateArray`,
     /// panel:89-121, restored at :318-334).
     states: HashMap<String, (String, bool)>,
@@ -115,6 +123,7 @@ impl FunctionListPanel {
             key: String::new(),
             parsed: Parsed::default(),
             sorted: false,
+            shown_cache: None,
             states: HashMap::new(),
             marked: None,
             generation: 0,
@@ -151,6 +160,7 @@ impl FunctionListPanel {
             self.editor = None;
             self._editor_events = None;
             self.parsed = Parsed::default();
+            self.shown_cache = None;
             cx.notify();
             return;
         };
@@ -189,6 +199,7 @@ impl FunctionListPanel {
                 .update(cx, |panel, cx| {
                     if let Some(parsed) = parsed {
                         panel.parsed = parsed;
+                        panel.shown_cache = None;
                         panel.generation += 1;
                         panel.marked = None;
                         panel.stale = false;
@@ -241,26 +252,63 @@ impl FunctionListPanel {
             return;
         }
         let caret = self.line_of(offset);
-        self.marked = fl::mark(&self.shown(cx), caret, |pos| self.line_of(pos))
-            .map(|path| (self.generation, path));
+        let shown = self.shown_cached(cx);
+        self.marked =
+            fl::mark(&shown, caret, |pos| self.line_of(pos)).map(|path| (self.generation, path));
         cx.notify();
     }
 
-    /// The items on screen: the tree, or the search's flat result (panel:582-628), each in the
-    /// chosen order.
-    fn shown(&self, cx: &App) -> Vec<Item> {
-        let search = self.search_text(cx);
+    fn compute_shown(&self, search: &str) -> Arc<Vec<Item>> {
+        if search.is_empty() && !self.sorted {
+            return Arc::clone(&self.parsed.tree);
+        }
         let mut items = if search.is_empty() {
-            self.parsed.tree.clone()
+            (*self.parsed.tree).clone()
         } else {
-            fl::filter(&self.parsed.tree, &search)
+            fl::filter(&self.parsed.tree, search)
         };
         if self.sorted {
             fl::sort_by_name(&mut items);
         } else {
             fl::sort_by_position(&mut items);
         }
+        Arc::new(items)
+    }
+
+    /// Cached version of [`Self::shown`], avoiding cloning and sorting `self.parsed.tree` on
+    /// repeated caret moves.
+    fn shown_cached(&mut self, cx: &App) -> Arc<Vec<Item>> {
+        let search = self.search_text(cx);
+        if let Some(cache) = &self.shown_cache
+            && Arc::ptr_eq(&cache.source, &self.parsed.tree)
+            && cache.sorted == self.sorted
+            && cache.search == search
+        {
+            return Arc::clone(&cache.items);
+        }
+        let items = self.compute_shown(&search);
+        self.shown_cache = Some(ShownCache {
+            source: Arc::clone(&self.parsed.tree),
+            search,
+            sorted: self.sorted,
+            items: Arc::clone(&items),
+        });
         items
+    }
+
+    /// The items on screen: the tree, or the search's flat result (panel:582-628), each in the
+    /// chosen order.
+    #[cfg(test)]
+    fn shown(&self, cx: &App) -> Arc<Vec<Item>> {
+        let search = self.search_text(cx);
+        if let Some(cache) = &self.shown_cache
+            && Arc::ptr_eq(&cache.source, &self.parsed.tree)
+            && cache.sorted == self.sorted
+            && cache.search == search
+        {
+            return Arc::clone(&cache.items);
+        }
+        self.compute_shown(&search)
     }
 
     /// Whether a row of parse `generation` can act: it is from the tree on screen and no parse
@@ -349,9 +397,10 @@ impl FunctionListPanel {
         }
     }
 
-    fn visible_rows(&self, cx: &App) -> Vec<Row> {
+    fn visible_rows(&mut self, cx: &App) -> Vec<Row> {
         let mut rows = Vec::new();
-        self.rows(&self.shown(cx), 1, &mut Vec::new(), &mut rows);
+        let shown = self.shown_cached(cx);
+        self.rows(&shown, 1, &mut Vec::new(), &mut rows);
         rows
     }
 
@@ -359,7 +408,12 @@ impl FunctionListPanel {
         for (ix, item) in items.iter().enumerate() {
             path.push(ix);
             out.push(Row {
-                item: item.clone(),
+                item: Item {
+                    label: item.label.clone(),
+                    pos: item.pos,
+                    children: Vec::new(),
+                    leaf: item.leaf,
+                },
                 depth,
                 marked: self.marked.as_ref().is_some_and(|(generation, marked)| {
                     *generation == self.generation && marked == path
@@ -561,13 +615,17 @@ fn parse_document(
         ..fl::Budget::default()
     };
     let (tree, stopped) = match fl::parse(&rules, text, &budget) {
-        Ok(found) => (fl::build_tree(&found), false),
+        Ok(found) => {
+            let mut tree = fl::build_tree(&found);
+            fl::sort_by_position(&mut tree);
+            (tree, false)
+        }
         Err(fl::Stopped::Cancelled) => return None,
         Err(fl::Stopped::OverBudget) => (Vec::new(), true),
     };
     Some(Parsed {
         root: Some(name.to_owned()),
-        tree,
+        tree: Arc::new(tree),
         line_starts,
         stopped,
     })
@@ -1159,13 +1217,19 @@ mod tests {
             cx.notify();
         });
         let names = panel.read_with(cx, |p, cx| {
-            p.shown(cx).into_iter().map(|i| i.label).collect::<Vec<_>>()
+            p.shown(cx)
+                .iter()
+                .map(|i| i.label.clone())
+                .collect::<Vec<_>>()
         });
         assert_eq!(names, ["alpha()", "Point", "zeta()"]);
         let search = panel.read_with(cx, |p, _| p.search.clone());
         search.update_in(cx, |editor, window, cx| editor.set_text("MOV", window, cx));
         let names = panel.read_with(cx, |p, cx| {
-            p.shown(cx).into_iter().map(|i| i.label).collect::<Vec<_>>()
+            p.shown(cx)
+                .iter()
+                .map(|i| i.label.clone())
+                .collect::<Vec<_>>()
         });
         assert_eq!(names, ["move(self, dx)"]);
 
@@ -1280,7 +1344,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let labels: Vec<String> = panel.read_with(cx, |p, cx| {
-            p.shown(cx).into_iter().map(|i| i.label).collect()
+            p.shown(cx).iter().map(|i| i.label.clone()).collect()
         });
         assert!(
             labels.iter().any(|l| l.contains("greet")),
