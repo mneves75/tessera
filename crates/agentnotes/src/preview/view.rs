@@ -30,7 +30,6 @@ use crate::preview::{
 };
 
 const RASTER_SCALE: f32 = 2.0;
-const MAX_VIEW_MATH_CACHE: usize = 256;
 
 /// Shared MathJax QuickJS engine for every preview tab in the process.
 pub fn shared_math_renderer() -> MathRenderer {
@@ -727,15 +726,7 @@ impl NotePreviewView {
         let mut active_order: Vec<(String, bool)> = Vec::new();
         let mut image_jobs: Vec<String> = Vec::new();
 
-        // Start from the current viewport's top block (then wrap around) so scrolling through a
-        // note with >256 distinct formulas always renders the visible formulas while keeping the
-        // cache strictly bounded at MAX_VIEW_MATH_CACHE and settling in one pass per scroll stop.
-        let start_block = self.scroll.top_item().min(self.doc.blocks.len());
-        let ordered_blocks = self.doc.blocks[start_block..]
-            .iter()
-            .chain(self.doc.blocks[..start_block].iter());
-
-        for block in ordered_blocks {
+        for block in &self.doc.blocks {
             match block {
                 Block::DisplayMath { tex, .. } => {
                     record_active_math(tex, true, &mut active_math, &mut active_order);
@@ -756,27 +747,23 @@ impl NotePreviewView {
             }
         }
 
+        // Prune stale formulas from prior edits or themes so `math_cache` holds only formulas
+        // present in the current document at the active theme color, without cutting off valid
+        // formulas in math-heavy notes.
+        self.math_cache
+            .retain(|k, _| k.rgb == fg_rgb && active_math.contains(&(k.tex.clone(), k.display)));
+
         let mut math_jobs: Vec<(String, bool)> = Vec::new();
         let mut batch_id = 0u64;
         if !active_order.is_empty() {
-            let missing_count = active_order
-                .iter()
-                .filter(|(tex, display)| {
-                    !self.math_cache.contains_key(&MathCacheKey {
-                        tex: tex.clone(),
-                        display: *display,
-                        rgb: fg_rgb,
-                    })
+            let any_missing = active_order.iter().any(|(tex, display)| {
+                !self.math_cache.contains_key(&MathCacheKey {
+                    tex: tex.clone(),
+                    display: *display,
+                    rgb: fg_rgb,
                 })
-                .count();
-            if self.math_cache.len() + missing_count > MAX_VIEW_MATH_CACHE {
-                // Evict stale entries from prior edits or themes without ever dropping any active
-                // formula from the current document pass (capped at MAX_VIEW_MATH_CACHE).
-                self.math_cache.retain(|k, _| {
-                    k.rgb == fg_rgb && active_math.contains(&(k.tex.clone(), k.display))
-                });
-            }
-            if missing_count > 0 {
+            });
+            if any_missing {
                 self.math_batch_id = self.math_batch_id.wrapping_add(1);
                 batch_id = self.math_batch_id;
             }
@@ -786,10 +773,9 @@ impl NotePreviewView {
                     display,
                     rgb: fg_rgb,
                 };
-                if !self.math_cache.contains_key(&key)
-                    && self.math_cache.len() < MAX_VIEW_MATH_CACHE
+                if let std::collections::hash_map::Entry::Vacant(slot) = self.math_cache.entry(key)
                 {
-                    self.math_cache.insert(key, MathState::Pending(batch_id));
+                    slot.insert(MathState::Pending(batch_id));
                     math_jobs.push((tex, display));
                 }
             }
@@ -1452,9 +1438,6 @@ fn record_active_math(
     active_math: &mut HashSet<(String, bool)>,
     active_order: &mut Vec<(String, bool)>,
 ) {
-    if active_math.len() >= MAX_VIEW_MATH_CACHE {
-        return;
-    }
     let key = (tex.to_owned(), display);
     if active_math.insert(key.clone()) {
         active_order.push(key);
