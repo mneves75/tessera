@@ -24,8 +24,17 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
 {
     private var pendingExportCompletion: (@MainActor () -> Void)?
     private var pendingExportTempURL: URL?
-    private var queuedExternalURLs: [URL] = []
+    private(set) var queuedExternalURLs: [URL] = []
     private var isOpeningDocument = false
+    private var inFlightRevealSourceURL: URL?
+    private var revealImportSuppressed = false
+    private var pendingPostRevealImportSuppression: (source: URL, destination: URL)?
+    var revealDocumentOverride: ((URL, @escaping (URL?, Error?) -> Void) -> Void)?
+    var presentDocumentOverride: (@MainActor (URL) async -> Void)?
+
+    private static func canonicalFileURL(_ url: URL) -> URL {
+        url.resolvingSymlinksInPath().standardizedFileURL
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -40,28 +49,50 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
             enqueueExternalURL(url)
             return
         }
+        let canonicalSource = Self.canonicalFileURL(url)
         isOpeningDocument = true
-        revealDocument(at: url, importIfNeeded: true) { [weak self] revealedURL, error in
+        inFlightRevealSourceURL = canonicalSource
+        revealImportSuppressed = false
+        pendingPostRevealImportSuppression = nil
+
+        let completion: (URL?, Error?) -> Void = { [weak self] revealedURL, error in
             let target = revealedURL ?? url
+            let didReveal = revealedURL != nil
             let errorMessage = error?.localizedDescription
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if let errorMessage, revealedURL == nil {
+                let wasSuppressed = self.revealImportSuppressed
+                self.inFlightRevealSourceURL = nil
+                self.revealImportSuppressed = false
+                if let errorMessage, !didReveal {
+                    self.pendingPostRevealImportSuppression = nil
                     self.isOpeningDocument = false
                     self.presentAlert(title: "Unable to Open Document", message: errorMessage) { [weak self] in
                         self?.drainQueuedExternalURLs()
                     }
                     return
                 }
+                let canonicalTarget = Self.canonicalFileURL(target)
+                if !wasSuppressed && didReveal {
+                    self.pendingPostRevealImportSuppression = (source: canonicalSource, destination: canonicalTarget)
+                } else {
+                    self.pendingPostRevealImportSuppression = nil
+                }
                 self.isOpeningDocument = false
                 await self.presentDocument(at: target)
             }
+        }
+        if let revealDocumentOverride {
+            revealDocumentOverride(url, completion)
+        } else {
+            revealDocument(at: url, importIfNeeded: true, completion: completion)
         }
     }
 
     @MainActor
     private func enqueueExternalURL(_ url: URL) {
-        if !queuedExternalURLs.contains(url) {
+        let canonical = Self.canonicalFileURL(url)
+        if !queuedExternalURLs.contains(where: { Self.canonicalFileURL($0) == canonical }) {
             queuedExternalURLs.append(url)
         }
     }
@@ -103,8 +134,24 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         toDestinationURL destinationURL: URL
     ) {
         Task { @MainActor [weak self] in
-            await self?.presentDocument(at: destinationURL)
+            await self?.handleImportedDocument(sourceURL: sourceURL, destinationURL: destinationURL)
         }
+    }
+
+    @MainActor
+    func handleImportedDocument(sourceURL: URL, destinationURL: URL) async {
+        let canonicalSource = Self.canonicalFileURL(sourceURL)
+        let canonicalDest = Self.canonicalFileURL(destinationURL)
+        if inFlightRevealSourceURL == canonicalSource {
+            revealImportSuppressed = true
+            return
+        }
+        if let pending = pendingPostRevealImportSuppression,
+           pending.source == canonicalSource || pending.destination == canonicalDest {
+            pendingPostRevealImportSuppression = nil
+            return
+        }
+        await presentDocument(at: destinationURL)
     }
 
     nonisolated func documentBrowser(
@@ -145,6 +192,10 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     private func presentDocument(at url: URL) async {
         if isOpeningDocument || presentedViewController != nil {
             enqueueExternalURL(url)
+            return
+        }
+        if let presentDocumentOverride {
+            await presentDocumentOverride(url)
             return
         }
 
@@ -385,6 +436,7 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
 
     @MainActor
     private func dismissEditorAndDrainQueue() {
+        pendingPostRevealImportSuppression = nil
         dismiss(animated: true) { [weak self] in
             Task { @MainActor [weak self] in
                 self?.drainQueuedExternalURLs()

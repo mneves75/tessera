@@ -300,6 +300,7 @@ final class TesseraDocumentModel {
     private(set) var latestBulkEdit: PendingBulkEdit?
     var isClosing = false
     var isDocumentEditingDisabled = false
+    var isBackgroundOperationRunning = false
     var lastError: String?
     var lastErrorWasLossy = false
 
@@ -603,77 +604,162 @@ final class TesseraDocumentModel {
         }
         let sorted = ranges.sorted { $0.location < $1.location }
         var previousEnd = 0
-        for item in sorted {
+        var inputs: [MultiRangeEditInput] = []
+        inputs.reserveCapacity(sorted.count)
+        for (idx, item) in sorted.enumerated() {
             guard item.location >= previousEnd,
                   item.length >= 0,
-                  item.location + item.length <= text.utf16.count else {
+                  let u16Start = text.utf16.index(
+                      text.utf16.startIndex,
+                      offsetBy: item.location,
+                      limitedBy: text.utf16.endIndex
+                  ),
+                  let u16End = text.utf16.index(
+                      u16Start,
+                      offsetBy: item.length,
+                      limitedBy: text.utf16.endIndex
+                  ),
+                  let scalarStart = u16Start.samePosition(in: text.unicodeScalars),
+                  let scalarEnd = u16End.samePosition(in: text.unicodeScalars) else {
                 return .rejected
             }
             previousEnd = item.location + item.length
-        }
-
-        var workingText = text
-        var workingExceptions = exceptions
-        var steps: [MultiRangeSubEdit] = []
-        steps.reserveCapacity(sorted.count)
-        var finalSelectionLocation = sorted[0].location
-
-        for (idx, item) in sorted.enumerated().reversed() {
             let subReplacement = idx == 0 ? replacement : ""
             if item.length == 0 && subReplacement.isEmpty {
                 continue
             }
+            let byteStart = text.utf8.distance(from: text.startIndex, to: scalarStart)
+            let byteEnd = text.utf8.distance(from: text.startIndex, to: scalarEnd)
             let subPreserve = preserveBreaks || (idx == 0 && subReplacement.containsCarriageReturnCodeUnit)
-            guard let prepared = prepareSingleRangeEdit(
-                in: workingText,
-                exceptions: workingExceptions,
-                location: item.location,
-                length: item.length,
+            inputs.append(MultiRangeEditInput(
+                byteStart: byteStart,
+                byteEnd: byteEnd,
                 replacement: subReplacement,
                 preserveBreaks: subPreserve
-            ) else {
-                return .rejected
-            }
-            guard prepared.changed else {
-                continue
-            }
-            workingText.replaceSubrange(
-                prepared.widenedStart..<prepared.widenedEnd,
-                with: prepared.normalizedReplacement
-            )
-            workingExceptions = prepared.nextExceptions
-            let updatedCaret = prepared.widenedLocation + (prepared.normalizedReplacement as NSString).length
-            if idx == 0 {
-                finalSelectionLocation = updatedCaret
-            }
-            steps.append(MultiRangeSubEdit(
-                editLocation: prepared.widenedLocation,
-                editLength: prepared.widenedLength,
-                normalizedReplacement: prepared.normalizedReplacement,
-                exceptionDelta: prepared.exceptionDelta,
-                updatedSelectionLocation: updatedCaret
             ))
         }
 
-        guard !steps.isEmpty else {
+        if inputs.isEmpty {
             return MultiRangeEditResult(
                 accepted: true,
                 changed: false,
                 steps: [],
-                selectionLocation: finalSelectionLocation,
+                selectionLocation: sorted[0].location,
                 updatedRevision: revision
             )
         }
+
+        guard let reconciled = try? TesseraCoreBridge.reconcileMultiRangeEdit(
+            text: text,
+            eol: eol,
+            exceptions: exceptions,
+            edits: inputs
+        ) else {
+            return .rejected
+        }
+
+        if reconciled.segments.isEmpty {
+            return MultiRangeEditResult(
+                accepted: true,
+                changed: false,
+                steps: [],
+                selectionLocation: sorted[0].location,
+                updatedRevision: revision
+            )
+        }
+
+        var byteCursor = 0
+        var utf16Cursor = 0
+        var scalarIdx = text.unicodeScalars.startIndex
+        func advanceToByteOffset(_ target: Int) -> (index: String.Index, utf16: Int)? {
+            while byteCursor < target && scalarIdx < text.unicodeScalars.endIndex {
+                let scalar = text.unicodeScalars[scalarIdx]
+                byteCursor += scalar.utf8.count
+                utf16Cursor += scalar.utf16.count
+                scalarIdx = text.unicodeScalars.index(after: scalarIdx)
+            }
+            guard byteCursor == target else {
+                return nil
+            }
+            return (scalarIdx, utf16Cursor)
+        }
+
+        var resolvedSegments: [(segment: MultiRangeSegment, startIndex: String.Index, endIndex: String.Index, utf16Start: Int, utf16Length: Int)] = []
+        resolvedSegments.reserveCapacity(reconciled.segments.count)
+        for seg in reconciled.segments {
+            guard let startPos = advanceToByteOffset(seg.byteStart),
+                  let endPos = advanceToByteOffset(seg.byteEnd) else {
+                return .rejected
+            }
+            resolvedSegments.append((
+                segment: seg,
+                startIndex: startPos.index,
+                endIndex: endPos.index,
+                utf16Start: startPos.utf16,
+                utf16Length: endPos.utf16 - startPos.utf16
+            ))
+        }
+
+        var workingText = String()
+        workingText.reserveCapacity(text.utf8.count)
+        var prevIndex = text.startIndex
+        for item in resolvedSegments {
+            workingText.append(contentsOf: text[prevIndex..<item.startIndex])
+            workingText.append(contentsOf: item.segment.text)
+            prevIndex = item.endIndex
+        }
+        workingText.append(contentsOf: text[prevIndex...])
+
         guard !exceedsSaveLimit(
             candidateText: workingText,
             encoding: encoding,
             eol: eol,
-            exceptions: workingExceptions
+            exceptions: reconciled.exceptions
         ) else {
             return .rejected
         }
+
+        var workingExceptions = exceptions
+        var steps: [MultiRangeSubEdit] = []
+        steps.reserveCapacity(resolvedSegments.count)
+        for item in resolvedSegments.reversed() {
+            let seg = item.segment
+            let removed = workingExceptions.filter {
+                $0.offset >= seg.byteStart && $0.offset < seg.byteEnd
+            }
+            let added = seg.localExceptions.map {
+                EolException(offset: seg.byteStart + $0.offset, eol: $0.eol)
+            }
+            let delta = EolExceptionDelta(
+                byteStart: seg.byteStart,
+                oldByteEnd: seg.byteEnd,
+                newByteEnd: seg.byteStart + seg.text.utf8.count,
+                removed: removed,
+                added: added
+            )
+            workingExceptions = delta.applying(to: workingExceptions)
+            let repLen = (seg.text as NSString).length
+            steps.append(MultiRangeSubEdit(
+                editLocation: item.utf16Start,
+                editLength: item.utf16Length,
+                normalizedReplacement: seg.text,
+                exceptionDelta: delta,
+                updatedSelectionLocation: item.utf16Start + repLen
+            ))
+        }
+
+        let firstByte = inputs[0].byteStart
+        let rawCaret: Int
+        if let firstResolved = resolvedSegments.first,
+           firstResolved.segment.byteStart <= firstByte && firstByte <= firstResolved.segment.byteEnd {
+            rawCaret = firstResolved.utf16Start + (firstResolved.segment.text as NSString).length
+        } else {
+            rawCaret = sorted[0].location + (replacement.normalizedToLF as NSString).length
+        }
+        let finalSelectionLocation = max(0, min(rawCaret, workingText.utf16.count))
+
         text = workingText
-        exceptions = workingExceptions
+        exceptions = reconciled.exceptions
         latestBulkEdit = nil
         revision &+= 1
         return MultiRangeEditResult(
@@ -1153,6 +1239,22 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
         model.isDocumentEditingDisabled = documentState.contains(.editingDisabled)
     }
 
+    /// Runs a detached full-document background operation only when no previous job on this document
+    /// is still executing, preventing stacked regex/line jobs if a sheet is dismissed and reopened.
+    @MainActor
+    func runBoundedBackgroundOperation<T: Sendable>(
+        _ work: @escaping @Sendable () throws -> T
+    ) async throws -> T? {
+        guard !model.isBackgroundOperationRunning else {
+            return nil
+        }
+        model.isBackgroundOperationRunning = true
+        defer { model.isBackgroundOperationRunning = false }
+        return try await Task.detached(priority: .userInitiated) {
+            try work()
+        }.value
+    }
+
     @MainActor
     private var isMutationBlocked: Bool {
         let disabled = documentState.contains(.editingDisabled)
@@ -1552,16 +1654,73 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
                 "Document reloaded from disk while save was pending; save aborted to preserve external changes."
             )
         }
-        let updated = try TesseraCoreBridge.writeBound(
-            url: url,
-            binding: saveCtx.binding,
-            text: payload.snapshot.text,
-            encoding: payload.snapshot.encoding,
-            eol: payload.snapshot.eol,
-            exceptions: payload.snapshot.exceptions,
-            allowLossy: saveCtx.allowLossy
-        )
+        let updated: SafeSaveBinding
+        do {
+            updated = try TesseraCoreBridge.writeBound(
+                url: url,
+                binding: saveCtx.binding,
+                text: payload.snapshot.text,
+                encoding: payload.snapshot.encoding,
+                eol: payload.snapshot.eol,
+                exceptions: payload.snapshot.exceptions,
+                allowLossy: saveCtx.allowLossy
+            )
+        } catch TesseraCoreError.directoryNotWritable {
+            updated = try Self.writeViaItemReplacementDirectory(
+                url: url,
+                binding: saveCtx.binding,
+                snapshot: payload.snapshot,
+                allowLossy: saveCtx.allowLossy
+            )
+        }
         state.setBinding(updated, expectedLoadGeneration: payload.loadGeneration)
+    }
+
+    nonisolated static func writeViaItemReplacementDirectory(
+        url: URL,
+        binding: SafeSaveBinding?,
+        snapshot: DocumentSnapshot,
+        allowLossy: Bool,
+        beforeReplace: (() throws -> Void)? = nil
+    ) throws -> SafeSaveBinding {
+        let expectedBinding: SafeSaveBinding = if let binding {
+            binding
+        } else {
+            try TesseraCoreBridge.captureBinding(url: url, requireFile: false)
+        }
+        try TesseraCoreBridge.verifyBound(url: url, binding: expectedBinding)
+
+        let replacementDir = try FileManager.default.url(
+            for: .itemReplacementDirectory,
+            in: .userDomainMask,
+            appropriateFor: url,
+            create: true
+        )
+        defer {
+            try? FileManager.default.removeItem(at: replacementDir)
+        }
+
+        let stagedName = url.lastPathComponent.isEmpty ? "staged-document" : url.lastPathComponent
+        let stagedURL = replacementDir.appendingPathComponent(stagedName, isDirectory: false)
+        _ = try TesseraCoreBridge.writeBound(
+            url: stagedURL,
+            binding: nil,
+            text: snapshot.text,
+            encoding: snapshot.encoding,
+            eol: snapshot.eol,
+            exceptions: snapshot.exceptions,
+            allowLossy: allowLossy
+        )
+
+        try beforeReplace?()
+        try TesseraCoreBridge.verifyBound(url: url, binding: expectedBinding)
+        let resultingURL = try FileManager.default.replaceItemAt(
+            url,
+            withItemAt: stagedURL,
+            backupItemName: nil,
+            options: []
+        ) ?? url
+        return try TesseraCoreBridge.captureBinding(url: resultingURL, requireFile: true)
     }
 
     nonisolated override func handleError(_ error: Error, userInteractionPermitted: Bool) {

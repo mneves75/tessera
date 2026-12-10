@@ -1114,7 +1114,7 @@ final class TesseraIOSTests: XCTestCase {
 
     @MainActor
     func testDocumentEditingDisabledBlocksMutationsWhileReverting() {
-        final class EditingDisabledDoc: TesseraBoundDocument {
+        final class EditingDisabledDoc: TesseraBoundDocument, @unchecked Sendable {
             var forceDisabled = true
             override var documentState: UIDocument.State {
                 forceDisabled ? .editingDisabled : .normal
@@ -1428,5 +1428,274 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertFalse(doc.confirmLossyDecodeOverwriteToUtf8(expectedLoadGeneration: consentGeneration))
         XCTAssertEqual(doc.model.text, "v2-reloaded\n")
         XCTAssertTrue(doc.model.lastError?.contains("reloaded") == true)
+    }
+
+    func testWriteBoundReportsDirectoryNotWritableInReadOnlyParentDir() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let fileURL = dir.appendingPathComponent("scoped.txt")
+        try Data("v1\n".utf8).write(to: fileURL)
+        let readResult = try TesseraCoreBridge.readBound(url: fileURL)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        XCTAssertThrowsError(try TesseraCoreBridge.writeBound(
+            url: fileURL,
+            binding: readResult.binding,
+            text: "v2\n",
+            encoding: "UTF-8",
+            eol: "LF"
+        )) { error in
+            guard case TesseraCoreError.directoryNotWritable = error else {
+                XCTFail("Expected TesseraCoreError.directoryNotWritable, got \(error)")
+                return
+            }
+        }
+    }
+
+    func testItemReplacementDirectoryFallbackReplacesAndRebindsAndRefusesExternalChange() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("item-replace.txt")
+        try Data("original\n".utf8).write(to: fileURL)
+        let initial = try TesseraCoreBridge.readBound(url: fileURL)
+
+        let updatedBinding = try TesseraBoundDocument.writeViaItemReplacementDirectory(
+            url: fileURL,
+            binding: initial.binding,
+            snapshot: DocumentSnapshot(text: "via-replacement\n", encoding: "UTF-8", eol: "LF"),
+            allowLossy: false
+        )
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "via-replacement\n")
+
+        // The returned binding must match the newly swapped inode/revision on disk.
+        let followUpBinding = try TesseraCoreBridge.writeBound(
+            url: fileURL,
+            binding: updatedBinding,
+            text: "direct-follow-up\n",
+            encoding: "UTF-8",
+            eol: "LF"
+        )
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "direct-follow-up\n")
+
+        // External replacement before swap must abort without clobbering external content.
+        XCTAssertThrowsError(try TesseraBoundDocument.writeViaItemReplacementDirectory(
+            url: fileURL,
+            binding: followUpBinding,
+            snapshot: DocumentSnapshot(text: "should-not-overwrite\n", encoding: "UTF-8", eol: "LF"),
+            allowLossy: false,
+            beforeReplace: {
+                let raced = dir.appendingPathComponent("racer.tmp")
+                try Data("external-winner\n".utf8).write(to: raced)
+                _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: raced)
+            }
+        ))
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "external-winner\n")
+
+        // Symlink destination must be refused before replacement.
+        let targetURL = dir.appendingPathComponent("target.txt")
+        let linkURL = dir.appendingPathComponent("alias.txt")
+        try Data("target-untouched\n".utf8).write(to: targetURL)
+        try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: targetURL)
+        XCTAssertThrowsError(try TesseraBoundDocument.writeViaItemReplacementDirectory(
+            url: linkURL,
+            binding: nil,
+            snapshot: DocumentSnapshot(text: "evil\n", encoding: "UTF-8", eol: "LF"),
+            allowLossy: false
+        ))
+        XCTAssertEqual(try String(contentsOf: targetURL, encoding: .utf8), "target-untouched\n")
+    }
+
+    @MainActor
+    func testExternalImportRevealDeduplicatesBothCallbackOrders() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let inboxURL = dir.appendingPathComponent("Inbox-doc.txt")
+        let importedURL = dir.appendingPathComponent("Imported-doc.txt")
+        try Data("hello\n".utf8).write(to: inboxURL)
+        try Data("hello\n".utf8).write(to: importedURL)
+
+        // Order A: didImportDocumentAt fires before revealDocument completion runs.
+        let browserA = TesseraDocumentBrowserController(forOpening: nil)
+        var openedA: [URL] = []
+        browserA.presentDocumentOverride = { openedA.append($0) }
+        var revealHandlerA: ((URL?, Error?) -> Void)?
+        browserA.revealDocumentOverride = { _, completion in
+            revealHandlerA = completion
+        }
+        browserA.openExternalURL(inboxURL)
+        await browserA.handleImportedDocument(sourceURL: inboxURL, destinationURL: importedURL)
+        revealHandlerA?(importedURL, nil)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(openedA, [importedURL])
+        XCTAssertTrue(browserA.queuedExternalURLs.isEmpty)
+
+        // Order B: revealDocument completion finishes before didImportDocumentAt arrives.
+        let browserB = TesseraDocumentBrowserController(forOpening: nil)
+        var openedB: [URL] = []
+        browserB.presentDocumentOverride = { openedB.append($0) }
+        browserB.revealDocumentOverride = { _, completion in
+            completion(importedURL, nil)
+        }
+        browserB.openExternalURL(inboxURL)
+        try await Task.sleep(for: .milliseconds(50))
+        await browserB.handleImportedDocument(sourceURL: inboxURL, destinationURL: importedURL)
+        XCTAssertEqual(openedB, [importedURL])
+        XCTAssertTrue(browserB.queuedExternalURLs.isEmpty)
+
+        // Document creation / standalone didImportDocumentAt still opens normally.
+        let createdURL = dir.appendingPathComponent("Created.txt")
+        try Data("".utf8).write(to: createdURL)
+        await browserB.handleImportedDocument(sourceURL: inboxURL, destinationURL: createdURL)
+        XCTAssertEqual(openedB, [importedURL, createdURL])
+    }
+
+    @MainActor
+    func testMultiRangeAdjacentDeleteAcrossCrAndLfPreservesSurvivingLf() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("adjacent-multi.txt")
+        let diskBytes = Data([0x0D, 0x58, 0x0A, 0x59]) // \rX\nY (first break CR -> CR default, LF exception at 2)
+        try diskBytes.write(to: fileURL)
+
+        let doc = TesseraBoundDocument(fileURL: fileURL)
+        try doc.read(from: fileURL)
+        doc.syncFromState()
+        XCTAssertEqual(doc.model.eol, "CR")
+        XCTAssertEqual(doc.model.text, "\nX\nY")
+        XCTAssertEqual(doc.model.exceptions, [EolException(offset: 2, eol: "LF")])
+
+        let gen = doc.model.syncedLoadGeneration
+        let representable = TesseraTextView(
+            text: doc.model.text,
+            revision: doc.model.revision,
+            loadGeneration: gen,
+            eolEpoch: doc.model.eolEpoch,
+            latestBulkEdit: doc.model.latestBulkEdit,
+            wrapLines: true,
+            isEditable: true,
+            onApplyMultiRangeEdit: { ranges, rep, preserveBreaks, expectedGen in
+                doc.applyMultiRangeCanvasEdit(
+                    ranges: ranges,
+                    replacement: rep,
+                    preserveBreaks: preserveBreaks,
+                    expectedLoadGeneration: expectedGen
+                )
+            },
+            onApplyCanvasEdit: { loc, len, rep, preserveBreaks, expectedGen in
+                doc.applyCanvasEdit(
+                    location: loc,
+                    length: len,
+                    replacement: rep,
+                    preserveBreaks: preserveBreaks,
+                    expectedLoadGeneration: expectedGen
+                )
+            },
+            onApplyUndoDelta: { loc, repLen, fragment, delta, expectedGen, expectedEpoch in
+                doc.applyUndoDelta(
+                    location: loc,
+                    replaceLength: repLen,
+                    fragment: fragment,
+                    exceptionDelta: delta,
+                    expectedLoadGeneration: expectedGen,
+                    expectedEolEpoch: expectedEpoch
+                )
+            },
+            onConsumeBulkEdit: { doc.clearBulkEditIfMatching($0) },
+            onFallbackTextChange: { updated, expectedGen in
+                _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
+            }
+        )
+        let coordinator = representable.makeCoordinator()
+        let textView = UITextView()
+        textView.text = doc.model.text
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        coordinator.syncedLoadGeneration = gen
+        coordinator.syncedEolEpoch = doc.model.eolEpoch
+        coordinator.syncedRevision = doc.model.revision
+        let undoManager = try XCTUnwrap(textView.undoManager)
+        undoManager.groupsByEvent = false
+        undoManager.removeAllActions()
+
+        // Delete `\r` (0..<1) and `X` (1..<2) as two disjoint ranges simultaneously:
+        // surviving `\n` at offset 2 must remain `\nY` rather than merging with `\r` and being dropped.
+        undoManager.beginUndoGrouping()
+        XCTAssertFalse(coordinator.textView(
+            textView,
+            shouldChangeTextInRanges: [NSValue(range: NSRange(location: 0, length: 1)), NSValue(range: NSRange(location: 1, length: 1))],
+            replacementText: ""
+        ))
+        undoManager.endUndoGrouping()
+        XCTAssertEqual(doc.model.text, "\nY")
+        XCTAssertEqual(textView.text, "\nY")
+        XCTAssertEqual(doc.model.exceptions, [EolException(offset: 0, eol: "LF")])
+        let savedBytes = try TesseraCoreBridge.encode(
+            text: doc.model.text,
+            encoding: doc.model.encoding,
+            eol: doc.model.eol,
+            exceptions: doc.model.exceptions
+        )
+        XCTAssertEqual(savedBytes, Data("\nY".utf8))
+
+        undoManager.undo()
+        XCTAssertEqual(doc.model.text, "\nX\nY")
+        XCTAssertEqual(textView.text, "\nX\nY")
+        XCTAssertEqual(doc.model.exceptions, [EolException(offset: 2, eol: "LF")])
+    }
+
+    private nonisolated static func waitOnGate(
+        started: DispatchSemaphore,
+        release: DispatchSemaphore
+    ) -> Int {
+        started.signal()
+        release.wait()
+        return 42
+    }
+
+    @MainActor
+    func testBoundedBackgroundOperationBlocksConcurrentStackingAfterCallerCancellation() async throws {
+        let doc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("bg-gate.txt")
+        )
+        let started = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+
+        let taskA = Task { @MainActor in
+            try await doc.runBoundedBackgroundOperation {
+                Self.waitOnGate(started: started, release: release)
+            }
+        }
+        await Task.detached {
+            Self.waitForSemaphore(started)
+        }.value
+        XCTAssertTrue(doc.model.isBackgroundOperationRunning)
+
+        // Cancel caller task (simulating sheet dismiss) while background Rust work is still running.
+        taskA.cancel()
+        let second = try await doc.runBoundedBackgroundOperation { 99 }
+        XCTAssertNil(second)
+        XCTAssertTrue(doc.model.isBackgroundOperationRunning)
+
+        release.signal()
+        _ = try? await taskA.value
+        XCTAssertFalse(doc.model.isBackgroundOperationRunning)
+
+        let next = try await doc.runBoundedBackgroundOperation { 7 }
+        XCTAssertEqual(next, 7)
+    }
+
+    private nonisolated static func waitForSemaphore(_ sem: DispatchSemaphore) {
+        sem.wait()
     }
 }

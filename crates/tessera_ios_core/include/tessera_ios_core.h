@@ -52,7 +52,8 @@ uint8_t *tessera_ios_encode(
 /// when `*binding_inout != NULL`, updating `*binding_inout` in place; or `FileBinding::destination` +
 /// `write_atomically` for a new file when `*binding_inout == NULL`, storing the new binding on success).
 /// When `allow_lossy` is false, refuses to write characters unrepresentable in `encoding` and returns
-/// `{ "ok": false, "lossyEncoding": true, "error": ... }` before touching disk.
+/// `{ "ok": false, "lossyEncoding": true, "directoryNotWritable": false, "error": ... }` before touching disk.
+/// When the parent directory refuses creating a staging dir, returns `{ "ok": false, "lossyEncoding": false, "directoryNotWritable": true, "error": ... }`.
 /// Caller must free with `tessera_ios_string_free`.
 char *tessera_ios_write_bound_json(
     const uint8_t *path_bytes,
@@ -64,6 +65,24 @@ char *tessera_ios_write_bound_json(
     const char *eol,
     const char *exceptions_json,
     bool allow_lossy
+);
+
+/// Verifies `path_bytes` is not a symlink and still matches optional `binding` (folder, file inode, name, revision).
+/// Returns JSON `{ "ok": true }` or `{ "ok": false, "error": ... }`. Caller must free with `tessera_ios_string_free`.
+char *tessera_ios_verify_bound_json(
+    const uint8_t *path_bytes,
+    size_t path_len,
+    const TesseraBoundFile *binding
+);
+
+/// Captures the current `safe_save::FileBinding` for `path_bytes` without modifying disk.
+/// When `require_file` is true, fails unless `path_bytes` exists as a regular non-symlink file.
+/// Returns JSON `{ "ok": true }` or `{ "ok": false, "error": ... }`. Caller must free string and `*out_binding`.
+char *tessera_ios_capture_binding_json(
+    const uint8_t *path_bytes,
+    size_t path_len,
+    bool require_file,
+    TesseraBoundFile **out_binding
 );
 
 /// Reconciles mixed-EOL `exceptions_json` after an ordinary edit from `old_text_bytes` to `new_text_bytes`
@@ -134,6 +153,16 @@ char *tessera_ios_reconcile_range_edit_json(
     bool preserve_breaks,
     bool has_break_before,
     bool has_break_after
+);
+
+/// Reconciles ascending disjoint LF byte-range edits simultaneously over `npp_core::doc::view` bytes.
+/// Returns JSON `{ "ok": true, "segments": [...], "exceptions": [[off, eol], ...] }` or `{ "ok": false, "error": ... }`.
+char *tessera_ios_reconcile_multi_range_edit_json(
+    const uint8_t *text_bytes,
+    size_t text_len,
+    const char *eol,
+    const char *exceptions_json,
+    const char *edits_json
 );
 
 /// Computes text statistics `{ "lines": N, "words": N, "chars": N, "bytes": N }` on UTF-8 bytes.

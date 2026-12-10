@@ -9,6 +9,7 @@ struct EditorScreen: View {
     @State private var showFormatSheet = false
     @State private var showLineToolsSheet = false
     @State private var showLossyUnlockDialog = false
+    @State private var pendingExportAfterFormatDismiss = false
     @State private var lossyConsentGeneration: UInt64?
     @State private var wrapLines = true
     @State private var statusBanner: String?
@@ -172,6 +173,33 @@ struct EditorScreen: View {
                 exceptions: model.exceptions,
                 documentRevision: model.revision,
                 isReadOnly: isEditingDisabled,
+                isBackgroundBusy: model.isBackgroundOperationRunning,
+                runSearch: { source, pat, matchCase, dotMatchesNewline, currentEol, currentExceptions in
+                    try await document.runBoundedBackgroundOperation {
+                        try TesseraCoreBridge.regexSearch(
+                            text: source,
+                            pattern: pat,
+                            matchCase: matchCase,
+                            dotMatchesNewline: dotMatchesNewline,
+                            eol: currentEol,
+                            exceptions: currentExceptions
+                        )
+                    }
+                },
+                runReplace: { source, pat, rep, matchCase, dotMatchesNewline, currentEncoding, currentEol, currentExceptions in
+                    try await document.runBoundedBackgroundOperation {
+                        try TesseraCoreBridge.regexReplaceAll(
+                            text: source,
+                            pattern: pat,
+                            replacement: rep,
+                            matchCase: matchCase,
+                            dotMatchesNewline: dotMatchesNewline,
+                            encoding: currentEncoding,
+                            eol: currentEol,
+                            exceptions: currentExceptions
+                        )
+                    }
+                },
                 onApplyReplace: { updatedText, updatedExceptions, expectedRevision in
                     document.applyReplaceAll(
                         text: updatedText,
@@ -184,7 +212,12 @@ struct EditorScreen: View {
                 }
             )
         }
-        .sheet(isPresented: $showFormatSheet) {
+        .sheet(isPresented: $showFormatSheet, onDismiss: {
+            if pendingExportAfterFormatDismiss {
+                pendingExportAfterFormatDismiss = false
+                onExportUtf8Copy()
+            }
+        }) {
             FormatSheet(
                 encoding: Binding(
                     get: { model.encoding },
@@ -205,7 +238,9 @@ struct EditorScreen: View {
                     statusBanner = "Normalized all line breaks to \(model.eol)."
                     return true
                 },
-                onSaveUtf8Copy: onExportUtf8Copy,
+                onSaveUtf8Copy: {
+                    pendingExportAfterFormatDismiss = true
+                },
                 onConfirmLossyOverwrite: { consentedGen in
                     guard document.confirmLossyDecodeOverwriteToUtf8(expectedLoadGeneration: consentedGen) else {
                         return false
@@ -223,6 +258,18 @@ struct EditorScreen: View {
                 exceptions: model.exceptions,
                 documentRevision: model.revision,
                 isReadOnly: isEditingDisabled,
+                isBackgroundBusy: model.isBackgroundOperationRunning,
+                runTransform: { source, operation, currentEncoding, currentEol, currentExceptions in
+                    try await document.runBoundedBackgroundOperation {
+                        try TesseraCoreBridge.transformLines(
+                            text: source,
+                            operation: operation,
+                            encoding: currentEncoding,
+                            eol: currentEol,
+                            exceptions: currentExceptions
+                        )
+                    }
+                },
                 onApplyTransform: { updatedText, updatedExceptions, expectedRevision in
                     document.applyLineTransform(
                         text: updatedText,
@@ -888,6 +935,9 @@ private struct FindReplaceSheet: View {
     let exceptions: [EolException]
     let documentRevision: UInt64
     let isReadOnly: Bool
+    let isBackgroundBusy: Bool
+    let runSearch: @MainActor (String, String, Bool, Bool, String, [EolException]) async throws -> SearchResult?
+    let runReplace: @MainActor (String, String, String, Bool, Bool, String, String, [EolException]) async throws -> ReplaceResult?
     let onApplyReplace: (String, [EolException], UInt64) -> ReplaceApplyStatus
     let onComplete: (String) -> Void
 
@@ -902,7 +952,7 @@ private struct FindReplaceSheet: View {
     @State private var errorMessage: String?
 
     private var isRunning: Bool {
-        activeTask != nil
+        activeTask != nil || isBackgroundBusy
     }
 
     var body: some View {
@@ -940,14 +990,25 @@ private struct FindReplaceSheet: View {
                     }
                 }
 
+                if isBackgroundBusy {
+                    Section {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("Finishing previous operation…")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
                 Section {
                     Button("Count Matches") {
-                        runSearch()
+                        runSearchAction()
                     }
                     .disabled(isRunning)
 
                     Button("Replace All Matches") {
-                        runReplace()
+                        runReplaceAction()
                     }
                     .disabled(isReadOnly || isRunning)
                 }
@@ -985,7 +1046,8 @@ private struct FindReplaceSheet: View {
         }
     }
 
-    private func runSearch() {
+    private func runSearchAction() {
+        guard !isRunning else { return }
         let source = text
         let pat = pattern
         let mc = matchCase
@@ -996,16 +1058,17 @@ private struct FindReplaceSheet: View {
         activeTask = Task {
             defer { activeTask = nil }
             do {
-                let result = try await Task.detached(priority: .userInitiated) {
-                    try TesseraCoreBridge.regexSearch(
-                        text: source,
-                        pattern: pat,
-                        matchCase: mc,
-                        dotMatchesNewline: dot,
-                        eol: currentEol,
-                        exceptions: currentExceptions
-                    )
-                }.value
+                guard let result = try await runSearch(
+                    source,
+                    pat,
+                    mc,
+                    dot,
+                    currentEol,
+                    currentExceptions
+                ) else {
+                    errorMessage = "Previous document operation is still finishing."
+                    return
+                }
                 guard !Task.isCancelled else { return }
                 matches = result.matches
                 truncated = result.truncated
@@ -1017,8 +1080,8 @@ private struct FindReplaceSheet: View {
         }
     }
 
-    private func runReplace() {
-        guard !isReadOnly else { return }
+    private func runReplaceAction() {
+        guard !isReadOnly, !isRunning else { return }
         let source = text
         let pat = pattern
         let rep = replacement
@@ -1032,18 +1095,19 @@ private struct FindReplaceSheet: View {
         activeTask = Task {
             defer { activeTask = nil }
             do {
-                let result = try await Task.detached(priority: .userInitiated) {
-                    try TesseraCoreBridge.regexReplaceAll(
-                        text: source,
-                        pattern: pat,
-                        replacement: rep,
-                        matchCase: mc,
-                        dotMatchesNewline: dot,
-                        encoding: currentEncoding,
-                        eol: currentEol,
-                        exceptions: currentExceptions
-                    )
-                }.value
+                guard let result = try await runReplace(
+                    source,
+                    pat,
+                    rep,
+                    mc,
+                    dot,
+                    currentEncoding,
+                    currentEol,
+                    currentExceptions
+                ) else {
+                    errorMessage = "Previous document operation is still finishing."
+                    return
+                }
                 guard !Task.isCancelled else { return }
                 guard result.count > 0 || result.truncated else {
                     onComplete("Replaced 0 matches.")
@@ -1110,8 +1174,8 @@ private struct FormatSheet: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                         Button("Save UTF-8 Copy…") {
-                            dismiss()
                             onSaveUtf8Copy()
+                            dismiss()
                         }
                         Button("Unlock & Allow Overwriting Original", role: .destructive) {
                             confirmOverwriteGeneration = loadGeneration
@@ -1184,6 +1248,8 @@ private struct LineToolsSheet: View {
     let exceptions: [EolException]
     let documentRevision: UInt64
     let isReadOnly: Bool
+    let isBackgroundBusy: Bool
+    let runTransform: @MainActor (String, String, String, String, [EolException]) async throws -> TransformResult?
     let onApplyTransform: (String, [EolException], UInt64) -> ReplaceApplyStatus
     let onComplete: (String) -> Void
 
@@ -1191,9 +1257,22 @@ private struct LineToolsSheet: View {
     @State private var activeTask: Task<Void, Never>?
     @State private var errorMessage: String?
 
+    private var isRunning: Bool {
+        activeTask != nil || isBackgroundBusy
+    }
+
     var body: some View {
         NavigationStack {
             List {
+                if isBackgroundBusy {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Finishing previous operation…")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Button("Sort Lines Ascending") {
                     apply("sort_asc", label: "Sorted lines ascending.")
                 }
@@ -1219,25 +1298,27 @@ private struct LineToolsSheet: View {
                         .font(.footnote)
                 }
             }
-            .disabled(isReadOnly || activeTask != nil)
+            .disabled(isReadOnly || isRunning)
             .navigationTitle("Line Operations")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") {
                         activeTask?.cancel()
+                        activeTask = nil
                         dismiss()
                     }
                 }
             }
             .onDisappear {
                 activeTask?.cancel()
+                activeTask = nil
             }
         }
     }
 
     private func apply(_ operation: String, label: String) {
-        guard !isReadOnly else { return }
+        guard !isReadOnly, !isRunning else { return }
         let source = text
         let currentEncoding = encoding
         let currentEol = eol
@@ -1247,15 +1328,16 @@ private struct LineToolsSheet: View {
         activeTask = Task {
             defer { activeTask = nil }
             do {
-                let result = try await Task.detached(priority: .userInitiated) {
-                    try TesseraCoreBridge.transformLines(
-                        text: source,
-                        operation: operation,
-                        encoding: currentEncoding,
-                        eol: currentEol,
-                        exceptions: currentExceptions
-                    )
-                }.value
+                guard let result = try await runTransform(
+                    source,
+                    operation,
+                    currentEncoding,
+                    currentEol,
+                    currentExceptions
+                ) else {
+                    errorMessage = "Previous document operation is still finishing."
+                    return
+                }
                 guard !Task.isCancelled else { return }
                 switch onApplyTransform(result.text, result.exceptions, targetRevision) {
                 case .applied, .unchanged:

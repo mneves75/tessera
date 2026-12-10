@@ -17,7 +17,8 @@ use npp_core::search::{
 };
 use npp_core::sort::{Columns, SortKind, sort_order};
 use safe_save::{
-    FileBinding, read_bound_at_most, write_atomically, write_atomically_checking_revision,
+    FileBinding, SaveError, read_bound_at_most, write_atomically,
+    write_atomically_checking_revision,
 };
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +51,14 @@ struct DecodeResponse<'a> {
 struct WriteResponse {
     ok: bool,
     lossy_encoding: bool,
+    directory_not_writable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct StatusResponse {
+    ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -109,6 +118,25 @@ struct RangeEditResponse<'a> {
     widen_after: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
+    exceptions: Vec<(usize, &'a str)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MultiRangeSegmentJson<'a> {
+    byte_start: usize,
+    byte_end: usize,
+    text: String,
+    local_exceptions: Vec<(usize, &'a str)>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MultiRangeEditResponse<'a> {
+    ok: bool,
+    segments: Vec<MultiRangeSegmentJson<'a>>,
     exceptions: Vec<(usize, &'a str)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -679,6 +707,243 @@ pub fn reconcile_range_edit(
     })
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MultiRangeEditInput {
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub replacement: String,
+    #[serde(default)]
+    pub preserve_breaks: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultiRangeSegment {
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub text: String,
+    pub local_exceptions: Vec<(usize, Eol)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultiRangeEditOutcome {
+    pub segments: Vec<MultiRangeSegment>,
+    pub exceptions: Vec<(usize, Eol)>,
+}
+
+fn normalize_view_segment(segment: &str, base: Eol) -> (String, Vec<(usize, Eol)>) {
+    let mut lf = String::with_capacity(segment.len());
+    let mut breaks = Vec::new();
+    let mut chars = segment.chars().peekable();
+    while let Some(c) = chars.next() {
+        let ending = match c {
+            '\r' if chars.next_if_eq(&'\n').is_some() => Eol::Windows,
+            '\r' => Eol::Mac,
+            '\n' => Eol::Unix,
+            other => {
+                lf.push(other);
+                continue;
+            }
+        };
+        if ending != base {
+            breaks.push((lf.len(), ending));
+        }
+        lf.push('\n');
+    }
+    (lf, breaks)
+}
+
+/// Reconciles ascending disjoint LF byte-range edits simultaneously against `text`'s view bytes so
+/// adjacent edits across lone CR / lone LF breaks coalesce across the whole multi-range edit.
+pub fn reconcile_multi_range_edit(
+    text: &str,
+    eol: &str,
+    exceptions: &[(usize, Eol)],
+    edits: &[MultiRangeEditInput],
+) -> Result<MultiRangeEditOutcome, String> {
+    let base_eol = parse_eol(eol)?;
+    if edits.is_empty() {
+        return Ok(MultiRangeEditOutcome {
+            segments: Vec::new(),
+            exceptions: exceptions.to_vec(),
+        });
+    }
+    let format = build_view_format(eol, exceptions)?;
+    let doc_view = view(text, &format).map_err(|err| format!("{err:?}"))?;
+    let view_text = doc_view.text();
+    let view_bytes = view_text.as_bytes();
+
+    let mut segments: Vec<(Range<usize>, String)> = Vec::new();
+    let mut last_lf_end = 0usize;
+    let mut last_view_end = 0usize;
+    for edit in edits {
+        if edit.byte_start < last_lf_end
+            || edit.byte_start > edit.byte_end
+            || edit.byte_end > text.len()
+            || !text.is_char_boundary(edit.byte_start)
+            || !text.is_char_boundary(edit.byte_end)
+        {
+            return Err(format!(
+                "invalid multi-range edit {start}..{end}",
+                start = edit.byte_start,
+                end = edit.byte_end
+            ));
+        }
+        last_lf_end = edit.byte_end;
+        let view_range = doc_view.to_view(edit.byte_start)..doc_view.to_view(edit.byte_end);
+        let with: Cow<'_, str> = if edit.preserve_breaks {
+            Cow::Borrowed(&edit.replacement)
+        } else if edit.replacement.contains(['\r', '\n']) {
+            Cow::Owned(replace_breaks_with(&edit.replacement, base_eol.as_str()))
+        } else {
+            Cow::Borrowed(&edit.replacement)
+        };
+        let start = if view_range.start > 0 && view_bytes[view_range.start - 1] == b'\r' {
+            view_range.start - 1
+        } else {
+            view_range.start
+        };
+        let end = if view_bytes.get(view_range.end) == Some(&b'\n') {
+            view_range.end + 1
+        } else {
+            view_range.end
+        };
+        match segments.last_mut() {
+            Some((segment, seg_text)) if start <= segment.end => {
+                seg_text.push_str(&view_text[last_view_end..view_range.start]);
+                seg_text.push_str(&with);
+                segment.end = segment.end.max(end);
+            }
+            _ => {
+                if let Some((segment, seg_text)) = segments.last_mut() {
+                    seg_text.push_str(&view_text[last_view_end..segment.end]);
+                }
+                let mut seg_text = String::with_capacity(with.len() + 2);
+                seg_text.push_str(&view_text[start..view_range.start]);
+                seg_text.push_str(&with);
+                segments.push((start..end, seg_text));
+            }
+        }
+        last_view_end = view_range.end;
+    }
+    if let Some((segment, seg_text)) = segments.last_mut() {
+        seg_text.push_str(&view_text[last_view_end..segment.end]);
+    }
+
+    let mut out_segments = Vec::with_capacity(segments.len());
+    let mut out_exceptions = Vec::with_capacity(exceptions.len());
+    let mut old_iter = exceptions.iter().peekable();
+    let mut delta: isize = 0;
+
+    for (view_range, seg_view_text) in &segments {
+        let lf_start = doc_view.to_lf(view_range.start);
+        let lf_end = doc_view.to_lf(view_range.end);
+        while let Some(&&(at, ending)) = old_iter.peek() {
+            if at >= lf_start {
+                break;
+            }
+            out_exceptions.push(((at as isize + delta) as usize, ending));
+            old_iter.next();
+        }
+        let mut old_local_exceptions = Vec::new();
+        while let Some(&(at, ending)) = old_iter.next_if(|&&(at, _)| at < lf_end) {
+            old_local_exceptions.push((at - lf_start, ending));
+        }
+
+        let (new_lf, local_exceptions) = normalize_view_segment(seg_view_text, base_eol);
+        let new_lf_start = (lf_start as isize + delta) as usize;
+        out_exceptions.extend(
+            local_exceptions
+                .iter()
+                .map(|&(at, ending)| (new_lf_start + at, ending)),
+        );
+        delta += new_lf.len() as isize - (lf_end - lf_start) as isize;
+
+        if new_lf != text[lf_start..lf_end] || local_exceptions != old_local_exceptions {
+            out_segments.push(MultiRangeSegment {
+                byte_start: lf_start,
+                byte_end: lf_end,
+                text: new_lf,
+                local_exceptions,
+            });
+        }
+    }
+    out_exceptions.extend(old_iter.map(|&(at, ending)| ((at as isize + delta) as usize, ending)));
+
+    Ok(MultiRangeEditOutcome {
+        segments: out_segments,
+        exceptions: out_exceptions,
+    })
+}
+
+/// Verifies `path` is not a symlink and still matches `binding`'s identity and modification revision
+/// without creating temporary files in the parent directory.
+pub fn verify_bound_target(path: &Path, binding: Option<&FileBinding>) -> Result<(), String> {
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err("Refusing fallback save through symbolic link.".to_owned());
+    }
+    let current = FileBinding::destination(path).map_err(|err| err.to_string())?;
+    let Some(expected) = binding else {
+        return Ok(());
+    };
+    match (expected, &current) {
+        (
+            FileBinding::File {
+                folder,
+                file,
+                name,
+                revision,
+                ..
+            },
+            FileBinding::File {
+                folder: cur_folder,
+                file: cur_file,
+                name: cur_name,
+                revision: cur_revision,
+                ..
+            },
+        ) => {
+            if folder != cur_folder || file != cur_file || name != cur_name {
+                return Err(SaveError::FileChangedOnDisk {
+                    path: path.to_path_buf(),
+                }
+                .to_string());
+            }
+            if revision != cur_revision {
+                return Err(SaveError::FileModifiedOnDisk {
+                    path: path.to_path_buf(),
+                }
+                .to_string());
+            }
+            Ok(())
+        }
+        (
+            FileBinding::Absent {
+                folder: expected_folder,
+                ..
+            },
+            FileBinding::Absent {
+                folder: cur_folder, ..
+            },
+        ) => {
+            if expected_folder.is_some() && expected_folder != cur_folder {
+                return Err(SaveError::FileChangedOnDisk {
+                    path: path.to_path_buf(),
+                }
+                .to_string());
+            }
+            Ok(())
+        }
+        (FileBinding::Unknown, _) => Ok(()),
+        _ => Err(SaveError::FileChangedOnDisk {
+            path: path.to_path_buf(),
+        }
+        .to_string()),
+    }
+}
+
 pub fn transform_lines(
     text: &str,
     op: &str,
@@ -1116,7 +1381,17 @@ pub unsafe extern "C" fn tessera_ios_encode(
 
 enum WriteFailure {
     LossyEncoding(String),
+    DirectoryNotWritable(String),
     Other(String),
+}
+
+fn map_save_error(err: SaveError) -> WriteFailure {
+    match &err {
+        SaveError::DirectoryNotWritable { .. } => {
+            WriteFailure::DirectoryNotWritable(err.to_string())
+        }
+        _ => WriteFailure::Other(err.to_string()),
+    }
 }
 
 /// # Safety
@@ -1180,13 +1455,12 @@ pub unsafe extern "C" fn tessera_ios_write_bound_json(
             let holder = unsafe { &mut *existing };
             let saved =
                 write_atomically_checking_revision(path, &encoded, &holder.0, holder.0.revision())
-                    .map_err(|err| WriteFailure::Other(err.to_string()))?;
+                    .map_err(map_save_error)?;
             holder.0 = saved.binding;
         } else {
             let dest = FileBinding::destination(path)
                 .map_err(|err| WriteFailure::Other(err.to_string()))?;
-            let saved = write_atomically(path, &encoded, &dest)
-                .map_err(|err| WriteFailure::Other(err.to_string()))?;
+            let saved = write_atomically(path, &encoded, &dest).map_err(map_save_error)?;
             if !binding_inout.is_null() {
                 // SAFETY: Caller owns writable `*binding_inout` and frees via `tessera_ios_binding_free`.
                 unsafe {
@@ -1201,22 +1475,124 @@ pub unsafe extern "C" fn tessera_ios_write_bound_json(
         Ok(Ok(())) => to_c_json(&WriteResponse {
             ok: true,
             lossy_encoding: false,
+            directory_not_writable: false,
             error: None,
         }),
         Ok(Err(WriteFailure::LossyEncoding(error))) => to_c_json(&WriteResponse {
             ok: false,
             lossy_encoding: true,
+            directory_not_writable: false,
+            error: Some(error),
+        }),
+        Ok(Err(WriteFailure::DirectoryNotWritable(error))) => to_c_json(&WriteResponse {
+            ok: false,
+            lossy_encoding: false,
+            directory_not_writable: true,
             error: Some(error),
         }),
         Ok(Err(WriteFailure::Other(error))) => to_c_json(&WriteResponse {
             ok: false,
             lossy_encoding: false,
+            directory_not_writable: false,
             error: Some(error),
         }),
         Err(_) => to_c_json(&WriteResponse {
             ok: false,
             lossy_encoding: false,
+            directory_not_writable: false,
             error: Some("internal bound write panic".to_owned()),
+        }),
+    }
+}
+
+/// # Safety
+/// `path_bytes`/`path_len` must point to readable UTF-8 bytes when non-empty; `binding` may be
+/// null or a valid borrowed pointer produced by `tessera_ios_*`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tessera_ios_verify_bound_json(
+    path_bytes: *const u8,
+    path_len: usize,
+    binding: *const TesseraBoundFile,
+) -> *mut c_char {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Caller guarantees `path_bytes` covers `path_len` bytes for this call.
+        let path_str = unsafe { bytes_to_str(path_bytes, path_len) }.map_err(str::to_owned)?;
+        let expected = if binding.is_null() {
+            None
+        } else {
+            // SAFETY: Caller passes a valid shared reference to `TesseraBoundFile`.
+            Some(unsafe { &(&*binding).0 })
+        };
+        verify_bound_target(Path::new(path_str), expected)
+    }));
+
+    match result {
+        Ok(Ok(())) => to_c_json(&StatusResponse {
+            ok: true,
+            error: None,
+        }),
+        Ok(Err(error)) => to_c_json(&StatusResponse {
+            ok: false,
+            error: Some(error),
+        }),
+        Err(_) => to_c_json(&StatusResponse {
+            ok: false,
+            error: Some("internal bound verify panic".to_owned()),
+        }),
+    }
+}
+
+/// # Safety
+/// `path_bytes`/`path_len` must point to readable UTF-8 bytes when non-empty; `out_binding` must
+/// be non-null writable storage for `TesseraBoundFile *`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tessera_ios_capture_binding_json(
+    path_bytes: *const u8,
+    path_len: usize,
+    require_file: bool,
+    out_binding: *mut *mut TesseraBoundFile,
+) -> *mut c_char {
+    if !out_binding.is_null() {
+        // SAFETY: Caller provides writable `out_binding` storage initialized before work.
+        unsafe {
+            *out_binding = std::ptr::null_mut();
+        }
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if out_binding.is_null() {
+            return Err("null out_binding pointer".to_owned());
+        }
+        // SAFETY: Caller guarantees `path_bytes` covers `path_len` bytes for this call.
+        let path_str = unsafe { bytes_to_str(path_bytes, path_len) }.map_err(str::to_owned)?;
+        let path = Path::new(path_str);
+        if let Ok(meta) = std::fs::symlink_metadata(path)
+            && meta.file_type().is_symlink()
+        {
+            return Err("Refusing to bind symbolic link destination.".to_owned());
+        }
+        let binding = FileBinding::destination(path).map_err(|err| err.to_string())?;
+        if require_file && !matches!(binding, FileBinding::File { .. }) {
+            return Err("Target file does not exist after save.".to_owned());
+        }
+        // SAFETY: `out_binding` was checked non-null and transfers ownership cleanly to caller.
+        unsafe {
+            *out_binding = Box::into_raw(Box::new(TesseraBoundFile(binding)));
+        }
+        Ok(())
+    }));
+
+    match result {
+        Ok(Ok(())) => to_c_json(&StatusResponse {
+            ok: true,
+            error: None,
+        }),
+        Ok(Err(error)) => to_c_json(&StatusResponse {
+            ok: false,
+            error: Some(error),
+        }),
+        Err(_) => to_c_json(&StatusResponse {
+            ok: false,
+            error: Some("internal capture binding panic".to_owned()),
         }),
     }
 }
@@ -1590,6 +1966,96 @@ pub unsafe extern "C" fn tessera_ios_reconcile_range_edit_json(
             text: None,
             exceptions: Vec::new(),
             error: Some("internal edit panic".to_owned()),
+        }),
+    }
+}
+
+/// # Safety
+/// `text_bytes`/`text_len` must cover readable UTF-8 bytes when non-empty; `eol`, optional
+/// `exceptions_json`, and `edits_json` must be valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tessera_ios_reconcile_multi_range_edit_json(
+    text_bytes: *const u8,
+    text_len: usize,
+    eol: *const c_char,
+    exceptions_json: *const c_char,
+    edits_json: *const c_char,
+) -> *mut c_char {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Caller guarantees `text_bytes` covers `text_len` readable bytes for this call.
+        let Ok(text) = (unsafe { bytes_to_str(text_bytes, text_len) }) else {
+            return MultiRangeEditResponse {
+                ok: false,
+                segments: Vec::new(),
+                exceptions: Vec::new(),
+                error: Some("invalid UTF-8 text buffer".to_owned()),
+            };
+        };
+        let (eol_str, exceptions) = match parse_eol_and_exceptions(eol, exceptions_json) {
+            Ok(pair) => pair,
+            Err(error) => {
+                return MultiRangeEditResponse {
+                    ok: false,
+                    segments: Vec::new(),
+                    exceptions: Vec::new(),
+                    error: Some(error),
+                };
+            }
+        };
+        let edits_raw = match cstr_to_str(edits_json) {
+            Ok(raw) => raw,
+            Err(error) => {
+                return MultiRangeEditResponse {
+                    ok: false,
+                    segments: Vec::new(),
+                    exceptions: Vec::new(),
+                    error: Some(error.to_owned()),
+                };
+            }
+        };
+        let edits: Vec<MultiRangeEditInput> = match serde_json::from_str(edits_raw) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return MultiRangeEditResponse {
+                    ok: false,
+                    segments: Vec::new(),
+                    exceptions: Vec::new(),
+                    error: Some(format!("invalid edits JSON: {error}")),
+                };
+            }
+        };
+        match reconcile_multi_range_edit(text, &eol_str, &exceptions, &edits) {
+            Ok(outcome) => MultiRangeEditResponse {
+                ok: true,
+                segments: outcome
+                    .segments
+                    .into_iter()
+                    .map(|seg| MultiRangeSegmentJson {
+                        byte_start: seg.byte_start,
+                        byte_end: seg.byte_end,
+                        text: seg.text,
+                        local_exceptions: format_exceptions(seg.local_exceptions),
+                    })
+                    .collect(),
+                exceptions: format_exceptions(outcome.exceptions),
+                error: None,
+            },
+            Err(error) => MultiRangeEditResponse {
+                ok: false,
+                segments: Vec::new(),
+                exceptions: Vec::new(),
+                error: Some(error),
+            },
+        }
+    }));
+
+    match result {
+        Ok(resp) => to_c_json(&resp),
+        Err(_) => to_c_json(&MultiRangeEditResponse {
+            ok: false,
+            segments: Vec::new(),
+            exceptions: Vec::new(),
+            error: Some("internal multi-range edit panic".to_owned()),
         }),
     }
 }
@@ -2225,5 +2691,146 @@ mod tests {
             .expect("replace succeeds");
         assert_eq!(outcome.text.as_bytes(), b"a\0b");
         assert_eq!(outcome.count, 1);
+    }
+
+    #[test]
+    fn reconcile_multi_range_edit_coalesces_cr_lf_across_disjoint_ranges() {
+        // Disk bytes: `\rX\nY` (`\nX\nY` with `(0, CR)` in LF default).
+        // Deleting `\r` (0..1) and `X` (1..2) simultaneously must coalesce and leave `\nY` (`Y`? NO, `\nY`!).
+        let outcome = reconcile_multi_range_edit(
+            "\nX\nY",
+            "LF",
+            &[(0, Eol::Mac)],
+            &[
+                MultiRangeEditInput {
+                    byte_start: 0,
+                    byte_end: 1,
+                    replacement: String::new(),
+                    preserve_breaks: false,
+                },
+                MultiRangeEditInput {
+                    byte_start: 1,
+                    byte_end: 2,
+                    replacement: String::new(),
+                    preserve_breaks: false,
+                },
+            ],
+        )
+        .expect("reconcile");
+        assert_eq!(outcome.exceptions, Vec::<(usize, Eol)>::new());
+        assert_eq!(
+            outcome.segments,
+            vec![MultiRangeSegment {
+                byte_start: 0,
+                byte_end: 3,
+                text: "\n".to_owned(),
+                local_exceptions: Vec::new(),
+            }]
+        );
+
+        // Deleting `X` (1..2) and `Y` (3..4) joins `\r` and `\n` into `\r\n`.
+        let joined = reconcile_multi_range_edit(
+            "\nX\nY",
+            "LF",
+            &[(0, Eol::Mac)],
+            &[
+                MultiRangeEditInput {
+                    byte_start: 1,
+                    byte_end: 2,
+                    replacement: String::new(),
+                    preserve_breaks: false,
+                },
+                MultiRangeEditInput {
+                    byte_start: 3,
+                    byte_end: 4,
+                    replacement: String::new(),
+                    preserve_breaks: false,
+                },
+            ],
+        )
+        .expect("reconcile join");
+        assert_eq!(joined.exceptions, vec![(0, Eol::Windows)]);
+        assert_eq!(
+            joined.segments,
+            vec![MultiRangeSegment {
+                byte_start: 0,
+                byte_end: 4,
+                text: "\n".to_owned(),
+                local_exceptions: vec![(0, Eol::Windows)],
+            }]
+        );
+    }
+
+    #[test]
+    fn verify_bound_target_and_directory_not_writable_behavior() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempdir().expect("tempdir");
+        let file_path = dir.path().join("doc.txt");
+        fs::write(&file_path, b"hello\n").expect("seed");
+        let (_, binding) = read_bound_at_most(&file_path, MAX_IOS_DOCUMENT_BYTES).expect("read");
+        verify_bound_target(&file_path, Some(&binding)).expect("matches unchanged");
+
+        // Replace with a different inode -> changed on disk.
+        let alt_path = dir.path().join("alt.txt");
+        fs::write(&alt_path, b"hello\n").expect("alt");
+        fs::rename(&alt_path, &file_path).expect("replace");
+        let changed_err =
+            verify_bound_target(&file_path, Some(&binding)).expect_err("expected changed error");
+        assert!(
+            changed_err.contains("replaced on disk"),
+            "unexpected error: {changed_err}"
+        );
+
+        // Re-bind, chmod parent dir read-only (0o555), and confirm write_bound returns directoryNotWritable.
+        let mut cur_binding: *mut TesseraBoundFile = std::ptr::null_mut();
+        let path_str = file_path.to_str().expect("utf8 path");
+        // SAFETY: Valid pointers for read_bound.
+        let read_ptr = unsafe {
+            tessera_ios_read_bound_json(path_str.as_ptr(), path_str.len(), &mut cur_binding)
+        };
+        // SAFETY: Freed once.
+        unsafe { tessera_ios_string_free(read_ptr) };
+        assert!(!cur_binding.is_null());
+
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).expect("chmod 0o555");
+        let encoding = CString::new("UTF-8").expect("cstr");
+        let eol = CString::new("LF").expect("cstr");
+        let new_text = "updated\n";
+        // SAFETY: Valid buffers and exclusive `cur_binding` slot.
+        let write_ptr = unsafe {
+            tessera_ios_write_bound_json(
+                path_str.as_ptr(),
+                path_str.len(),
+                &mut cur_binding,
+                new_text.as_ptr(),
+                new_text.len(),
+                encoding.as_ptr(),
+                eol.as_ptr(),
+                std::ptr::null(),
+                false,
+            )
+        };
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).expect("restore 0o755");
+        // SAFETY: Valid JSON string returned by write_bound.
+        let parsed: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(write_ptr) }.to_str().expect("utf8"))
+                .expect("json");
+        // SAFETY: Freed once.
+        unsafe {
+            tessera_ios_string_free(write_ptr);
+            tessera_ios_binding_free(cur_binding);
+        }
+        assert_eq!(parsed["ok"], false);
+        assert_eq!(parsed["directoryNotWritable"], true);
+
+        // Symlink target is refused.
+        let sym_path = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&file_path, &sym_path).expect("symlink");
+        let sym_err = verify_bound_target(&sym_path, None).expect_err("refuses symlink");
+        assert!(
+            sym_err.contains("symbolic link"),
+            "unexpected symlink error: {sym_err}"
+        );
     }
 }

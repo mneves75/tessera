@@ -81,6 +81,25 @@ struct RangeEditResult: Sendable, Equatable {
     let exceptions: [EolException]
 }
 
+struct MultiRangeEditInput: Encodable, Sendable, Equatable {
+    let byteStart: Int
+    let byteEnd: Int
+    let replacement: String
+    let preserveBreaks: Bool
+}
+
+struct MultiRangeSegment: Sendable, Equatable {
+    let byteStart: Int
+    let byteEnd: Int
+    let text: String
+    let localExceptions: [EolException]
+}
+
+struct MultiRangeReconcileResult: Sendable, Equatable {
+    let segments: [MultiRangeSegment]
+    let exceptions: [EolException]
+}
+
 struct TextStats: Sendable, Equatable {
     let lines: Int
     let words: Int
@@ -117,11 +136,14 @@ final class SafeSaveBinding: @unchecked Sendable {
 enum TesseraCoreError: LocalizedError, Sendable {
     case coreFailure(String)
     case lossyEncoding(String)
+    case directoryNotWritable(String)
     case malformedResponse
 
     var errorDescription: String? {
         switch self {
-        case .coreFailure(let message), .lossyEncoding(let message):
+        case .coreFailure(let message),
+             .lossyEncoding(let message),
+             .directoryNotWritable(let message):
             return message
         case .malformedResponse:
             return "Invalid response from Tessera native core."
@@ -153,6 +175,12 @@ private struct DecodeEnvelope: Decodable {
 private struct WriteEnvelope: Decodable {
     let ok: Bool
     let lossyEncoding: Bool?
+    let directoryNotWritable: Bool?
+    let error: String?
+}
+
+private struct StatusEnvelope: Decodable {
+    let ok: Bool
     let error: String?
 }
 
@@ -208,6 +236,20 @@ private struct RangeEditEnvelope: Decodable {
         case exceptions
         case error
     }
+}
+
+private struct MultiRangeEditEnvelope: Decodable {
+    struct SegmentItem: Decodable {
+        let byteStart: Int
+        let byteEnd: Int
+        let text: String
+        let localExceptions: [DecodeEnvelope.RawException]
+    }
+
+    let ok: Bool
+    let segments: [SegmentItem]
+    let exceptions: [DecodeEnvelope.RawException]?
+    let error: String?
 }
 
 private struct StatsEnvelope: Decodable {
@@ -314,9 +356,53 @@ enum TesseraCoreBridge {
             if response.lossyEncoding == true {
                 throw TesseraCoreError.lossyEncoding(message)
             }
+            if response.directoryNotWritable == true {
+                throw TesseraCoreError.directoryNotWritable(message)
+            }
             throw TesseraCoreError.coreFailure(message)
         }
         return targetBinding
+    }
+
+    static func verifyBound(url: URL, binding: SafeSaveBinding?) throws {
+        let path = url.path(percentEncoded: false)
+        let invokeVerify: (OpaquePointer?) throws -> Data = { raw in
+            try withUtf8Bytes(path) { pathPtr, pathLen in
+                let cJson = tessera_ios_verify_bound_json(pathPtr, pathLen, raw)
+                return try takeOwnedJsonData(cJson)
+            }
+        }
+        let jsonData: Data
+        if let binding {
+            jsonData = try binding.withRawPointer { rawSlot in
+                try invokeVerify(rawSlot)
+            }
+        } else {
+            jsonData = try invokeVerify(nil)
+        }
+        let response = try JSONDecoder().decode(StatusEnvelope.self, from: jsonData)
+        guard response.ok else {
+            throw TesseraCoreError.coreFailure(
+                response.error ?? "Document changed on disk; save aborted."
+            )
+        }
+    }
+
+    static func captureBinding(url: URL, requireFile: Bool) throws -> SafeSaveBinding {
+        let path = url.path(percentEncoded: false)
+        var rawPtr: OpaquePointer?
+        let jsonData: Data = try withUtf8Bytes(path) { pathPtr, pathLen in
+            let cJson = tessera_ios_capture_binding_json(pathPtr, pathLen, requireFile, &rawPtr)
+            return try takeOwnedJsonData(cJson)
+        }
+        let binding = SafeSaveBinding(raw: rawPtr)
+        let response = try JSONDecoder().decode(StatusEnvelope.self, from: jsonData)
+        guard response.ok else {
+            throw TesseraCoreError.coreFailure(
+                response.error ?? "Failed to bind destination file."
+            )
+        }
+        return binding
     }
 
     static func reconcileExceptions(
@@ -549,6 +635,56 @@ enum TesseraCoreBridge {
             text: updated,
             exceptions: updatedExceptions
         )
+    }
+
+    static func reconcileMultiRangeEdit(
+        text: String,
+        eol: String = "LF",
+        exceptions: [EolException] = [],
+        edits: [MultiRangeEditInput]
+    ) throws -> MultiRangeReconcileResult {
+        guard !edits.isEmpty else {
+            return MultiRangeReconcileResult(segments: [], exceptions: exceptions)
+        }
+        let exceptionsJson = try encodeExceptionsJson(exceptions)
+        let editsData = try JSONEncoder().encode(edits)
+        guard let editsJson = String(data: editsData, encoding: .utf8) else {
+            throw TesseraCoreError.malformedResponse
+        }
+        let jsonData: Data = try withUtf8Bytes(text) { textPtr, textLen in
+            try eol.withCString { cEol in
+                try withOptionalCString(exceptionsJson) { cExc in
+                    try editsJson.withCString { cEdits in
+                        let cJson = tessera_ios_reconcile_multi_range_edit_json(
+                            textPtr,
+                            textLen,
+                            cEol,
+                            cExc,
+                            cEdits
+                        )
+                        return try takeOwnedJsonData(cJson)
+                    }
+                }
+            }
+        }
+        let response = try JSONDecoder().decode(MultiRangeEditEnvelope.self, from: jsonData)
+        guard response.ok else {
+            throw TesseraCoreError.coreFailure(
+                response.error ?? "Multi-range edit reconciliation failed."
+            )
+        }
+        let segments = response.segments.map { seg in
+            MultiRangeSegment(
+                byteStart: seg.byteStart,
+                byteEnd: seg.byteEnd,
+                text: seg.text,
+                localExceptions: seg.localExceptions.map { EolException(offset: $0.offset, eol: $0.eol) }
+            )
+        }
+        let updatedExceptions = (response.exceptions ?? []).map {
+            EolException(offset: $0.offset, eol: $0.eol)
+        }
+        return MultiRangeReconcileResult(segments: segments, exceptions: updatedExceptions)
     }
 
     private static func decodeTransformResult(
