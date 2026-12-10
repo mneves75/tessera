@@ -60,6 +60,18 @@ enum ImageState {
     Unavailable,
 }
 
+/// Explicit index reload state (`docs/formal/preview-sync/`).
+enum IndexSync {
+    Idle,
+    Loading { generation: u64, _task: Task<()> },
+}
+
+/// Explicit preview link resolution state (`docs/formal/preview-sync/`).
+enum NavSync {
+    Idle,
+    Resolving { generation: u64, _task: Task<()> },
+}
+
 #[derive(Clone)]
 enum InlineTarget {
     Url(String),
@@ -176,9 +188,10 @@ pub struct NotePreviewView {
     toc_open: bool,
     index: Option<Arc<Index>>,
     backlinks: Vec<BacklinkEntry>,
-    index_generation: u64,
-    index_task: Option<Task<()>>,
-    nav_task: Option<Task<()>>,
+    next_index_gen: u64,
+    index_sync: IndexSync,
+    next_nav_gen: u64,
+    nav_sync: NavSync,
     math_batch_id: u64,
     math_cache: HashMap<MathCacheKey, MathState>,
     image_cache: HashMap<String, ImageState>,
@@ -338,9 +351,10 @@ impl NotePreviewView {
             toc_open: false,
             index: None,
             backlinks: Vec::new(),
-            index_generation: 0,
-            index_task: None,
-            nav_task: None,
+            next_index_gen: 0,
+            index_sync: IndexSync::Idle,
+            next_nav_gen: 0,
+            nav_sync: NavSync::Idle,
             math_batch_id: 0,
             math_cache: HashMap::new(),
             image_cache: HashMap::new(),
@@ -539,8 +553,8 @@ impl NotePreviewView {
         let Some(vault_root) = self.vault.clone() else {
             return;
         };
-        self.index_generation = self.index_generation.wrapping_add(1);
-        let generation = self.index_generation;
+        self.next_index_gen = self.next_index_gen.wrapping_add(1);
+        let generation = self.next_index_gen;
         let rel_path = self.note_rel_path.clone();
         let task = cx.background_executor().spawn(async move {
             let vault = Vault::open(&vault_root).ok()?;
@@ -551,19 +565,24 @@ impl NotePreviewView {
                 .unwrap_or_default();
             Some((Arc::new(index), backlinks))
         });
-        self.index_task = Some(cx.spawn(async move |this, cx| {
+        let ui_task = cx.spawn(async move |this, cx| {
             let built = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.index_task = None;
-                if this.index_generation == generation
-                    && let Some((index, backlinks)) = built
-                {
+                if !matches!(this.index_sync, IndexSync::Loading { generation: g, .. } if g == generation) {
+                    return;
+                }
+                this.index_sync = IndexSync::Idle;
+                if let Some((index, backlinks)) = built {
                     this.index = Some(index);
                     this.backlinks = backlinks;
                     cx.notify();
                 }
             });
-        }));
+        });
+        self.index_sync = IndexSync::Loading {
+            generation,
+            _task: ui_task,
+        };
     }
 
     fn schedule_preview_to_editor_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -643,18 +662,27 @@ impl NotePreviewView {
             )
         });
         let target_for_ui = target.to_owned();
-        self.nav_task = Some(cx.spawn_in(window, async move |this, cx| {
+        self.next_nav_gen = self.next_nav_gen.wrapping_add(1);
+        let generation = self.next_nav_gen;
+        let ui_task = cx.spawn_in(window, async move |this, cx| {
             let (resolved, scanned_fresh) = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.nav_task = None;
+                if !matches!(this.nav_sync, NavSync::Resolving { generation: g, .. } if g == generation) {
+                    return;
+                }
+                this.nav_sync = NavSync::Idle;
                 // Keep `reload_index` as the single writer of `self.index` / `self.backlinks`.
-                if scanned_fresh && this.index_task.is_none() {
+                if scanned_fresh && matches!(this.index_sync, IndexSync::Idle) {
                     this.reload_index(cx);
                 }
                 this.open_resolved(resolved, &target_for_ui, window, cx);
                 cx.notify();
             });
-        }));
+        });
+        self.nav_sync = NavSync::Resolving {
+            generation,
+            _task: ui_task,
+        };
     }
 
     fn open_markdown_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -684,18 +712,27 @@ impl NotePreviewView {
             )
         });
         let url_for_ui = url.to_owned();
-        self.nav_task = Some(cx.spawn_in(window, async move |this, cx| {
+        self.next_nav_gen = self.next_nav_gen.wrapping_add(1);
+        let generation = self.next_nav_gen;
+        let ui_task = cx.spawn_in(window, async move |this, cx| {
             let (resolved, scanned_fresh) = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.nav_task = None;
+                if !matches!(this.nav_sync, NavSync::Resolving { generation: g, .. } if g == generation) {
+                    return;
+                }
+                this.nav_sync = NavSync::Idle;
                 // Keep `reload_index` as the single writer of `self.index` / `self.backlinks`.
-                if scanned_fresh && this.index_task.is_none() {
+                if scanned_fresh && matches!(this.index_sync, IndexSync::Idle) {
                     this.reload_index(cx);
                 }
                 this.open_resolved(resolved, &url_for_ui, window, cx);
                 cx.notify();
             });
-        }));
+        });
+        self.nav_sync = NavSync::Resolving {
+            generation,
+            _task: ui_task,
+        };
     }
 
     fn open_resolved(

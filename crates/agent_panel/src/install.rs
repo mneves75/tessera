@@ -123,14 +123,33 @@ pub struct EgressProxy {
     accept: Option<JoinHandle<()>>,
 }
 
+/// Lifecycle of [`EgressProxy`]'s accept loop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ProxyPhase {
+    #[default]
+    Running,
+    Stopping,
+    Stopped,
+}
+
 /// The connections a proxy holds, each with its sockets (the client's, then the upstream's).
 #[derive(Default)]
 struct Open {
-    stopped: bool,
+    phase: ProxyPhase,
     next: u64,
     sockets: HashMap<u64, Vec<TcpStream>>,
     /// Every accepted connection, tunnelled or still reading its request.
     live: usize,
+}
+
+struct AcceptGuard {
+    open: Arc<Mutex<Open>>,
+}
+
+impl Drop for AcceptGuard {
+    fn drop(&mut self) {
+        lock(&self.open).phase = ProxyPhase::Stopped;
+    }
 }
 
 fn lock(open: &Mutex<Open>) -> MutexGuard<'_, Open> {
@@ -191,10 +210,12 @@ impl EgressProxy {
             .spawn({
                 let open = open.clone();
                 move || {
+                    let _stopped = AcceptGuard { open: open.clone() };
+                    let listener = listener;
                     for client in listener.incoming() {
                         let Ok(mut client) = client else { continue };
                         let mut held = lock(&open);
-                        if held.stopped {
+                        if held.phase != ProxyPhase::Running {
                             break;
                         }
                         if held.live >= MAX_CONNECTIONS {
@@ -255,15 +276,16 @@ impl Drop for EgressProxy {
     fn drop(&mut self) {
         {
             let mut held = lock(&self.open);
-            held.stopped = true;
+            if held.phase == ProxyPhase::Running {
+                held.phase = ProxyPhase::Stopping;
+            }
             for socket in held.sockets.values().flatten() {
                 let _ = socket.shutdown(Shutdown::Both);
             }
         }
-        // Wakes the accept loop so it sees `stopped`; if that fails, the loop still serves no one.
-        if TcpStream::connect(self.addr).is_ok()
-            && let Some(accept) = self.accept.take()
-        {
+        // Wake the accept loop and unconditionally join so listener drops before `drop` returns.
+        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1));
+        if let Some(accept) = self.accept.take() {
             let _ = accept.join();
         }
     }
@@ -326,7 +348,7 @@ fn tunnel(
     // local client that never gets either cannot exhaust what npm needs.
     {
         let mut held = lock(open);
-        if held.stopped {
+        if held.phase != ProxyPhase::Running {
             return;
         }
         if held.sockets.len() >= MAX_TUNNELS {
@@ -348,7 +370,7 @@ fn tunnel(
         let Ok(socket) = upstream.try_clone() else {
             return;
         };
-        if held.stopped {
+        if held.phase != ProxyPhase::Running {
             return;
         }
         held.sockets.entry(id).or_default().push(socket);

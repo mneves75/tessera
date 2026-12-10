@@ -102,6 +102,46 @@ enum Where {
     Projects(npp_core::search::filters::Filters),
 }
 
+/// Explicit Find in Files / Replace in Files session state (`docs/formal/find-session/`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FilesSession {
+    #[default]
+    Idle,
+    Searching {
+        generation: u64,
+    },
+    ReplacingInFiles,
+}
+
+/// RAII guard resetting `FilesSession::ReplacingInFiles` on cancel or drop.
+struct ReplaceSessionGuard {
+    app: gpui::AsyncApp,
+    state: Entity<FindDialog>,
+    active: bool,
+}
+
+impl ReplaceSessionGuard {
+    fn clear(&mut self) {
+        if self.active {
+            self.active = false;
+            let state = self.state.clone();
+            let _ = self.app.update(|cx| {
+                state.update(cx, |state, _| {
+                    if state.session == FilesSession::ReplacingInFiles {
+                        state.session = FilesSession::Idle;
+                    }
+                });
+            });
+        }
+    }
+}
+
+impl Drop for ReplaceSessionGuard {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 /// The dialog's state for the session.
 pub(crate) struct FindDialog {
     pub(crate) dialog: Dialog,
@@ -139,10 +179,17 @@ pub(crate) struct FindDialog {
     /// The workspace window the dialog acts on.
     owner: Option<AnyWindowHandle>,
     pub(crate) window: Option<WindowHandle<FindWindow>>,
-    /// Guards against overlapping Replace in Files prompts/operations.
-    replacing_in_files: bool,
+    /// Active Find in Files / Replace in Files session state.
+    pub(crate) session: FilesSession,
+    next_search_gen: u64,
     /// Find/Replace tab "Highlight all matches" (`findDlgHighlightMatches` parity).
     pub(crate) highlight_matches: bool,
+}
+
+impl FindDialog {
+    pub(crate) fn is_replacing_in_files(&self) -> bool {
+        self.session == FilesSession::ReplacingInFiles
+    }
 }
 
 struct Global_(Entity<FindDialog>);
@@ -195,7 +242,8 @@ fn dialog_or_create(cx: &mut App) -> Entity<FindDialog> {
         status: None,
         owner: None,
         window: None,
-        replacing_in_files: false,
+        session: FilesSession::Idle,
+        next_search_gen: 0,
         highlight_matches: false,
     });
     cx.set_global(Global_(state.clone()));
@@ -1224,7 +1272,7 @@ impl FindWindow {
     fn find_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.state.read(cx).dialog.tab;
         if !matches!(tab, Tab::FindInFiles | Tab::FindInProjects)
-            || self.state.read(cx).replacing_in_files
+            || self.state.read(cx).is_replacing_in_files()
         {
             return;
         }
@@ -1255,27 +1303,40 @@ impl FindWindow {
         let Some(task) = task else {
             return;
         };
+        let generation = self.state.update(cx, |state, _| {
+            state.next_search_gen = state.next_search_gen.wrapping_add(1);
+            let gen_id = state.next_search_gen;
+            state.session = FilesSession::Searching { generation: gen_id };
+            gen_id
+        });
         self.find_in_files_task = Some(cx.spawn_in(window, async move |this, cx| {
             let done = task.await;
-            this.update_in(cx, |this, window, cx| match done {
-                Some(FindAll {
-                    error: Some(error), ..
-                }) => {
-                    let line = status::invalid_regex(&match error {
-                        npp_core::search::Error::InvalidRegex(message) => message,
-                        error => error.to_string(),
-                    });
-                    set_status(&this.state, Some(line), cx);
+            this.update_in(cx, |this, window, cx| {
+                if this.state.read(cx).session != (FilesSession::Searching { generation }) {
+                    return;
                 }
-                Some(FindAll { hits, .. }) if hits > 0 => {
-                    owner
-                        .update(cx, |_, window, _| window.activate_window())
-                        .log_err();
-                    if !searching(cx).always_visible {
-                        this.close(window, cx);
+                this.state
+                    .update(cx, |state, _| state.session = FilesSession::Idle);
+                match done {
+                    Some(FindAll {
+                        error: Some(error), ..
+                    }) => {
+                        let line = status::invalid_regex(&match error {
+                            npp_core::search::Error::InvalidRegex(message) => message,
+                            error => error.to_string(),
+                        });
+                        set_status(&this.state, Some(line), cx);
                     }
+                    Some(FindAll { hits, .. }) if hits > 0 => {
+                        owner
+                            .update(cx, |_, window, _| window.activate_window())
+                            .log_err();
+                        if !searching(cx).always_visible {
+                            this.close(window, cx);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             })
             .log_err();
         }));
@@ -1288,18 +1349,19 @@ impl FindWindow {
         if !matches!(
             self.state.read(cx).dialog.tab,
             Tab::FindInFiles | Tab::FindInProjects
-        ) || self.state.read(cx).replacing_in_files
+        ) || self.state.read(cx).is_replacing_in_files()
         {
             return;
         }
         self.find_in_files_task = None;
         self.state.update(cx, |state, _| {
             state.status = None;
-            state.replacing_in_files = true;
+            state.session = FilesSession::ReplacingInFiles;
         });
         let Some(place) = self.files_where(window, cx) else {
-            self.state
-                .update(cx, |state, _| state.replacing_in_files = false);
+            self.state.update(cx, |state, _| {
+                state.session = FilesSession::Idle;
+            });
             return;
         };
         let message = match &place {
@@ -1326,13 +1388,13 @@ impl FindWindow {
         let state = self.state.clone();
         let app = cx.to_async();
         cx.spawn_in(window, async move |this, cx| {
-            let clear = || {
-                app.update(|cx| {
-                    state.update(cx, |state, _| state.replacing_in_files = false);
-                });
+            let mut guard = ReplaceSessionGuard {
+                app,
+                state,
+                active: true,
             };
             if answer.await != Ok(0) {
-                clear();
+                guard.clear();
                 return;
             }
             let task = this
@@ -1366,11 +1428,11 @@ impl FindWindow {
                 .ok()
                 .flatten();
             let Some(task) = task else {
-                clear();
+                guard.clear();
                 return;
             };
             let done = task.await;
-            clear();
+            guard.clear();
             this.update(cx, |this, cx| {
                 let line = replaced_line("Replace in Files", done);
                 set_status(&this.state, Some(line), cx);
@@ -3906,12 +3968,12 @@ pub(crate) mod tests {
         type_files_fields("zz", "*.txt", &root.to_string_lossy(), cx);
         in_find_window(super::ReplaceInFiles, cx);
         let dialog = state(cx);
-        assert!(cx.read(|cx| dialog.read(cx).replacing_in_files));
+        assert!(cx.read(|cx| dialog.read(cx).is_replacing_in_files()));
         // Second click while prompt is pending must be ignored (no second prompt queued).
         in_find_window(super::ReplaceInFiles, cx);
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
-        assert!(!cx.read(|cx| dialog.read(cx).replacing_in_files));
+        assert!(!cx.read(|cx| dialog.read(cx).is_replacing_in_files()));
         assert!(
             !cx.has_pending_prompt(),
             "second ReplaceInFiles click must not queue a second prompt"
