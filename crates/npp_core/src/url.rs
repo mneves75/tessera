@@ -4,9 +4,24 @@
 //! scheme counts as a delimiter just as it does there.
 
 use std::ops::Range;
+use std::sync::OnceLock;
 
 /// The schemes Notepad++ always knows, before `uriCustomizedSchemes` (`:3401-3402`).
 const BUILT_IN_SCHEMES: &str = "ftp:// http:// https:// mailto: file:// ";
+
+fn parse_schemes(custom_schemes: &str) -> Vec<Vec<u16>> {
+    BUILT_IN_SCHEMES
+        .split(' ')
+        .chain(custom_schemes.split(' '))
+        .filter(|s| !s.is_empty())
+        .map(|s| s.encode_utf16().collect())
+        .collect()
+}
+
+fn default_schemes() -> &'static [Vec<u16>] {
+    static DEFAULT: OnceLock<Vec<Vec<u16>>> = OnceLock::new();
+    DEFAULT.get_or_init(|| parse_schemes(crate::formats::config::DEFAULT_URI_SCHEMES))
+}
 
 /// The byte ranges of `text` Notepad++ marks with `URL_INDIC`, in order. `custom_schemes` is
 /// config.xml's `uriCustomizedSchemes` (`NppGUI::_uriSchemes`, default
@@ -16,11 +31,13 @@ pub fn find(text: &str, custom_schemes: &str) -> Vec<Range<usize>> {
     if memchr::memchr(b':', text.as_bytes()).is_none() {
         return Vec::new();
     }
-    let schemes: Vec<Vec<u16>> = format!("{BUILT_IN_SCHEMES}{custom_schemes} ")
-        .split(' ')
-        .filter(|s| !s.is_empty())
-        .map(|s| s.encode_utf16().collect())
-        .collect();
+    let custom_buf;
+    let schemes: &[Vec<u16>] = if custom_schemes == crate::formats::config::DEFAULT_URI_SCHEMES {
+        default_schemes()
+    } else {
+        custom_buf = parse_schemes(custom_schemes);
+        &custom_buf
+    };
     let wide: Vec<u16> = text.encode_utf16().collect();
     // Byte offset of each UTF-16 unit, and of the end (`WideCharToMultiByte` of each segment).
     let mut byte_at = Vec::with_capacity(wide.len() + 1);
@@ -35,7 +52,7 @@ pub fn find(text: &str, custom_schemes: &str) -> Vec<Range<usize>> {
     let mut start = 0;
     // The loop of `addHotSpot` (`:3758-3777`).
     while start < wide.len() {
-        let (is_url, len) = is_url(&wide, start, &schemes);
+        let (is_url, len) = is_url(&wide, start, schemes);
         if len == 0 {
             break;
         }
