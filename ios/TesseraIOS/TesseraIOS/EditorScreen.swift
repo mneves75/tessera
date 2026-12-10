@@ -648,6 +648,11 @@ struct TesseraTextView: UIViewRepresentable {
             guard editOutcome.accepted else {
                 return false
             }
+            guard editOutcome.changed else {
+                syncedRevision = editOutcome.updatedRevision
+                pendingDelegateSync = false
+                return false
+            }
             if editOutcome.requiresExplicitTextStorageSync {
                 let editRange = NSRange(
                     location: editOutcome.widenedLocation,
@@ -1094,15 +1099,18 @@ private struct FindReplaceSheet: View {
                         .font(.system(.body, design: .monospaced))
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
+                        .disabled(isRunning)
 
                     TextField("Replacement ($1, \\1)", text: $replacement)
                         .font(.system(.body, design: .monospaced))
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
-                        .disabled(isReadOnly)
+                        .disabled(isReadOnly || isRunning)
 
                     Toggle("Match case", isOn: $matchCase)
+                        .disabled(isRunning)
                     Toggle(". matches newline", isOn: $dotMatchesNewline)
+                        .disabled(isRunning)
                 }
 
                 if isReadOnly {
@@ -1177,18 +1185,29 @@ private struct FindReplaceSheet: View {
                 }
             }
             .onChange(of: pattern) {
+                activeTask?.cancel()
+                activeTask = nil
                 matches = []
                 truncated = false
                 hasSearched = false
                 errorMessage = nil
             }
+            .onChange(of: replacement) {
+                activeTask?.cancel()
+                activeTask = nil
+                errorMessage = nil
+            }
             .onChange(of: matchCase) {
+                activeTask?.cancel()
+                activeTask = nil
                 matches = []
                 truncated = false
                 hasSearched = false
                 errorMessage = nil
             }
             .onChange(of: dotMatchesNewline) {
+                activeTask?.cancel()
+                activeTask = nil
                 matches = []
                 truncated = false
                 hasSearched = false
@@ -1307,6 +1326,10 @@ private struct FindReplaceSheet: View {
                     currentExceptions
                 ) else {
                     guard !Task.isCancelled,
+                          pat == pattern,
+                          rep == replacement,
+                          mc == matchCase,
+                          dot == dotMatchesNewline,
                           targetRevision == currentDocumentRevision(),
                           targetGeneration == currentLoadGeneration() else {
                         return
@@ -1314,7 +1337,13 @@ private struct FindReplaceSheet: View {
                     errorMessage = "Previous document operation is still finishing."
                     return
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled,
+                      pat == pattern,
+                      rep == replacement,
+                      mc == matchCase,
+                      dot == dotMatchesNewline else {
+                    return
+                }
                 guard targetRevision == currentDocumentRevision(),
                       targetGeneration == currentLoadGeneration() else {
                     errorMessage = "Document changed while Replace All was running; results discarded."
@@ -1342,7 +1371,13 @@ private struct FindReplaceSheet: View {
                     errorMessage = "Document changed while Replace All was running; results discarded."
                 }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled,
+                      pat == pattern,
+                      rep == replacement,
+                      mc == matchCase,
+                      dot == dotMatchesNewline else {
+                    return
+                }
                 errorMessage = error.localizedDescription
             }
         }

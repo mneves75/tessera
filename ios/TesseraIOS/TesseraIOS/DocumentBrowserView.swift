@@ -300,13 +300,16 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         let document = box.value
         let presenter = presentedViewController ?? self
         let bomTarget: String? = switch document.model.encoding {
+        case "UTF-8": "UTF-8 BOM"
         case "UTF-16 LE No BOM": "UTF-16 LE"
         case "UTF-16 BE No BOM": "UTF-16 BE"
         default: nil
         }
-        let title = bomTarget == nil
-            ? "Characters Not Supported in \(document.model.encoding)"
-            : "Encoding Cannot Be Reopened Without BOM"
+        let isBomlessUtf16 = document.model.encoding == "UTF-16 LE No BOM"
+            || document.model.encoding == "UTF-16 BE No BOM"
+        let title = isBomlessUtf16
+            ? "Encoding Cannot Be Reopened Without BOM"
+            : "Encoding May Not Reopen Losslessly (\(document.model.encoding))"
         let alert = UIAlertController(
             title: title,
             message: document.model.lastError ?? "Some characters cannot be saved losslessly in \(document.model.encoding).",
@@ -321,14 +324,16 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
                 }
             })
         }
-        alert.addAction(UIAlertAction(title: "Convert to UTF-8 & Save", style: .default) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                if document.convertToUtf8() {
-                    await self?.closeDocument(box)
+        if document.model.encoding != "UTF-8" {
+            alert.addAction(UIAlertAction(title: "Convert to UTF-8 & Save", style: .default) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    if document.convertToUtf8() {
+                        await self?.closeDocument(box)
+                    }
                 }
-            }
-        })
-        alert.addAction(UIAlertAction(title: bomTarget == nil ? "Save Anyway (Lossy)" : "Save Anyway (No BOM)", style: .destructive) { [weak self] _ in
+            })
+        }
+        alert.addAction(UIAlertAction(title: isBomlessUtf16 ? "Save Anyway (No BOM)" : "Save Anyway (Lossy)", style: .destructive) { [weak self] _ in
             Task { @MainActor [weak self] in
                 document.allowLossySaveOnce()
                 await self?.closeDocument(box)

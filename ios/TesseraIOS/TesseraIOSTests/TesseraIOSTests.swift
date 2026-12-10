@@ -2264,4 +2264,85 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertEqual(reopened.text, "Āab")
         XCTAssertTrue(reopened.lossless)
     }
+
+    @MainActor
+    func testNormalizedNoOpCrlfPasteOverExistingBreakDoesNotDesyncUiKit() throws {
+        let doc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("noop-crlf-paste.txt")
+        )
+        doc.applyDecoded(try TesseraCoreBridge.decode(data: Data("ab\r\ncd".utf8)))
+        XCTAssertEqual(doc.model.eol, "CRLF")
+        XCTAssertEqual(doc.model.text, "ab\ncd")
+        let gen = doc.model.syncedLoadGeneration
+        let epochBefore = doc.model.eolEpoch
+
+        let representable = TesseraTextView(
+            text: doc.model.text,
+            revision: doc.model.revision,
+            loadGeneration: gen,
+            eolEpoch: epochBefore,
+            latestBulkEdit: doc.model.latestBulkEdit,
+            wrapLines: true,
+            isEditable: true,
+            onApplyMultiRangeEdit: { ranges, rep, preserveBreaks, expectedGen in
+                doc.applyMultiRangeCanvasEdit(
+                    ranges: ranges,
+                    replacement: rep,
+                    preserveBreaks: preserveBreaks,
+                    expectedLoadGeneration: expectedGen
+                )
+            },
+            onApplyCanvasEdit: { loc, len, rep, preserveBreaks, expectedGen in
+                doc.applyCanvasEdit(
+                    location: loc,
+                    length: len,
+                    replacement: rep,
+                    preserveBreaks: preserveBreaks,
+                    expectedLoadGeneration: expectedGen
+                )
+            },
+            onApplyUndoDelta: { loc, repLen, fragment, delta, expectedGen, expectedEpoch in
+                doc.applyUndoDelta(
+                    location: loc,
+                    replaceLength: repLen,
+                    fragment: fragment,
+                    exceptionDelta: delta,
+                    expectedLoadGeneration: expectedGen,
+                    expectedEolEpoch: expectedEpoch
+                )
+            },
+            onApplyBatchUndoDelta: { segments, expectedGen, expectedEpoch in
+                doc.applyBatchUndoDelta(
+                    segments: segments,
+                    expectedLoadGeneration: expectedGen,
+                    expectedEolEpoch: expectedEpoch
+                )
+            },
+            onConsumeBulkEdit: { doc.clearBulkEditIfMatching($0) },
+            onFallbackTextChange: { updated, expectedGen in
+                _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
+            }
+        )
+        let coordinator = representable.makeCoordinator()
+        let textView = UITextView()
+        textView.text = doc.model.text
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        coordinator.syncedLoadGeneration = gen
+        coordinator.syncedEolEpoch = epochBefore
+        coordinator.syncedRevision = doc.model.revision
+
+        // Pasting `\r\n` over the existing LF-normalized `\n` at 2..<3 is a model no-op: UIKit must suppress raw insertion.
+        XCTAssertFalse(coordinator.textView(textView, shouldChangeTextIn: NSRange(location: 2, length: 1), replacementText: "\r\n"))
+        XCTAssertEqual(textView.text, "ab\ncd")
+        XCTAssertEqual(doc.model.text, "ab\ncd")
+
+        // Subsequent edit right after `\n` (offset 3) stays synchronized between UIKit and model.
+        let typingRange = NSRange(location: 3, length: 0)
+        XCTAssertTrue(coordinator.textView(textView, shouldChangeTextIn: typingRange, replacementText: "X"))
+        textView.textStorage.replaceCharacters(in: typingRange, with: "X")
+        coordinator.textViewDidChange(textView)
+        XCTAssertEqual(textView.text, "ab\nXcd")
+        XCTAssertEqual(doc.model.text, "ab\nXcd")
+    }
 }
