@@ -76,6 +76,83 @@ fn tokenize(input: &str) -> Vec<Token> {
     tokenize_counting(input, &mut 0)
 }
 
+fn skipped_end_tag(name: &str) -> Option<&'static str> {
+    match name {
+        "script" => Some("</script>"),
+        "style" => Some("</style>"),
+        "head" => Some("</head>"),
+        "noscript" => Some("</noscript>"),
+        _ => None,
+    }
+}
+
+fn push_text_token(tokens: &mut Vec<Token>, raw: &str) {
+    let text = decode_entities(raw);
+    if text.is_empty() {
+        return;
+    }
+    if let Some(Token::Text(prev)) = tokens.last_mut() {
+        prev.push_str(&text);
+    } else {
+        tokens.push(Token::Text(text));
+    }
+}
+
+fn try_consume_tag(
+    input: &str,
+    i: usize,
+    seen: &mut [u8],
+    steps: &mut usize,
+    tokens: &mut Vec<Token>,
+    skip_until: &mut Option<&'static str>,
+) -> Option<usize> {
+    let bytes = input.as_bytes();
+    if input[i..].starts_with("<!--") {
+        return Some(
+            input[i + 4..]
+                .find("-->")
+                .map_or(bytes.len(), |end| i + 4 + end + 3),
+        );
+    }
+    if input[i..].starts_with("<!") || input[i..].starts_with("<?") {
+        return Some(find_tag_end(bytes, i + 2, seen, steps).map_or(bytes.len(), |end| end + 1));
+    }
+    let opens_tag = bytes.get(i + 1).is_some_and(|&b| {
+        b.is_ascii_alphabetic()
+            || (b == b'/' && bytes.get(i + 2).is_some_and(u8::is_ascii_alphabetic))
+    });
+    if !opens_tag {
+        return None;
+    }
+    let tag_end = find_tag_end(bytes, i + 1, seen, steps)?;
+    let raw_tag = input[i + 1..tag_end].trim();
+    if let Some(rest) = raw_tag.strip_prefix('/') {
+        let name = rest
+            .split(|c: char| c.is_ascii_whitespace())
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !name.is_empty() {
+            tokens.push(Token::EndTag { name });
+        }
+    } else if !raw_tag.is_empty() {
+        let (name, attrs, self_closing) = parse_start_tag(raw_tag);
+        if !name.is_empty() {
+            if !self_closing {
+                *skip_until = skipped_end_tag(name.as_str());
+            }
+            if skip_until.is_none() && skipped_end_tag(name.as_str()).is_none() {
+                tokens.push(Token::StartTag {
+                    name,
+                    attrs,
+                    self_closing,
+                });
+            }
+        }
+    }
+    Some(tag_end + 1)
+}
+
 /// [`tokenize`], adding to `steps` each byte a tag-end scan looks at.
 fn tokenize_counting(input: &str, steps: &mut usize) -> Vec<Token> {
     let mut tokens = Vec::new();
@@ -86,92 +163,25 @@ fn tokenize_counting(input: &str, steps: &mut usize) -> Vec<Token> {
 
     while i < bytes.len() {
         if let Some(end_tag) = skip_until {
-            if let Some(pos) = find_end_tag(input, i, end_tag) {
-                i = pos;
-                skip_until = None;
-            } else {
+            let Some(pos) = find_end_tag(input, i, end_tag) else {
                 break;
-            }
+            };
+            i = pos;
+            skip_until = None;
             continue;
         }
-
-        if bytes[i] == b'<' {
-            if input[i..].starts_with("<!--") {
-                if let Some(end) = input[i + 4..].find("-->") {
-                    i += 4 + end + 3;
-                } else {
-                    break;
-                }
-                continue;
-            }
-            if input[i..].starts_with("<!") || input[i..].starts_with("<?") {
-                if let Some(end) = find_tag_end(bytes, i + 2, &mut seen, steps) {
-                    i = end + 1;
-                } else {
-                    break;
-                }
-                continue;
-            }
-
-            // HTML5 tag open state: `<` opens a tag only when followed immediately by an ASCII
-            // letter, or `/` followed by an ASCII letter. Otherwise `<` (e.g. `1 < 2 <script>`)
-            // is literal text and must not swallow a following tag opener.
-            let opens_tag = bytes.get(i + 1).is_some_and(|&b| {
-                b.is_ascii_alphabetic()
-                    || (b == b'/' && bytes.get(i + 2).is_some_and(u8::is_ascii_alphabetic))
-            });
-            if opens_tag && let Some(tag_end) = find_tag_end(bytes, i + 1, &mut seen, steps) {
-                let raw_tag = input[i + 1..tag_end].trim();
-                i = tag_end + 1;
-                if let Some(rest) = raw_tag.strip_prefix('/') {
-                    let name = rest
-                        .split(|c: char| c.is_ascii_whitespace())
-                        .next()
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    if !name.is_empty() {
-                        tokens.push(Token::EndTag { name });
-                    }
-                } else if !raw_tag.is_empty() {
-                    let (name, attrs, self_closing) = parse_start_tag(raw_tag);
-                    if !name.is_empty() {
-                        if !self_closing {
-                            skip_until = match name.as_str() {
-                                "script" => Some("</script>"),
-                                "style" => Some("</style>"),
-                                "head" => Some("</head>"),
-                                "noscript" => Some("</noscript>"),
-                                _ => None,
-                            };
-                        }
-                        if skip_until.is_none()
-                            && !matches!(name.as_str(), "script" | "style" | "head" | "noscript")
-                        {
-                            tokens.push(Token::StartTag {
-                                name,
-                                attrs,
-                                self_closing,
-                            });
-                        }
-                    }
-                }
-                continue;
-            }
+        if bytes[i] == b'<'
+            && let Some(next_i) =
+                try_consume_tag(input, i, &mut seen, steps, &mut tokens, &mut skip_until)
+        {
+            i = next_i;
+            continue;
         }
-
-        // A `<` that opens no tag is literal text: the next tag is looked for past it.
         let from = if bytes[i] == b'<' { i + 1 } else { i };
         let next_lt = input[from..]
             .find('<')
             .map_or(input.len(), |off| from + off);
-        let text = decode_entities(&input[i..next_lt]);
-        if !text.is_empty() {
-            if let Some(Token::Text(prev)) = tokens.last_mut() {
-                prev.push_str(&text);
-            } else {
-                tokens.push(Token::Text(text));
-            }
-        }
+        push_text_token(&mut tokens, &input[i..next_lt]);
         i = next_lt;
     }
 

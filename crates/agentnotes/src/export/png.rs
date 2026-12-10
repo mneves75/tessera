@@ -256,6 +256,239 @@ fn build_svg(markdown: &str, title: &str, math: Option<&MathRenderer>) -> Result
     ))
 }
 
+fn handle_svg_start_tag(st: &mut ParseState, tag: Tag<'_>) {
+    match tag {
+        Tag::Paragraph => st.segs.clear(),
+        Tag::Heading { level, .. } => {
+            st.segs.clear();
+            st.heading = Some(level);
+        }
+        Tag::BlockQuote(_) => st.quote_depth += 1,
+        Tag::CodeBlock(CodeBlockKind::Fenced(_)) | Tag::CodeBlock(CodeBlockKind::Indented) => {
+            st.in_code_block = true;
+            st.code_buf.clear();
+        }
+        Tag::List(start) => st.list_stack.push(start),
+        Tag::Item => {
+            let prefix = match st.list_stack.last_mut() {
+                Some(Some(n)) => {
+                    let label = format!("{n}. ");
+                    *n += 1;
+                    label
+                }
+                _ => "• ".to_owned(),
+            };
+            st.pending_prefix = Some(prefix);
+            st.item_emitted = false;
+            st.segs.clear();
+        }
+        Tag::FootnoteDefinition(label) => {
+            st.segs.clear();
+            st.push_text(&format!("[{label}]: "), false);
+        }
+        Tag::TableHead => {
+            st.in_table_head = true;
+            st.table_row.clear();
+        }
+        Tag::TableRow => st.table_row.clear(),
+        Tag::TableCell => {
+            st.in_cell = true;
+            st.cell_buf.clear();
+        }
+        Tag::Strong => st.bold += 1,
+        Tag::Emphasis => st.italic += 1,
+        _ => {}
+    }
+}
+
+fn handle_svg_end_tag(svg: &mut SvgBuilder<'_>, st: &mut ParseState, end: TagEnd) {
+    match end {
+        TagEnd::Paragraph | TagEnd::FootnoteDefinition => flush_block(svg, st),
+        TagEnd::Heading(level) => {
+            let size = match level {
+                HeadingLevel::H1 => 26.0,
+                HeadingLevel::H2 => 21.0,
+                HeadingLevel::H3 => 17.5,
+                _ => 15.5,
+            };
+            let segs = std::mem::take(&mut st.segs);
+            if svg.y > OUTER_PAD + INNER_PAD + 4.0 {
+                svg.y += 8.0;
+            }
+            render_wrapped_segs(
+                svg,
+                &segs,
+                svg.left_x,
+                CONTENT_WIDTH,
+                size,
+                size * 1.32,
+                "#0f172a",
+            );
+            if matches!(level, HeadingLevel::H1) {
+                svg.y += 4.0;
+                svg.draw_line(
+                    svg.left_x,
+                    svg.y,
+                    svg.left_x + CONTENT_WIDTH,
+                    svg.y,
+                    1.5,
+                    "#e2e8f0",
+                );
+                svg.y += 12.0;
+            } else {
+                svg.y += 6.0;
+            }
+            st.heading = None;
+        }
+        TagEnd::BlockQuote(_) => {
+            flush_block(svg, st);
+            st.quote_depth = st.quote_depth.saturating_sub(1);
+        }
+        TagEnd::CodeBlock => {
+            st.in_code_block = false;
+            let code = std::mem::take(&mut st.code_buf);
+            draw_code_box(svg, &code, st);
+        }
+        TagEnd::List(_) => {
+            st.list_stack.pop();
+            if st.list_stack.is_empty() {
+                svg.y += 6.0;
+            }
+        }
+        TagEnd::Item => {
+            flush_block(svg, st);
+            st.pending_prefix = None;
+        }
+        TagEnd::TableHead => {
+            let line = st.table_row.join("  |  ");
+            svg.draw_text(
+                svg.left_x,
+                svg.y + 14.0,
+                14.0,
+                true,
+                false,
+                false,
+                "#0f172a",
+                &line,
+            );
+            svg.y += 22.0;
+            svg.draw_line(
+                svg.left_x,
+                svg.y,
+                svg.left_x + CONTENT_WIDTH,
+                svg.y,
+                1.0,
+                "#cbd5e1",
+            );
+            svg.y += 8.0;
+            st.in_table_head = false;
+            st.table_row.clear();
+        }
+        TagEnd::TableRow => {
+            let line = st.table_row.join("  |  ");
+            svg.draw_text(
+                svg.left_x,
+                svg.y + 14.0,
+                14.0,
+                false,
+                false,
+                false,
+                "#1e293b",
+                &line,
+            );
+            svg.y += 22.0;
+            st.table_row.clear();
+        }
+        TagEnd::TableCell => {
+            st.in_cell = false;
+            st.table_row
+                .push(std::mem::take(&mut st.cell_buf).trim().to_owned());
+        }
+        TagEnd::Table => svg.y += 10.0,
+        TagEnd::Strong => st.bold = st.bold.saturating_sub(1),
+        TagEnd::Emphasis => st.italic = st.italic.saturating_sub(1),
+        _ => {}
+    }
+}
+
+fn handle_svg_event(svg: &mut SvgBuilder<'_>, st: &mut ParseState, event: Event<'_>) {
+    match event {
+        Event::Start(tag) => handle_svg_start_tag(st, tag),
+        Event::End(end) => handle_svg_end_tag(svg, st, end),
+        Event::Text(t) => {
+            if st.in_code_block {
+                st.code_buf.push_str(&t);
+            } else {
+                st.push_text(&t, false);
+            }
+        }
+        Event::Code(c) => st.push_text(&c, true),
+        Event::InlineMath(tex) => {
+            let font_px = 15.0;
+            if let Some(rendered) = svg.math.and_then(|r| r.render(&tex, false).ok())
+                && let Some((vb, inner)) = extract_svg_inner(&rendered.colored([17, 24, 39]))
+            {
+                st.segs.push(SegKind::Math {
+                    view_box: vb,
+                    inner,
+                    width: (rendered.width_em * font_px).max(6.0),
+                    height: (rendered.height_em * font_px).max(6.0),
+                });
+            } else {
+                st.push_text(&format!("${tex}$"), true);
+            }
+        }
+        Event::DisplayMath(tex) => {
+            let font_px = 18.0;
+            if let Some(rendered) = svg.math.and_then(|r| r.render(&tex, true).ok())
+                && let Some((vb, inner)) = extract_svg_inner(&rendered.colored([17, 24, 39]))
+            {
+                let w = (rendered.width_em * font_px).clamp(12.0, CONTENT_WIDTH);
+                let h = (rendered.height_em * font_px).max(12.0);
+                let x = svg.left_x + ((CONTENT_WIDTH - w) / 2.0).max(0.0);
+                svg.draw_math_svg(x, svg.y, w, h, &vb, &inner);
+                svg.y += h + 14.0;
+            } else {
+                draw_code_box(svg, &format!("$${tex}$$"), st);
+            }
+        }
+        Event::Html(raw) | Event::InlineHtml(raw) => {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with("<!--") {
+                st.push_text(trimmed, true);
+            }
+        }
+        Event::FootnoteReference(label) => st.push_text(&format!("[{label}]"), false),
+        Event::SoftBreak => {
+            if st.in_code_block {
+                st.code_buf.push('\n');
+            } else {
+                st.push_text(" ", false);
+            }
+        }
+        Event::HardBreak => flush_block(svg, st),
+        Event::Rule => {
+            svg.y += 8.0;
+            svg.draw_line(
+                svg.left_x,
+                svg.y,
+                svg.left_x + CONTENT_WIDTH,
+                svg.y,
+                1.0,
+                "#cbd5e1",
+            );
+            svg.y += 14.0;
+        }
+        Event::TaskListMarker(checked) => {
+            st.pending_prefix = Some(if checked {
+                "[x] ".to_owned()
+            } else {
+                "[ ] ".to_owned()
+            });
+        }
+    }
+}
+
 fn render_svg<'a>(markdown: &str, title: &str, math: Option<&'a MathRenderer>) -> SvgBuilder<'a> {
     let mut svg = SvgBuilder::new(math);
     let options = Options::ENABLE_TABLES
@@ -266,7 +499,6 @@ fn render_svg<'a>(markdown: &str, title: &str, math: Option<&'a MathRenderer>) -
         | Options::ENABLE_WIKILINKS;
 
     let mut st = ParseState::new();
-
     if markdown.trim().is_empty() && !title.trim().is_empty() {
         svg.draw_text(
             svg.left_x,
@@ -279,241 +511,15 @@ fn render_svg<'a>(markdown: &str, title: &str, math: Option<&'a MathRenderer>) -
             title.trim(),
         );
         svg.y += 42.0;
-    } else {
-        for event in Parser::new_ext(markdown, options) {
-            if svg.at_limit() {
-                break;
-            }
-            match event {
-                Event::Start(tag) => match tag {
-                    Tag::Paragraph => st.segs.clear(),
-                    Tag::Heading { level, .. } => {
-                        st.segs.clear();
-                        st.heading = Some(level);
-                    }
-                    Tag::BlockQuote(_) => st.quote_depth += 1,
-                    Tag::CodeBlock(CodeBlockKind::Fenced(_))
-                    | Tag::CodeBlock(CodeBlockKind::Indented) => {
-                        st.in_code_block = true;
-                        st.code_buf.clear();
-                    }
-                    Tag::List(start) => st.list_stack.push(start),
-                    Tag::Item => {
-                        let prefix = match st.list_stack.last_mut() {
-                            Some(Some(n)) => {
-                                let label = format!("{n}. ");
-                                *n += 1;
-                                label
-                            }
-                            _ => "• ".to_owned(),
-                        };
-                        st.pending_prefix = Some(prefix);
-                        st.item_emitted = false;
-                        st.segs.clear();
-                    }
-                    Tag::FootnoteDefinition(label) => {
-                        st.segs.clear();
-                        st.push_text(&format!("[{label}]: "), false);
-                    }
-                    Tag::TableHead => {
-                        st.in_table_head = true;
-                        st.table_row.clear();
-                    }
-                    Tag::TableRow => st.table_row.clear(),
-                    Tag::TableCell => {
-                        st.in_cell = true;
-                        st.cell_buf.clear();
-                    }
-                    Tag::Strong => st.bold += 1,
-                    Tag::Emphasis => st.italic += 1,
-                    _ => {}
-                },
-                Event::End(end) => match end {
-                    TagEnd::Paragraph => flush_block(&mut svg, &mut st),
-                    TagEnd::Heading(level) => {
-                        let size = match level {
-                            HeadingLevel::H1 => 26.0,
-                            HeadingLevel::H2 => 21.0,
-                            HeadingLevel::H3 => 17.5,
-                            _ => 15.5,
-                        };
-                        let segs = std::mem::take(&mut st.segs);
-                        if svg.y > OUTER_PAD + INNER_PAD + 4.0 {
-                            svg.y += 8.0;
-                        }
-                        let left_x = svg.left_x;
-                        render_wrapped_segs(
-                            &mut svg,
-                            &segs,
-                            left_x,
-                            CONTENT_WIDTH,
-                            size,
-                            size * 1.32,
-                            "#0f172a",
-                        );
-                        if matches!(level, HeadingLevel::H1) {
-                            svg.y += 4.0;
-                            svg.draw_line(
-                                svg.left_x,
-                                svg.y,
-                                svg.left_x + CONTENT_WIDTH,
-                                svg.y,
-                                1.5,
-                                "#e2e8f0",
-                            );
-                            svg.y += 12.0;
-                        } else {
-                            svg.y += 6.0;
-                        }
-                        st.heading = None;
-                    }
-                    TagEnd::BlockQuote(_) => {
-                        flush_block(&mut svg, &mut st);
-                        st.quote_depth = st.quote_depth.saturating_sub(1);
-                    }
-                    TagEnd::CodeBlock => {
-                        st.in_code_block = false;
-                        let code = std::mem::take(&mut st.code_buf);
-                        draw_code_box(&mut svg, &code, &st);
-                    }
-                    TagEnd::List(_) => {
-                        st.list_stack.pop();
-                        if st.list_stack.is_empty() {
-                            svg.y += 6.0;
-                        }
-                    }
-                    TagEnd::Item => {
-                        flush_block(&mut svg, &mut st);
-                        st.pending_prefix = None;
-                    }
-                    TagEnd::FootnoteDefinition => flush_block(&mut svg, &mut st),
-                    TagEnd::TableHead => {
-                        let line = st.table_row.join("  |  ");
-                        svg.draw_text(
-                            svg.left_x,
-                            svg.y + 14.0,
-                            14.0,
-                            true,
-                            false,
-                            false,
-                            "#0f172a",
-                            &line,
-                        );
-                        svg.y += 22.0;
-                        svg.draw_line(
-                            svg.left_x,
-                            svg.y,
-                            svg.left_x + CONTENT_WIDTH,
-                            svg.y,
-                            1.0,
-                            "#cbd5e1",
-                        );
-                        svg.y += 8.0;
-                        st.in_table_head = false;
-                        st.table_row.clear();
-                    }
-                    TagEnd::TableRow => {
-                        let line = st.table_row.join("  |  ");
-                        svg.draw_text(
-                            svg.left_x,
-                            svg.y + 14.0,
-                            14.0,
-                            false,
-                            false,
-                            false,
-                            "#1e293b",
-                            &line,
-                        );
-                        svg.y += 22.0;
-                        st.table_row.clear();
-                    }
-                    TagEnd::TableCell => {
-                        st.in_cell = false;
-                        st.table_row
-                            .push(std::mem::take(&mut st.cell_buf).trim().to_owned());
-                    }
-                    TagEnd::Table => svg.y += 10.0,
-                    TagEnd::Strong => st.bold = st.bold.saturating_sub(1),
-                    TagEnd::Emphasis => st.italic = st.italic.saturating_sub(1),
-                    _ => {}
-                },
-                Event::Text(t) => {
-                    if st.in_code_block {
-                        st.code_buf.push_str(&t);
-                    } else {
-                        st.push_text(&t, false);
-                    }
-                }
-                Event::Code(c) => st.push_text(&c, true),
-                Event::InlineMath(tex) => {
-                    let font_px = 15.0;
-                    if let Some(rendered) = svg.math.and_then(|r| r.render(&tex, false).ok())
-                        && let Some((vb, inner)) =
-                            extract_svg_inner(&rendered.colored([17, 24, 39]))
-                    {
-                        st.segs.push(SegKind::Math {
-                            view_box: vb,
-                            inner,
-                            width: (rendered.width_em * font_px).max(6.0),
-                            height: (rendered.height_em * font_px).max(6.0),
-                        });
-                    } else {
-                        st.push_text(&format!("${tex}$"), true);
-                    }
-                }
-                Event::DisplayMath(tex) => {
-                    let font_px = 18.0;
-                    if let Some(rendered) = svg.math.and_then(|r| r.render(&tex, true).ok())
-                        && let Some((vb, inner)) =
-                            extract_svg_inner(&rendered.colored([17, 24, 39]))
-                    {
-                        let w = (rendered.width_em * font_px).clamp(12.0, CONTENT_WIDTH);
-                        let h = (rendered.height_em * font_px).max(12.0);
-                        let x = svg.left_x + ((CONTENT_WIDTH - w) / 2.0).max(0.0);
-                        svg.draw_math_svg(x, svg.y, w, h, &vb, &inner);
-                        svg.y += h + 14.0;
-                    } else {
-                        draw_code_box(&mut svg, &format!("$${tex}$$"), &st);
-                    }
-                }
-                Event::Html(raw) | Event::InlineHtml(raw) => {
-                    let trimmed = raw.trim();
-                    if !trimmed.is_empty() && !trimmed.starts_with("<!--") {
-                        st.push_text(trimmed, true);
-                    }
-                }
-                Event::FootnoteReference(label) => st.push_text(&format!("[{label}]"), false),
-                Event::SoftBreak => {
-                    if st.in_code_block {
-                        st.code_buf.push('\n');
-                    } else {
-                        st.push_text(" ", false);
-                    }
-                }
-                Event::HardBreak => flush_block(&mut svg, &mut st),
-                Event::Rule => {
-                    svg.y += 8.0;
-                    svg.draw_line(
-                        svg.left_x,
-                        svg.y,
-                        svg.left_x + CONTENT_WIDTH,
-                        svg.y,
-                        1.0,
-                        "#cbd5e1",
-                    );
-                    svg.y += 14.0;
-                }
-                Event::TaskListMarker(checked) => {
-                    st.pending_prefix = Some(if checked {
-                        "[x] ".to_owned()
-                    } else {
-                        "[ ] ".to_owned()
-                    });
-                }
-            }
-        }
-        flush_block(&mut svg, &mut st);
+        return svg;
     }
+    for event in Parser::new_ext(markdown, options) {
+        if svg.at_limit() {
+            break;
+        }
+        handle_svg_event(&mut svg, &mut st, event);
+    }
+    flush_block(&mut svg, &mut st);
     svg
 }
 

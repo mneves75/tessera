@@ -185,7 +185,7 @@ pub fn is_global_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let [a, b, c, _] = v4.octets();
-            !(v4.is_unspecified()
+            !(a == 0
                 || v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()

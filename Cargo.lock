@@ -260,6 +260,7 @@ dependencies = [
  "notes_core",
  "paths",
  "project",
+ "proptest",
  "pulldown-cmark",
  "reqwest_client",
  "run_workspace",

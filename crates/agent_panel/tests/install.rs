@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read as _, Write as _};
-use std::net::TcpStream;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,6 +17,7 @@ use agent_panel::install::{
 };
 use futures::AsyncReadExt as _;
 use http_client::{AsyncBody, FakeHttpClient, HttpClient, Response};
+use proptest::prelude::*;
 
 const CDN: &str = "cdn.agentclientprotocol.com";
 
@@ -596,11 +597,64 @@ fn install_window_rejects_userinfo_and_non_443_ports() {
         assert_eq!(count.load(Ordering::SeqCst), 0);
         // Port 443 explicitly or by default stays allowed.
         assert_eq!(
-            body(&client, "https://cdn.agentclientprotocol.com:443/registry.json")
-                .await
-                .expect("explicit 443 allowed"),
+            body(
+                &client,
+                "https://cdn.agentclientprotocol.com:443/registry.json"
+            )
+            .await
+            .expect("explicit 443 allowed"),
             "ok"
         );
         assert_eq!(count.load(Ordering::SeqCst), 1);
     });
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// Guards `install::is_global_ip` (`cccc` cog=11): every non-global IPv4 class (unspecified,
+    /// loopback, RFC1918, link-local, CGNAT `100.64.0.0/10`, 192.0.0.0/24, benchmark `198.18/15`,
+    /// multicast/reserved `>=224`) is blocked, and IPv4-mapped IPv6 addresses obey the exact
+    /// same decision as their underlying IPv4 address.
+    #[test]
+    fn is_global_ip_matches_rfc_classification_and_v4_mapped_equivalence(a: u8, b: u8, c: u8, d: u8) {
+        let v4 = Ipv4Addr::new(a, b, c, d);
+        let mapped_v6 = v4.to_ipv6_mapped();
+        prop_assert_eq!(
+            is_global_ip(IpAddr::V6(mapped_v6)),
+            is_global_ip(IpAddr::V4(v4)),
+            "v4-mapped address must never bypass v4 SSRF check for {}",
+            v4
+        );
+        let expected_blocked = a == 0
+            || a == 10
+            || (a == 100 && (64..=127).contains(&b))
+            || a == 127
+            || (a == 169 && b == 254)
+            || (a == 172 && (16..=31).contains(&b))
+            || (a == 192 && b == 0 && c == 0)
+            || (a == 192 && b == 0 && c == 2)
+            || (a == 192 && b == 168)
+            || (a == 198 && (b == 18 || b == 19))
+            || (a == 198 && b == 51 && c == 100)
+            || (a == 203 && b == 0 && c == 113)
+            || a >= 224;
+        if expected_blocked {
+            prop_assert!(!is_global_ip(IpAddr::V4(v4)), "{} must be blocked", v4);
+        }
+    }
+
+    /// Guards `install::is_global_ip` (`cccc` cog=11) for IPv6 ULA (`fc00::/7`), link-local
+    /// (`fe80::/10`), multicast (`ff00::/8`), loopback/unspecified, and documentation (`2001:db8::/32`).
+    #[test]
+    fn is_global_ip_blocks_non_global_ipv6_blocks(s0: u16, s1: u16, tail: u16) {
+        let v6 = Ipv6Addr::new(s0, s1, 0, 0, 0, 0, 0, tail);
+        let blocked_prefix = (s0 & 0xfe00) == 0xfc00
+            || (s0 & 0xffc0) == 0xfe80
+            || (s0 & 0xff00) == 0xff00
+            || (s0 == 0x2001 && s1 == 0x0db8);
+        if blocked_prefix {
+            prop_assert!(!is_global_ip(IpAddr::V6(v6)), "{} must be blocked", v6);
+        }
+    }
 }

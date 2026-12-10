@@ -499,233 +499,258 @@ fn render_markdown_to_pages(
 
     for event in Parser::new_ext(markdown, options) {
         match event {
-            Event::Start(tag) => match tag {
-                Tag::Paragraph => {
-                    st.spans.clear();
-                }
-                Tag::Heading { level, .. } => {
-                    st.spans.clear();
-                    st.heading = Some(level);
-                }
-                Tag::BlockQuote(_) => {
-                    st.quote_depth += 1;
-                }
-                Tag::CodeBlock(CodeBlockKind::Fenced(_))
-                | Tag::CodeBlock(CodeBlockKind::Indented) => {
-                    st.in_code_block = true;
-                    st.code_buf.clear();
-                }
-                Tag::List(start) => {
-                    st.list_stack.push(start);
-                }
-                Tag::Item => {
-                    let depth = st.list_stack.len().saturating_sub(1);
-                    let bullet = match st.list_stack.last_mut() {
-                        Some(Some(num)) => {
-                            let label = format!("{num}. ");
-                            *num += 1;
-                            label
-                        }
-                        _ => "• ".to_owned(),
-                    };
-                    let _ = depth;
-                    st.pending_list_prefix = Some(bullet);
-                    st.item_has_emitted = false;
-                    st.spans.clear();
-                }
-                Tag::FootnoteDefinition(label) => {
-                    st.spans.clear();
-                    st.push_span(format!("[{label}]: "), PdfFont::Bold);
-                }
-                Tag::TableHead => {
-                    st.in_table_head = true;
-                    st.table_row.clear();
-                }
-                Tag::TableRow => {
-                    st.table_row.clear();
-                }
-                Tag::TableCell => {
-                    st.in_cell = true;
-                    st.cell_buf.clear();
-                }
-                Tag::Strong => st.bold += 1,
-                Tag::Emphasis => st.italic += 1,
-                Tag::Link { dest_url, .. } => {
-                    st.link_url = Some(dest_url.into_string());
-                }
-                _ => {}
-            },
-            Event::End(end) => match end {
-                TagEnd::Paragraph => {
-                    flush_inline_block(builder, &mut st, scale, allow_page_break, false);
-                }
-                TagEnd::Heading(level) => {
-                    let size = heading_size(level) * scale;
-                    let spans = std::mem::take(&mut st.spans);
-                    let indent = quote_indent(&st, scale);
-                    let max_w = (builder.content_width() - indent).max(60.0);
-                    let lines = wrap_spans(&spans, size, max_w);
-                    if builder.y < builder.height - builder.margin_top - 4.0 {
-                        builder.y -= 6.0 * scale;
-                    }
-                    let leading = size * 1.32;
-                    for line in &lines {
-                        if !builder.ensure_space(leading, allow_page_break) {
-                            break;
-                        }
-                        builder.y -= size;
-                        builder.draw_spans_line(
-                            builder.margin_x + indent,
-                            builder.y,
-                            size,
-                            [0.09, 0.10, 0.12],
-                            line,
-                        );
-                        builder.y -= leading - size;
-                    }
-                    if matches!(level, HeadingLevel::H1) && builder.y - 6.0 >= builder.margin_bottom
-                    {
-                        builder.y -= 2.0;
-                        builder.draw_line(
-                            builder.margin_x,
-                            builder.y,
-                            builder.width - builder.margin_x,
-                            builder.y,
-                            0.75,
-                            [0.82, 0.84, 0.88],
-                        );
-                        builder.y -= 8.0 * scale;
-                    } else {
-                        builder.y -= 4.0 * scale;
-                    }
-                    st.heading = None;
-                }
-                TagEnd::BlockQuote(_) => {
-                    flush_inline_block(builder, &mut st, scale, allow_page_break, false);
-                    st.quote_depth = st.quote_depth.saturating_sub(1);
-                }
-                TagEnd::CodeBlock => {
-                    st.in_code_block = false;
-                    let code = std::mem::take(&mut st.code_buf);
-                    draw_code_block(builder, &code, &st, scale, allow_page_break);
-                }
-                TagEnd::List(_) => {
-                    st.list_stack.pop();
-                    if st.list_stack.is_empty() {
-                        builder.y -= 4.0 * scale;
-                    }
-                }
-                TagEnd::Item => {
-                    flush_inline_block(builder, &mut st, scale, allow_page_break, true);
-                    st.pending_list_prefix = None;
-                }
-                TagEnd::FootnoteDefinition => {
-                    flush_inline_block(builder, &mut st, scale, allow_page_break, false);
-                }
-                TagEnd::TableHead => {
-                    let row_text = st.table_row.join("  |  ");
-                    draw_table_row(builder, &row_text, true, scale, allow_page_break);
-                    if builder.y - 4.0 >= builder.margin_bottom {
-                        builder.draw_line(
-                            builder.margin_x,
-                            builder.y + 2.0,
-                            builder.width - builder.margin_x,
-                            builder.y + 2.0,
-                            0.6,
-                            [0.65, 0.68, 0.72],
-                        );
-                    }
-                    st.in_table_head = false;
-                    st.table_row.clear();
-                }
-                TagEnd::TableRow => {
-                    let row_text = st.table_row.join("  |  ");
-                    draw_table_row(builder, &row_text, false, scale, allow_page_break);
-                    st.table_row.clear();
-                }
-                TagEnd::TableCell => {
-                    st.in_cell = false;
-                    let cell = std::mem::take(&mut st.cell_buf).trim().to_owned();
-                    st.table_row.push(cell);
-                }
-                TagEnd::Table => {
-                    builder.y -= 6.0 * scale;
-                }
-                TagEnd::Strong => st.bold = st.bold.saturating_sub(1),
-                TagEnd::Emphasis => st.italic = st.italic.saturating_sub(1),
-                TagEnd::Link => {
-                    if let Some(url) = st.link_url.take()
-                        && (url.starts_with("http://") || url.starts_with("https://"))
-                    {
-                        let last_text = st.spans.last().map(|s| s.text.as_str()).unwrap_or("");
-                        if !last_text.contains(&url) {
-                            st.push_span(format!(" ({url})"), PdfFont::Regular);
-                        }
-                    }
-                }
-                _ => {}
-            },
-            Event::Text(text) => {
-                if st.in_code_block {
-                    st.code_buf.push_str(&text);
-                } else {
-                    st.push_text(&text);
-                }
-            }
-            Event::Code(code) => {
-                st.push_span(code.into_string(), PdfFont::Mono);
-            }
-            Event::InlineMath(tex) => {
-                st.push_span(format!("${tex}$"), PdfFont::Mono);
-            }
-            Event::DisplayMath(tex) => {
-                draw_code_block(builder, &format!("$${tex}$$"), &st, scale, allow_page_break);
-            }
-            Event::Html(raw) | Event::InlineHtml(raw) => {
-                let trimmed = raw.trim();
-                if !trimmed.is_empty() && !trimmed.starts_with("<!--") {
-                    st.push_span(trimmed.to_owned(), PdfFont::Mono);
-                }
-            }
-            Event::FootnoteReference(label) => {
-                st.push_span(format!("[{label}]"), PdfFont::Regular);
-            }
-            Event::SoftBreak => {
-                if st.in_code_block {
-                    st.code_buf.push('\n');
-                } else {
-                    st.push_text(" ");
-                }
-            }
-            Event::HardBreak => {
-                let in_list = !st.list_stack.is_empty();
-                flush_inline_block(builder, &mut st, scale, allow_page_break, in_list);
-            }
-            Event::Rule => {
-                if builder.ensure_space(16.0 * scale, allow_page_break) {
-                    builder.y -= 8.0 * scale;
-                    builder.draw_line(
-                        builder.margin_x,
-                        builder.y,
-                        builder.width - builder.margin_x,
-                        builder.y,
-                        0.75,
-                        [0.80, 0.82, 0.86],
-                    );
-                    builder.y -= 8.0 * scale;
-                }
-            }
-            Event::TaskListMarker(checked) => {
-                st.pending_list_prefix = Some(if checked {
-                    "[x] ".to_owned()
-                } else {
-                    "[ ] ".to_owned()
-                });
-            }
+            Event::Start(tag) => handle_pdf_start_tag(tag, &mut st),
+            Event::End(end) => handle_pdf_end_tag(end, builder, &mut st, scale, allow_page_break),
+            other => handle_pdf_event(other, builder, &mut st, scale, allow_page_break),
         }
     }
 
     flush_inline_block(builder, &mut st, scale, allow_page_break, false);
+}
+
+fn handle_pdf_start_tag(tag: Tag<'_>, st: &mut InlineState) {
+    match tag {
+        Tag::Paragraph => {
+            st.spans.clear();
+        }
+        Tag::Heading { level, .. } => {
+            st.spans.clear();
+            st.heading = Some(level);
+        }
+        Tag::BlockQuote(_) => {
+            st.quote_depth += 1;
+        }
+        Tag::CodeBlock(CodeBlockKind::Fenced(_)) | Tag::CodeBlock(CodeBlockKind::Indented) => {
+            st.in_code_block = true;
+            st.code_buf.clear();
+        }
+        Tag::List(start) => {
+            st.list_stack.push(start);
+        }
+        Tag::Item => {
+            let depth = st.list_stack.len().saturating_sub(1);
+            let bullet = match st.list_stack.last_mut() {
+                Some(Some(num)) => {
+                    let label = format!("{num}. ");
+                    *num += 1;
+                    label
+                }
+                _ => "• ".to_owned(),
+            };
+            let _ = depth;
+            st.pending_list_prefix = Some(bullet);
+            st.item_has_emitted = false;
+            st.spans.clear();
+        }
+        Tag::FootnoteDefinition(label) => {
+            st.spans.clear();
+            st.push_span(format!("[{label}]: "), PdfFont::Bold);
+        }
+        Tag::TableHead => {
+            st.in_table_head = true;
+            st.table_row.clear();
+        }
+        Tag::TableRow => {
+            st.table_row.clear();
+        }
+        Tag::TableCell => {
+            st.in_cell = true;
+            st.cell_buf.clear();
+        }
+        Tag::Strong => st.bold += 1,
+        Tag::Emphasis => st.italic += 1,
+        Tag::Link { dest_url, .. } => {
+            st.link_url = Some(dest_url.into_string());
+        }
+        _ => {}
+    }
+}
+
+fn handle_pdf_end_tag(
+    end: TagEnd,
+    builder: &mut PageBuilder,
+    st: &mut InlineState,
+    scale: f32,
+    allow_page_break: bool,
+) {
+    match end {
+        TagEnd::Paragraph => {
+            flush_inline_block(builder, st, scale, allow_page_break, false);
+        }
+        TagEnd::Heading(level) => {
+            let size = heading_size(level) * scale;
+            let spans = std::mem::take(&mut st.spans);
+            let indent = quote_indent(st, scale);
+            let max_w = (builder.content_width() - indent).max(60.0);
+            let lines = wrap_spans(&spans, size, max_w);
+            if builder.y < builder.height - builder.margin_top - 4.0 {
+                builder.y -= 6.0 * scale;
+            }
+            let leading = size * 1.32;
+            for line in &lines {
+                if !builder.ensure_space(leading, allow_page_break) {
+                    break;
+                }
+                builder.y -= size;
+                builder.draw_spans_line(
+                    builder.margin_x + indent,
+                    builder.y,
+                    size,
+                    [0.09, 0.10, 0.12],
+                    line,
+                );
+                builder.y -= leading - size;
+            }
+            if matches!(level, HeadingLevel::H1) && builder.y - 6.0 >= builder.margin_bottom {
+                builder.y -= 2.0;
+                builder.draw_line(
+                    builder.margin_x,
+                    builder.y,
+                    builder.width - builder.margin_x,
+                    builder.y,
+                    0.75,
+                    [0.82, 0.84, 0.88],
+                );
+                builder.y -= 8.0 * scale;
+            } else {
+                builder.y -= 4.0 * scale;
+            }
+            st.heading = None;
+        }
+        TagEnd::BlockQuote(_) => {
+            flush_inline_block(builder, st, scale, allow_page_break, false);
+            st.quote_depth = st.quote_depth.saturating_sub(1);
+        }
+        TagEnd::CodeBlock => {
+            st.in_code_block = false;
+            let code = std::mem::take(&mut st.code_buf);
+            draw_code_block(builder, &code, st, scale, allow_page_break);
+        }
+        TagEnd::List(_) => {
+            st.list_stack.pop();
+            if st.list_stack.is_empty() {
+                builder.y -= 4.0 * scale;
+            }
+        }
+        TagEnd::Item => {
+            flush_inline_block(builder, st, scale, allow_page_break, true);
+            st.pending_list_prefix = None;
+        }
+        TagEnd::FootnoteDefinition => {
+            flush_inline_block(builder, st, scale, allow_page_break, false);
+        }
+        TagEnd::TableHead => {
+            let row_text = st.table_row.join("  |  ");
+            draw_table_row(builder, &row_text, true, scale, allow_page_break);
+            if builder.y - 4.0 >= builder.margin_bottom {
+                builder.draw_line(
+                    builder.margin_x,
+                    builder.y + 2.0,
+                    builder.width - builder.margin_x,
+                    builder.y + 2.0,
+                    0.6,
+                    [0.65, 0.68, 0.72],
+                );
+            }
+            st.in_table_head = false;
+            st.table_row.clear();
+        }
+        TagEnd::TableRow => {
+            let row_text = st.table_row.join("  |  ");
+            draw_table_row(builder, &row_text, false, scale, allow_page_break);
+            st.table_row.clear();
+        }
+        TagEnd::TableCell => {
+            st.in_cell = false;
+            let cell = std::mem::take(&mut st.cell_buf).trim().to_owned();
+            st.table_row.push(cell);
+        }
+        TagEnd::Table => {
+            builder.y -= 6.0 * scale;
+        }
+        TagEnd::Strong => st.bold = st.bold.saturating_sub(1),
+        TagEnd::Emphasis => st.italic = st.italic.saturating_sub(1),
+        TagEnd::Link => {
+            if let Some(url) = st.link_url.take()
+                && (url.starts_with("http://") || url.starts_with("https://"))
+            {
+                let last_text = st.spans.last().map(|s| s.text.as_str()).unwrap_or("");
+                if !last_text.contains(&url) {
+                    st.push_span(format!(" ({url})"), PdfFont::Regular);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_pdf_event(
+    event: Event<'_>,
+    builder: &mut PageBuilder,
+    st: &mut InlineState,
+    scale: f32,
+    allow_page_break: bool,
+) {
+    match event {
+        Event::Text(text) => {
+            if st.in_code_block {
+                st.code_buf.push_str(&text);
+            } else {
+                st.push_text(&text);
+            }
+        }
+        Event::Code(code) => {
+            st.push_span(code.into_string(), PdfFont::Mono);
+        }
+        Event::InlineMath(tex) => {
+            st.push_span(format!("${tex}$"), PdfFont::Mono);
+        }
+        Event::DisplayMath(tex) => {
+            draw_code_block(builder, &format!("$${tex}$$"), st, scale, allow_page_break);
+        }
+        Event::Html(raw) | Event::InlineHtml(raw) => {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with("<!--") {
+                st.push_span(trimmed.to_owned(), PdfFont::Mono);
+            }
+        }
+        Event::FootnoteReference(label) => {
+            st.push_span(format!("[{label}]"), PdfFont::Regular);
+        }
+        Event::SoftBreak => {
+            if st.in_code_block {
+                st.code_buf.push('\n');
+            } else {
+                st.push_text(" ");
+            }
+        }
+        Event::HardBreak => {
+            let in_list = !st.list_stack.is_empty();
+            flush_inline_block(builder, st, scale, allow_page_break, in_list);
+        }
+        Event::Rule => {
+            if builder.ensure_space(16.0 * scale, allow_page_break) {
+                builder.y -= 8.0 * scale;
+                builder.draw_line(
+                    builder.margin_x,
+                    builder.y,
+                    builder.width - builder.margin_x,
+                    builder.y,
+                    0.75,
+                    [0.80, 0.82, 0.86],
+                );
+                builder.y -= 8.0 * scale;
+            }
+        }
+        Event::TaskListMarker(checked) => {
+            st.pending_list_prefix = Some(if checked {
+                "[x] ".to_owned()
+            } else {
+                "[ ] ".to_owned()
+            });
+        }
+        Event::Start(_) | Event::End(_) => {}
+    }
 }
 
 fn flush_inline_block(

@@ -108,6 +108,81 @@ fn update_fence_state(line: &str, fence: &mut Option<(char, usize)>) {
     }
 }
 
+fn trim_blank_edges(lines: &mut Vec<String>) {
+    while lines.first().is_some_and(|l| l.trim().is_empty()) {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+}
+
+fn collect_notes_comment(
+    lines: &[&str],
+    start: usize,
+    rest: &str,
+    body_lines: &mut Vec<String>,
+) -> (Option<String>, usize) {
+    if let Some(end_idx) = rest.find("-->") {
+        let inside = rest[..end_idx].trim();
+        let after = rest[end_idx + 3..].trim();
+        if !after.is_empty() {
+            body_lines.push(after.to_owned());
+        }
+        return ((!inside.is_empty()).then(|| inside.to_owned()), start + 1);
+    }
+    let mut collected = String::from(rest.trim());
+    let mut i = start + 1;
+    while i < lines.len() {
+        let next_line = lines[i];
+        i += 1;
+        if let Some(end_idx) = next_line.find("-->") {
+            let part = next_line[..end_idx].trim();
+            if !part.is_empty() {
+                if !collected.is_empty() {
+                    collected.push('\n');
+                }
+                collected.push_str(part);
+            }
+            let after = next_line[end_idx + 3..].trim();
+            if !after.is_empty() {
+                body_lines.push(after.to_owned());
+            }
+            break;
+        }
+        if !collected.is_empty() {
+            collected.push('\n');
+        }
+        collected.push_str(next_line.trim_end());
+    }
+    let trimmed = collected.trim();
+    ((!trimmed.is_empty()).then(|| trimmed.to_owned()), i)
+}
+
+fn collect_trailing_notes(lines: &[&str], first_note: &str) -> Option<String> {
+    let mut collected = String::from(first_note.trim());
+    for later in lines {
+        if !collected.is_empty() {
+            collected.push('\n');
+        }
+        collected.push_str(later.trim_end());
+    }
+    let trimmed = collected.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn extract_slide_title(body_lines: &mut Vec<String>) -> Option<String> {
+    let first = body_lines.first()?;
+    let heading = first.trim_start().strip_prefix("# ")?;
+    let clean = heading.trim();
+    let title = (!clean.is_empty()).then(|| clean.to_owned());
+    body_lines.remove(0);
+    while body_lines.first().is_some_and(|l| l.trim().is_empty()) {
+        body_lines.remove(0);
+    }
+    title
+}
+
 fn parse_slide_chunk(lines: &[&str]) -> Option<Slide> {
     let mut body_lines: Vec<String> = Vec::new();
     let mut note_blocks: Vec<String> = Vec::new();
@@ -118,109 +193,28 @@ fn parse_slide_chunk(lines: &[&str]) -> Option<Slide> {
         let line = lines[i];
         let was_in_fence = fence.is_some();
         update_fence_state(line, &mut fence);
-        let in_fence = was_in_fence || fence.is_some();
-
-        if !in_fence {
-            // Check for `<!-- notes: ... -->` comment (single-line or multi-line).
+        if !was_in_fence && fence.is_none() {
             if let Some(rest) = strip_notes_comment_start(line) {
-                if let Some(end_idx) = rest.find("-->") {
-                    let inside = rest[..end_idx].trim();
-                    if !inside.is_empty() {
-                        note_blocks.push(inside.to_owned());
-                    }
-                    let after = rest[end_idx + 3..].trim();
-                    if !after.is_empty() {
-                        body_lines.push(after.to_owned());
-                    }
-                    i += 1;
-                    continue;
-                } else {
-                    let mut collected = String::from(rest.trim());
-                    i += 1;
-                    while i < lines.len() {
-                        let next_line = lines[i];
-                        if let Some(end_idx) = next_line.find("-->") {
-                            let part = next_line[..end_idx].trim();
-                            if !part.is_empty() {
-                                if !collected.is_empty() {
-                                    collected.push('\n');
-                                }
-                                collected.push_str(part);
-                            }
-                            let after = next_line[end_idx + 3..].trim();
-                            if !after.is_empty() {
-                                body_lines.push(after.to_owned());
-                            }
-                            i += 1;
-                            break;
-                        } else {
-                            if !collected.is_empty() {
-                                collected.push('\n');
-                            }
-                            collected.push_str(next_line.trim_end());
-                            i += 1;
-                        }
-                    }
-                    if !collected.trim().is_empty() {
-                        note_blocks.push(collected.trim().to_owned());
-                    }
-                    continue;
-                }
+                let (note, next_i) = collect_notes_comment(lines, i, rest, &mut body_lines);
+                note_blocks.extend(note);
+                i = next_i;
+                continue;
             }
-
-            // Check for `Note:` (or `Notes:`) line, consuming the remainder of the slide as notes.
             if let Some(first_note) = strip_note_line_prefix(line) {
-                let mut collected = String::from(first_note.trim());
-                for later in &lines[i + 1..] {
-                    if !collected.is_empty() {
-                        collected.push('\n');
-                    }
-                    collected.push_str(later.trim_end());
-                }
-                let trimmed = collected.trim();
-                if !trimmed.is_empty() {
-                    note_blocks.push(trimmed.to_owned());
-                }
+                note_blocks.extend(collect_trailing_notes(&lines[i + 1..], first_note));
                 break;
             }
         }
-
         body_lines.push(line.to_owned());
         i += 1;
     }
 
-    // Trim leading and trailing blank lines from body.
-    while body_lines.first().is_some_and(|l| l.trim().is_empty()) {
-        body_lines.remove(0);
-    }
-    while body_lines.last().is_some_and(|l| l.trim().is_empty()) {
-        body_lines.pop();
-    }
-
-    let notes = if note_blocks.is_empty() {
-        None
-    } else {
-        Some(note_blocks.join("\n\n"))
-    };
-
+    trim_blank_edges(&mut body_lines);
+    let notes = (!note_blocks.is_empty()).then(|| note_blocks.join("\n\n"));
     if body_lines.is_empty() && notes.is_none() {
         return None;
     }
-
-    let mut title = None;
-    if let Some(first) = body_lines.first()
-        && let Some(heading) = first.trim_start().strip_prefix("# ")
-    {
-        let clean = heading.trim();
-        if !clean.is_empty() {
-            title = Some(clean.to_owned());
-        }
-        body_lines.remove(0);
-        while body_lines.first().is_some_and(|l| l.trim().is_empty()) {
-            body_lines.remove(0);
-        }
-    }
-
+    let title = extract_slide_title(&mut body_lines);
     Some(Slide {
         title,
         body: body_lines.join("\n"),

@@ -396,30 +396,95 @@ pub fn import_notes(
         ..ImportReport::default()
     };
 
-    struct Prepared<'a> {
-        /// 1-based place in `notes`: how errors name the note.
-        position: usize,
-        raw: &'a RawAppleNote,
-        folder: String,
-        stem: String,
-        kept_rel_path: Option<String>,
-    }
-
-    struct NoteWrite {
-        position: usize,
-        id: String,
-        entry: ImportMapEntry,
-        markdown: String,
-        /// The file this update replaces, as read when it was checked against the map. Without
-        /// it the note goes where nothing was when planned, and is only ever created there.
-        bound: Option<FileBinding>,
-        folder: String,
-        stem: String,
-    }
-
-    let mut active: Vec<Prepared<'_>> = Vec::with_capacity(notes.len());
-    let mut seen_ids: HashSet<&str> = HashSet::new();
     let mut used_paths: HashSet<String> = HashSet::new();
+    let active = prepare_import_candidates(root, notes, &import_map, &mut used_paths, &mut report)?;
+
+    // Reserve paths already owned by other previously-imported notes still on disk.
+    for entry in import_map.values() {
+        let lower = path_key(&entry.rel_path);
+        if !used_paths.contains(&lower) && file_exists_no_symlink(&root.join(&entry.rel_path)) {
+            used_paths.insert(lower);
+        }
+    }
+
+    let (writes, images) = plan_note_writes(
+        root,
+        active,
+        &import_map,
+        &mut used_paths,
+        &mut agent_exclude,
+        &mut report,
+    )?;
+
+    // Held to the last write: a snapshot reads the exclusions either before any of this run's
+    // notes is in the vault or after every one of them is excluded.
+    let Some(lock) = lock else {
+        return Ok(report);
+    };
+    #[cfg(test)]
+    seams::before_publishing();
+    // Durable before the first note: a note on disk after a power cut always has the list that
+    // excludes it. A list written but not confirmed stops the run here, before any note: going
+    // on could leave a flagged note on disk with the older list, and the list only adds
+    // exclusions, which leave notes out of agents and never let one in. An unchanged list that
+    // names anything is confirmed too before a note goes out: a plain save may have written it
+    // without the system confirming it, and it may be what excludes one of these notes.
+    if agent_exclude.has_changes() || (!writes.is_empty() && agent_exclude.paths().next().is_some())
+    {
+        agent_exclude.save_locked_durably(&lock)?;
+    }
+
+    let (published, map_changed) = publish_note_writes(
+        root,
+        &lock,
+        writes,
+        &images,
+        &mut used_paths,
+        &mut agent_exclude,
+        &mut import_map,
+        &mut report,
+    );
+    let saved = if map_changed {
+        save_import_map(root, &import_map)
+    } else {
+        Ok(())
+    };
+    drop(lock);
+    published?;
+    saved?;
+    Ok(report)
+}
+
+struct PreparedImport<'a> {
+    /// 1-based place in `notes`: how errors name the note.
+    position: usize,
+    raw: &'a RawAppleNote,
+    folder: String,
+    stem: String,
+    kept_rel_path: Option<String>,
+}
+
+struct NoteWrite {
+    position: usize,
+    id: String,
+    entry: ImportMapEntry,
+    markdown: String,
+    /// The file this update replaces, as read when it was checked against the map. Without
+    /// it the note goes where nothing was when planned, and is only ever created there.
+    bound: Option<FileBinding>,
+    folder: String,
+    stem: String,
+}
+
+fn prepare_import_candidates<'a>(
+    root: &Path,
+    notes: &'a [RawAppleNote],
+    import_map: &BTreeMap<String, ImportMapEntry>,
+    used_paths: &mut HashSet<String>,
+    report: &mut ImportReport,
+) -> Result<Vec<PreparedImport<'a>>, ImportError> {
+    let mut active = Vec::with_capacity(notes.len());
+    let mut seen_ids: HashSet<&str> = HashSet::new();
     let mut spellings: HashMap<String, String> = HashMap::new();
 
     for (index, raw) in notes.iter().enumerate() {
@@ -461,7 +526,7 @@ pub fn import_notes(
             }
         });
 
-        active.push(Prepared {
+        active.push(PreparedImport {
             position: index + 1,
             raw,
             folder,
@@ -469,15 +534,17 @@ pub fn import_notes(
             kept_rel_path,
         });
     }
+    Ok(active)
+}
 
-    // Reserve paths already owned by other previously-imported notes still on disk.
-    for entry in import_map.values() {
-        let lower = path_key(&entry.rel_path);
-        if !used_paths.contains(&lower) && file_exists_no_symlink(&root.join(&entry.rel_path)) {
-            used_paths.insert(lower);
-        }
-    }
-
+fn plan_note_writes(
+    root: &Path,
+    active: Vec<PreparedImport<'_>>,
+    import_map: &BTreeMap<String, ImportMapEntry>,
+    used_paths: &mut HashSet<String>,
+    agent_exclude: &mut PathList,
+    report: &mut ImportReport,
+) -> Result<(Vec<NoteWrite>, Vec<(usize, ExtractedImage)>), ImportError> {
     let mut planned_images: HashSet<String> = HashSet::new();
     let mut images: Vec<(usize, ExtractedImage)> = Vec::new();
     let mut writes: Vec<NoteWrite> = Vec::new();
@@ -489,8 +556,9 @@ pub fn import_notes(
         };
         let rel_path = match item.kept_rel_path {
             Some(existing) => existing,
-            None => allocate_rel_path(root, &item.folder, &item.stem, &mut used_paths)
-                .map_err(note_error)?,
+            None => {
+                allocate_rel_path(root, &item.folder, &item.stem, used_paths).map_err(note_error)?
+            }
         };
 
         let converted = html_to_markdown(&item.raw.body_html, &item.folder);
@@ -580,24 +648,20 @@ pub fn import_notes(
         });
     }
 
-    // Held to the last write: a snapshot reads the exclusions either before any of this run's
-    // notes is in the vault or after every one of them is excluded.
-    let Some(lock) = lock else {
-        return Ok(report);
-    };
-    #[cfg(test)]
-    seams::before_publishing();
-    // Durable before the first note: a note on disk after a power cut always has the list that
-    // excludes it. A list written but not confirmed stops the run here, before any note: going
-    // on could leave a flagged note on disk with the older list, and the list only adds
-    // exclusions, which leave notes out of agents and never let one in. An unchanged list that
-    // names anything is confirmed too before a note goes out: a plain save may have written it
-    // without the system confirming it, and it may be what excludes one of these notes.
-    if agent_exclude.has_changes() || (!writes.is_empty() && agent_exclude.paths().next().is_some())
-    {
-        agent_exclude.save_locked_durably(&lock)?;
-    }
+    Ok((writes, images))
+}
 
+#[expect(clippy::too_many_arguments)]
+fn publish_note_writes(
+    root: &Path,
+    lock: &VaultLock,
+    writes: Vec<NoteWrite>,
+    images: &[(usize, ExtractedImage)],
+    used_paths: &mut HashSet<String>,
+    agent_exclude: &mut PathList,
+    import_map: &mut BTreeMap<String, ImportMapEntry>,
+    report: &mut ImportReport,
+) -> (Result<(), ImportError>, bool) {
     let mut map_changed = false;
     let mut published = Ok(());
     // New folders whose sync into their parent this run could not confirm.
@@ -620,12 +684,8 @@ pub fn import_notes(
                     // Something appeared where the note was to go: it is someone else's, and
                     // the note takes the next free name, with the exclusion the old name had.
                     moves += 1;
-                    let next = match allocate_rel_path(
-                        root,
-                        &write.folder,
-                        &write.stem,
-                        &mut used_paths,
-                    ) {
+                    let next = match allocate_rel_path(root, &write.folder, &write.stem, used_paths)
+                    {
                         Ok(next) => next,
                         Err(reason) => {
                             published = Err(ImportError::Note {
@@ -637,7 +697,7 @@ pub fn import_notes(
                     };
                     if agent_exclude.contains(&write.entry.rel_path) {
                         agent_exclude.set(&next, true);
-                        if let Err(error) = agent_exclude.save_locked_durably(&lock) {
+                        if let Err(error) = agent_exclude.save_locked_durably(lock) {
                             published = Err(error.into());
                             break 'notes;
                         }
@@ -673,8 +733,9 @@ pub fn import_notes(
             break;
         }
     }
+
     if published.is_ok() {
-        for (position, image) in &images {
+        for (position, image) in images {
             match write_vault_file(
                 root,
                 &image.rel_path,
@@ -693,15 +754,7 @@ pub fn import_notes(
         }
     }
 
-    let saved = if map_changed {
-        save_import_map(root, &import_map)
-    } else {
-        Ok(())
-    };
-    drop(lock);
-    published?;
-    saved?;
-    Ok(report)
+    (published, map_changed)
 }
 
 /// How many times a new note moves on to the next name when another file takes its place first.

@@ -5,13 +5,12 @@ Baseline commit: `10b9ee5d` (`v1.0.0-beta.4`, Zed `v1.31.0`, Rust `1.100.0`)
 
 ## Checklist
 - [x] Phase 0: Origin sync & worktree `../tessera-wt-beta5` created
-- [x] Phase 0: Origin sync & worktree `../tessera-wt-beta5` created
 - [x] Phase 0b: Baseline binary, `cccc`, and LOC snapshot captured (`/tmp/tessera-bench-base/tessera`, `cccc` sum `19,450`)
 - [x] Phase 1: Zed `v1.32.0` upgrade, `gpui` audit + `gpui#291` backport, Notepad++ `v8.9.9.1` & Nextpad++ `v1.1.4` parity (`1b174836`, `2d4aecfe`, `feat(parity)` commit)
 - [x] Phase 2: Empirical Hillclimb performance loop (`.scratch/hillclimb/decision.tsv`, 7 iters: 4 kept `ee0c427e`/`22d76996`/`9b3ad636`/`1fee5c65`, 3 reverted; `url::find` `4964->27.9us`, `xml_tags` `13804->4970us`, `classify_kind` `230->175us`; `bench-final.json` `idle_instructions_m_per_s` `-10.1%`..`-13.0% clears`; `lag.py` skipped — `CGSSessionScreenIsLocked=Yes`)
 - [x] Phase 3: Formal verification (`everystate 0.4.1`, **106/106** checks: `install-proxy`, `find-session`, `preview-sync`, `docs/formal/FINDINGS-v12.md`)
 - [x] Phase 4: 28-point defensive security audit & fixes (`docs/security/audit-28-checklist.md`, `install.rs` `is_global_ip`/userinfo/`443` enforcement, `link.rs` + `parse.rs` tests)
-- [~] Phase 5: Complexity (`cccc`) refactoring, LOC reduction, bug-ledger property tests, `mneves-prune-tests`
+- [x] Phase 5: Complexity (`cccc`) refactoring (`21045 -> 20837`, 6 top functions split), `proptest` on `is_global_ip` (`0.0.0.0/8` fixed) + `url::find`, `mneves-prune-tests` audit (`0` redundant tests removed)
 - [ ] Phase 6: Speed up `build.sh`, `init.sh`, and `.github/workflows/ci.yml`
 - [ ] Phase 7: Native SwiftUI iOS/iPadOS version (`crates/tessera_ios_core` + `ios/TesseraIOS`) + Simulator screenshots
 - [ ] Phase 8: Bump `1.0.0-beta.5`, docs, `./init.sh --app --formal --advisories`, independent review, `mneves-security` gate, merge/tag, cleanup, Relatório Feynman + `relembra` + OpenBot

@@ -3327,69 +3327,143 @@ impl Doc {
 /// indentation or moves the caret back to the previous tab stop. Several lines take
 /// `Document::Indent` (Document.cxx:1908): Tab skips empty lines, a last line selected only at its
 /// start is left out, and the lines end selected whole.
+fn line_selection_span(
+    doc: &Doc,
+    anchor: usize,
+    caret: usize,
+    anchor_line: usize,
+    caret_line: usize,
+) -> (usize, usize) {
+    let top = anchor_line.min(caret_line);
+    let mut bottom = anchor_line.max(caret_line);
+    if doc.start(bottom) == anchor || doc.start(bottom) == caret {
+        bottom -= 1;
+    }
+    (top, bottom)
+}
+
+fn reselect_whole_lines(
+    anchor: usize,
+    caret: usize,
+    anchor_line: usize,
+    caret_line: usize,
+    start_at: impl Fn(usize) -> usize,
+    line_start: impl Fn(usize) -> usize,
+) -> (usize, usize) {
+    if anchor_line < caret_line {
+        let caret_on_line = caret - line_start(caret_line);
+        let caret_to = if caret_on_line == 0 {
+            caret_line
+        } else {
+            caret_line + 1
+        };
+        (start_at(caret_to), start_at(anchor_line))
+    } else {
+        let anchor_on_line = anchor - line_start(anchor_line);
+        let anchor_to = if anchor_on_line == 0 {
+            anchor_line
+        } else {
+            anchor_line + 1
+        };
+        (start_at(caret_line), start_at(anchor_to))
+    }
+}
+
+fn indent_single_multiline(
+    doc: &Doc,
+    anchor: usize,
+    caret: usize,
+    anchor_line: usize,
+    caret_line: usize,
+    forwards: bool,
+) -> Change {
+    let step = doc.tab;
+    let (top, bottom) = line_selection_span(doc, anchor, caret, anchor_line, caret_line);
+    let mut edits = Vec::new();
+    let mut total_delta: isize = 0;
+    for line in top..=bottom {
+        let line_text = doc.line(line);
+        if forwards && line_text.is_empty() {
+            continue;
+        }
+        let (old_cols, old_bytes) = indentation(line_text, step);
+        let new_cols = if forwards {
+            old_cols + step
+        } else {
+            old_cols.saturating_sub(step)
+        };
+        if new_cols == old_cols {
+            continue;
+        }
+        let new_indent = create_indentation(new_cols, doc);
+        let (range, text) = one_edit(&line_text[..old_bytes], &new_indent);
+        let start = doc.start(line);
+        edits.push((start + range.start..start + range.end, text));
+        total_delta += new_indent.len() as isize - old_bytes as isize;
+    }
+    let doc_start_of = |line: usize| doc.starts.get(line).copied().unwrap_or(doc.text.len());
+    let shifted = |line: usize| {
+        if line <= top {
+            doc_start_of(line)
+        } else {
+            (doc_start_of(line) as isize + total_delta) as usize
+        }
+    };
+    let (new_caret, new_anchor) =
+        reselect_whole_lines(anchor, caret, anchor_line, caret_line, shifted, |line| {
+            doc.start(line)
+        });
+    Change {
+        edits,
+        sels: Some(vec![(new_anchor, new_caret)]),
+    }
+}
+
+fn indent_single_line_selection(live: &mut Doc, sel_idx: usize, step: usize, forwards: bool) {
+    let (anchor, mut caret) = live.sels[sel_idx];
+    let line = live.line_of(caret);
+    if forwards {
+        let start = anchor.min(caret);
+        live.delete(start, anchor.max(caret) - start);
+        caret = live.sels[sel_idx].1;
+    }
+    let (indent, _) = indentation(live.line(line), step);
+    let column = column_at(live, caret);
+    let at = if column <= indent {
+        let columns = if forwards {
+            indent + step - indent % step
+        } else {
+            indent.saturating_sub(step)
+        };
+        live.set_line_indentation(line, columns)
+    } else if forwards {
+        let spaces = if live.hard_tabs {
+            "\t".to_string()
+        } else {
+            " ".repeat(live.tab - column % live.tab)
+        };
+        caret + live.insert(caret, &spaces)
+    } else {
+        let stop = ((column - 1) / live.tab) * live.tab;
+        let mut pos = caret;
+        while column_at(live, pos) > stop {
+            pos = live.text[..pos]
+                .char_indices()
+                .next_back()
+                .map_or(0, |(i, _)| i);
+        }
+        pos
+    };
+    live.sels[sel_idx] = (at, at);
+}
+
 fn indent_each(doc: &Doc, forwards: bool) -> Change {
     let step = doc.tab;
     if doc.order.len() == 1 {
         let (anchor, caret) = doc.main();
         let (anchor_line, caret_line) = (doc.line_of(anchor), doc.line_of(caret));
         if anchor_line != caret_line {
-            let anchor_on_line = anchor - doc.start(anchor_line);
-            let caret_on_line = caret - doc.start(caret_line);
-            let top = anchor_line.min(caret_line);
-            let mut bottom = anchor_line.max(caret_line);
-            if doc.start(bottom) == anchor || doc.start(bottom) == caret {
-                bottom -= 1;
-            }
-            let mut edits = Vec::new();
-            let mut total_delta: isize = 0;
-            for line in top..=bottom {
-                let line_text = doc.line(line);
-                if forwards && line_text.is_empty() {
-                    continue;
-                }
-                let (old_cols, old_bytes) = indentation(line_text, step);
-                let new_cols = if forwards {
-                    old_cols + step
-                } else {
-                    old_cols.saturating_sub(step)
-                };
-                if new_cols == old_cols {
-                    continue;
-                }
-                let new_indent = create_indentation(new_cols, doc);
-                let (range, text) = one_edit(&line_text[..old_bytes], &new_indent);
-                let start = doc.start(line);
-                edits.push((start + range.start..start + range.end, text));
-                total_delta += new_indent.len() as isize - old_bytes as isize;
-            }
-            let doc_start_of =
-                |line: usize| doc.starts.get(line).copied().unwrap_or(doc.text.len());
-            let shifted = |line: usize| {
-                if line <= top {
-                    doc_start_of(line)
-                } else {
-                    (doc_start_of(line) as isize + total_delta) as usize
-                }
-            };
-            let (new_caret, new_anchor) = if anchor_line < caret_line {
-                let caret_to = if caret_on_line == 0 {
-                    caret_line
-                } else {
-                    caret_line + 1
-                };
-                (shifted(caret_to), shifted(anchor_line))
-            } else {
-                let anchor_to = if anchor_on_line == 0 {
-                    anchor_line
-                } else {
-                    anchor_line + 1
-                };
-                (shifted(caret_line), shifted(anchor_to))
-            };
-            return Change {
-                edits,
-                sels: Some(vec![(new_anchor, new_caret)]),
-            };
+            return indent_single_multiline(doc, anchor, caret, anchor_line, caret_line, forwards);
         }
     }
 
@@ -3399,68 +3473,16 @@ fn indent_each(doc: &Doc, forwards: bool) -> Change {
         let (anchor, caret) = live.sels[r];
         let (anchor_line, caret_line) = (live.line_of(anchor), live.line_of(caret));
         if anchor_line == caret_line {
-            let line = caret_line;
-            let mut caret = caret;
-            if forwards {
-                let start = anchor.min(caret);
-                live.delete(start, anchor.max(caret) - start);
-                caret = live.sels[r].1;
-            }
-            let (indent, _) = indentation(live.line(line), step);
-            let column = column_at(&live, caret);
-            let at = if column <= indent {
-                let columns = if forwards {
-                    indent + step - indent % step
-                } else {
-                    indent.saturating_sub(step)
-                };
-                live.set_line_indentation(line, columns)
-            } else if forwards {
-                let spaces = if live.hard_tabs {
-                    "\t".to_string()
-                } else {
-                    " ".repeat(live.tab - column % live.tab)
-                };
-                caret + live.insert(caret, &spaces)
-            } else {
-                let stop = ((column - 1) / live.tab) * live.tab;
-                let mut pos = caret;
-                while column_at(&live, pos) > stop {
-                    pos = live.text[..pos]
-                        .char_indices()
-                        .next_back()
-                        .map_or(0, |(i, _)| i);
-                }
-                pos
-            };
-            live.sels[r] = (at, at);
+            indent_single_line_selection(&mut live, r, step, forwards);
             continue;
         }
-        let anchor_on_line = anchor - live.start(anchor_line);
-        let caret_on_line = caret - live.start(caret_line);
-        let top = anchor_line.min(caret_line);
-        let mut bottom = anchor_line.max(caret_line);
-        if live.start(bottom) == anchor || live.start(bottom) == caret {
-            bottom -= 1;
-        }
+        let (top, bottom) = line_selection_span(&live, anchor, caret, anchor_line, caret_line);
         live.indent_range(top, bottom, forwards);
         let start_of = |line: usize| live.starts.get(line).copied().unwrap_or(live.text.len());
-        // `SelectionRange(caret, anchor)`.
-        let (new_caret, new_anchor) = if anchor_line < caret_line {
-            let caret_to = if caret_on_line == 0 {
-                caret_line
-            } else {
-                caret_line + 1
-            };
-            (start_of(caret_to), start_of(anchor_line))
-        } else {
-            let anchor_to = if anchor_on_line == 0 {
-                anchor_line
-            } else {
-                anchor_line + 1
-            };
-            (start_of(caret_line), start_of(anchor_to))
-        };
+        let (new_caret, new_anchor) =
+            reselect_whole_lines(anchor, caret, anchor_line, caret_line, start_of, |line| {
+                live.start(line)
+            });
         live.sels[r] = (new_anchor, new_caret);
     }
     // The line count never changes, so each changed line is one edit.

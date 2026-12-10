@@ -14,7 +14,7 @@ use npp_core::comment::{
     block_comment, stream_comment, stream_uncomment,
 };
 use npp_core::doc::{Encoding, Eol, decode, encode, view};
-use npp_core::formats::config::Config;
+use npp_core::formats::config::{Config, DEFAULT_URI_SCHEMES};
 use npp_core::formats::langs::LangType;
 use npp_core::formats::session::{
     BrowserRoot, FileBrowser, FileEntry, PayloadFormat, Session, SessionFile,
@@ -31,6 +31,7 @@ use npp_core::sort::{Columns, NotANumber, SortKind, sort_order};
 use npp_core::udl::{
     Detected, UdlFile, UserLang, detect as detect_udl, read as read_udl, write as write_udl,
 };
+use npp_core::url::find as find_urls;
 use npp_core::xml_tags::tag_match;
 use proptest::prelude::*;
 
@@ -817,5 +818,42 @@ proptest! {
         prop_assert_eq!(&reparsed.stylers.lexers[0].user_ext, &user_ext);
         prop_assert_eq!(reparsed.stylers.lexers[0].styles[0].fg, Colour::from_attribute(&fg));
         prop_assert_eq!(reparsed.stylers.widgets[0].bg, Colour::from_attribute(&bg));
+    }
+
+    /// Guards `url::find` (`cccc` cog=11), `scan_to_start` (16), `scan_to_end` (36), and
+    /// `trim_trailing` (19): colon-free input always returns empty, returned byte ranges lie on
+    /// UTF-8 char boundaries in strictly ascending order, and `OnceLock` default schemes match an
+    /// explicit copy of `DEFAULT_URI_SCHEMES` while detecting embedded `http://`/`https://` URLs.
+    #[test]
+    fn url_find_returns_valid_char_bounds_and_preserves_embedded_urls(
+        prefix in "[^:\\r\\n]{0,24}",
+        host in "[a-z0-9]{1,12}\\.[a-z]{2,6}",
+        path in "(/[a-zA-Z0-9._~-]{1,10}){0,3}",
+        suffix in "[^\\r\\n]{0,20}",
+        arbitrary in "[\\u{0000}-\\u{007f}\\u{00e9}\\u{1f600}:/ a-z]{0,80}",
+    ) {
+        let colon_free = arbitrary.replace(':', "");
+        prop_assert!(find_urls(&colon_free, DEFAULT_URI_SCHEMES).is_empty());
+
+        let mut spaced_schemes = String::from(DEFAULT_URI_SCHEMES);
+        spaced_schemes.push(' ');
+        prop_assert_eq!(
+            find_urls(&arbitrary, DEFAULT_URI_SCHEMES),
+            find_urls(&arbitrary, &spaced_schemes)
+        );
+        for range in find_urls(&arbitrary, DEFAULT_URI_SCHEMES) {
+            prop_assert!(range.start < range.end && range.end <= arbitrary.len());
+            prop_assert!(arbitrary.is_char_boundary(range.start));
+            prop_assert!(arbitrary.is_char_boundary(range.end));
+        }
+
+        let target_url = format!("https://{host}{path}");
+        let line = format!("{prefix} {target_url} {suffix}");
+        let matches = find_urls(&line, DEFAULT_URI_SCHEMES);
+        prop_assert!(
+            matches.iter().any(|r| &line[r.clone()] == target_url),
+            "expected {target_url:?} in {line:?}, got {:?}",
+            matches.iter().map(|r| &line[r.clone()]).collect::<Vec<_>>()
+        );
     }
 }
