@@ -93,3 +93,33 @@ pub(crate) fn percent_decode(text: &str) -> Vec<u8> {
     }
     decoded
 }
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_link;
+
+    #[test]
+    fn resolve_link_rejects_sneaky_traversal_and_protocol_urls() {
+        assert_eq!(
+            resolve_link(&["folder"], "../inside.md").as_deref(),
+            Some("inside.md")
+        );
+        for bad in [
+            "../../etc/passwd",
+            "%2e%2e/%2e%2e/outside.md",
+            "%2f/etc/passwd",
+            "%5c%5cserver%5cshare",
+            "//evil.example/payload.png",
+            "https://user@evil.example/x.png#frag",
+            "javascript:alert(1)",
+            "#just-a-fragment",
+        ] {
+            assert_eq!(resolve_link(&["folder"], bad), None, "{bad}");
+        }
+        assert_eq!(resolve_link(&[], "../outside.md"), None);
+        assert_eq!(
+            resolve_link(&["folder"], "img/pic.png?v=1#top").as_deref(),
+            Some("folder/img/pic.png")
+        );
+    }
+}

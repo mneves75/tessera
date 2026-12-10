@@ -66,7 +66,15 @@ impl ScopedHttpClient {
 
 fn check(hosts: &BTreeSet<String>, url: &Url) -> Result<()> {
     match url.host_str() {
-        Some(host) if url.scheme() == "https" && hosts.contains(host) => Ok(()),
+        Some(host)
+            if url.scheme() == "https"
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.port_or_known_default() == Some(443)
+                && hosts.contains(&host.to_ascii_lowercase()) =>
+        {
+            Ok(())
+        }
         _ => bail!("acesso bloqueado: {}", url.origin().ascii_serialization()),
     }
 }
@@ -171,11 +179,45 @@ const MAX_CONNECTIONS: usize = 32;
 /// Opens the upstream connection for a tunnel to `host`.
 pub(crate) type Connect = Arc<dyn Fn(&str) -> Option<TcpStream> + Send + Sync>;
 
-/// `host` on port 443, the first of its addresses that answers.
+/// Whether `ip` is globally routable (rejects loopback, private, link-local, CGNAT, ULA, and
+/// IPv4-mapped non-global addresses to prevent SSRF/DNS rebinding through the install proxy).
+pub fn is_global_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            !(v4.is_unspecified()
+                || v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || (a == 100 && (64..=127).contains(&b))
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 198 && (b == 18 || b == 19))
+                || a >= 240)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_global_ip(IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            !(v6.is_unspecified()
+                || v6.is_loopback()
+                || v6.is_multicast()
+                || (seg0 & 0xfe00) == 0xfc00
+                || (seg0 & 0xffc0) == 0xfe80
+                || (v6.segments()[0] == 0x2001 && v6.segments()[1] == 0x0db8))
+        }
+    }
+}
+
+/// `host` on port 443, the first of its globally routable addresses that answers.
 fn connect_443(host: &str) -> Option<TcpStream> {
     (host, 443)
         .to_socket_addrs()
         .ok()?
+        .filter(|addr| is_global_ip(addr.ip()))
         .find_map(|addr| TcpStream::connect_timeout(&addr, PROXY_TIMEOUT).ok())
 }
 

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use agent_panel::install::{
     EgressProxy, MAX_TUNNELS, NPM_REGISTRY, Npm, NpmAgent, REGISTRY_URL, ScopedHttpClient,
-    connect_target, fetch_registry, install, parse_registry, resolve,
+    connect_target, fetch_registry, install, is_global_ip, parse_registry, resolve,
 };
 use futures::AsyncReadExt as _;
 use http_client::{AsyncBody, FakeHttpClient, HttpClient, Response};
@@ -545,4 +545,62 @@ fn live_real_npm_goes_out_only_through_the_proxy() {
         "a tarball from another host must be refused"
     );
     assert!(!dir.join("node_modules/is-number").exists());
+}
+
+#[test]
+fn is_global_ip_rejects_loopback_private_link_local_cgnat_and_v4_mapped() {
+    use std::net::IpAddr;
+    for blocked in [
+        "127.0.0.1",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "0.0.0.0",
+        "224.0.0.1",
+        "255.255.255.255",
+        "::1",
+        "::",
+        "fc00::1",
+        "fd12:3456::1",
+        "fe80::1",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+        "::ffff:10.0.0.1",
+        "::ffff:192.168.1.10",
+    ] {
+        let ip: IpAddr = blocked.parse().expect("valid test ip");
+        assert!(!is_global_ip(ip), "{ip} must be blocked");
+    }
+    for allowed in ["1.1.1.1", "8.8.8.8", "104.16.0.35", "2606:4700:4700::1111"] {
+        let ip: IpAddr = allowed.parse().expect("valid global ip");
+        assert!(is_global_ip(ip), "{ip} should be permitted");
+    }
+}
+
+#[test]
+fn install_window_rejects_userinfo_and_non_443_ports() {
+    futures::executor::block_on(async {
+        let (client, count) = upstream(|_| ok("ok"));
+        let client = client.open([CDN.to_owned()]);
+        for bad in [
+            "https://user:pass@cdn.agentclientprotocol.com/registry.json",
+            "https://user@cdn.agentclientprotocol.com/registry.json",
+            "https://cdn.agentclientprotocol.com:8443/registry.json",
+            "https://cdn.agentclientprotocol.com:80/registry.json",
+        ] {
+            let err = body(&client, bad).await.expect_err("must be blocked");
+            assert!(err.to_string().contains("bloqueado"), "{bad}: {err}");
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        // Port 443 explicitly or by default stays allowed.
+        assert_eq!(
+            body(&client, "https://cdn.agentclientprotocol.com:443/registry.json")
+                .await
+                .expect("explicit 443 allowed"),
+            "ok"
+        );
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    });
 }

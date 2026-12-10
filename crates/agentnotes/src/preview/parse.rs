@@ -2497,4 +2497,18 @@ $$
             doc.blocks
         );
     }
+
+    #[test]
+    fn disguised_format_magic_mismatch_is_rejected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = dir.path().canonicalize().expect("canonical");
+        let png = encoded(image::ImageFormat::Png);
+        let gif = encoded(image::ImageFormat::Gif);
+        std::fs::write(vault.join("png-as-jpg.jpg"), &png).expect("write");
+        std::fs::write(vault.join("gif-as-webp.webp"), &gif).expect("write");
+        std::fs::write(vault.join("bad-svg-as-png.png"), b"<svg/>").expect("write");
+        assert!(load_vault_image(&vault, &vault, "png-as-jpg.jpg").is_none());
+        assert!(load_vault_image(&vault, &vault, "gif-as-webp.webp").is_none());
+        assert!(load_vault_image(&vault, &vault, "bad-svg-as-png.png").is_none());
+    }
 }
