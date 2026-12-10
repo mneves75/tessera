@@ -229,6 +229,35 @@ impl<D: Styled> Matcher<'_, D> {
         Some(position - at)
     }
 
+    fn find_byte(&self, byte: u8, start: isize, end: isize) -> Found {
+        let clamp = |at: isize| at.clamp(0, self.len());
+        let (start, end) = (clamp(start), clamp(end));
+        let low = start.min(end);
+        let limit = start.max(end);
+        if start <= end {
+            for at in low..limit {
+                if self.doc.byte(at as usize) == byte {
+                    return Found {
+                        start: at,
+                        end: at + 1,
+                        success: true,
+                    };
+                }
+            }
+        } else {
+            for at in (low..limit).rev() {
+                if self.doc.byte(at as usize) == byte {
+                    return Found {
+                        start: at,
+                        end: at + 1,
+                        success: true,
+                    };
+                }
+            }
+        }
+        Found::default()
+    }
+
     /// `findText` over `SCI_FINDTEXTFULL` (`:565-590`, `Document::FindText`, `Document.cxx:
     /// 2352-2427`): the first match within `start..end` when `start <= end`, else the last
     /// match within `end..start`; the range is clamped to the document.
@@ -242,14 +271,25 @@ impl<D: Styled> Matcher<'_, D> {
             end: at + length,
             success: true,
         };
+        let first_tag_byte = needle
+            .bytes
+            .first()
+            .copied()
+            .filter(|&b| matches!(b, b'<' | b'>'));
         if start <= end {
             for at in low..limit {
+                if first_tag_byte.is_some_and(|b| self.doc.byte(at as usize) != b) {
+                    continue;
+                }
                 if let Some(length) = self.matches_at(needle, at, limit) {
                     return found(at, length);
                 }
             }
         } else {
             for at in (low..limit).rev() {
+                if first_tag_byte.is_some_and(|b| self.doc.byte(at as usize) != b) {
+                    continue;
+                }
                 if let Some(length) = self.matches_at(needle, at, limit) {
                     return found(at, length);
                 }
@@ -274,15 +314,13 @@ impl<D: Styled> Matcher<'_, D> {
 
     /// `getXmlMatchedTagsPos` (`:137-388`).
     fn matched_tags_pos(&self, caret: isize) -> Option<TagsPos> {
-        let open_angle = self.needle(b"<");
-        let close_angle = self.needle(b">");
         let mut tags = TagsPos::default();
         let mut search_start = caret;
         let mut open_found;
         let mut style;
         // Back to the `<` before the caret, past any inside a string or comment (`:147-152`).
         loop {
-            open_found = self.find_text(&open_angle, search_start, 0);
+            open_found = self.find_byte(b'<', search_start, 0);
             style = self.style_at(open_found.start);
             search_start = open_found.start - 1;
             if !(open_found.success && in_string_or_comment(style) && search_start > 0) {
@@ -295,7 +333,7 @@ impl<D: Styled> Matcher<'_, D> {
         // No `>` between it and the caret, but in a string or comment (`:157-164`).
         let mut search_start = open_found.start;
         loop {
-            let close_found = self.find_text(&close_angle, search_start, caret);
+            let close_found = self.find_byte(b'>', search_start, caret);
             let style = self.style_at(close_found.start);
             search_start = close_found.end;
             if !close_found.success {
@@ -309,7 +347,7 @@ impl<D: Styled> Matcher<'_, D> {
         if self.char_at(open_found.start + 1) == b'/' {
             // The caret in a close tag (`:175-277`).
             tags.close_start = open_found.start;
-            let end_close = self.find_text(&close_angle, caret, len);
+            let end_close = self.find_byte(b'>', caret, len);
             if end_close.success {
                 tags.close_end = end_close.end;
             }
@@ -479,9 +517,8 @@ impl<D: Styled> Matcher<'_, D> {
     /// between the two positions; -1 when none.
     fn find_close_angle(&self, start: isize, end: isize) -> isize {
         let (mut start, end) = (start.min(end), start.max(end));
-        let close_angle = self.needle(b">");
         loop {
-            let angle = self.find_text(&close_angle, start, end);
+            let angle = self.find_byte(b'>', start, end);
             if !angle.success {
                 return -1;
             }
