@@ -12,6 +12,10 @@ const BUILT_IN_SCHEMES: &str = "ftp:// http:// https:// mailto: file:// ";
 /// config.xml's `uriCustomizedSchemes` (`NppGUI::_uriSchemes`, default
 /// [`crate::formats::config::DEFAULT_URI_SCHEMES`]).
 pub fn find(text: &str, custom_schemes: &str) -> Vec<Range<usize>> {
+    // `scan_to_start` only enters `is_scheme_supported` at `':'`, so text with no colon has no URL.
+    if memchr::memchr(b':', text.as_bytes()).is_none() {
+        return Vec::new();
+    }
     let schemes: Vec<Vec<u16>> = format!("{BUILT_IN_SCHEMES}{custom_schemes} ")
         .split(' ')
         .filter(|s| !s.is_empty())
