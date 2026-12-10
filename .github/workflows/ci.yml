@@ -48,8 +48,8 @@ jobs:
           key: pure-crates
       - name: Clippy & test pure crates
         run: |
-          cargo clippy --locked -p safe_save -p pi_rpc -p npp_core -p npp_regex -p uchardet -p lexilla -p run_workspace -p notes_core -p plugin_rpc -p shortcuts_text --all-targets -- -D warnings
-          cargo test --locked -p safe_save -p pi_rpc -p npp_core -p npp_regex -p uchardet -p lexilla -p run_workspace -p notes_core -p plugin_rpc -p shortcuts_text
+          cargo clippy --locked -p safe_save -p pi_rpc -p npp_core -p npp_regex -p uchardet -p lexilla -p run_workspace -p notes_core -p plugin_rpc -p shortcuts_text -p tessera_ios_core --all-targets -- -D warnings
+          cargo test --locked -p safe_save -p pi_rpc -p npp_core -p npp_regex -p uchardet -p lexilla -p run_workspace -p notes_core -p plugin_rpc -p shortcuts_text -p tessera_ios_core
 
   formal-and-apple:
     name: Formal TLA+ & Apple extensions (macOS)

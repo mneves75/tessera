@@ -11025,6 +11025,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tessera_ios_core"
+version = "1.0.0-beta.4"
+dependencies = [
+ "npp_core",
+ "npp_regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "tessera_plugin_upper"
 version = "1.0.0-beta.4"
 dependencies = [

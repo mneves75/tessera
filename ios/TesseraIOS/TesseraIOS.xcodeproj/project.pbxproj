@@ -1,0 +1,443 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		11C3ED8D97898AA70BD3BE60 /* TesseraCoreBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A79F4689D1F2E0789D52F1FA /* TesseraCoreBridge.swift */; };
+		13FBAF710C2160247F2C0275 /* TesseraTextDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D0243733617D3DD6EAD9622 /* TesseraTextDocument.swift */; };
+		24785604329507B961CE8AA5 /* TesseraIOSTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 833E8DB62E72141CFE9B1974 /* TesseraIOSTests.swift */; };
+		91789DDEBD48B70E0F245E5E /* TesseraIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64B5771F3D153DC05AF18CD1 /* TesseraIOSApp.swift */; };
+		D2501A4694E1DBBBBF1603CB /* EditorScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D16E8EBDC50BF7219636B7A /* EditorScreen.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		B9B9A2CCD81C02867A7C4101 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = DBDF42F37EF4F4D042F7C050 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F4F16AC836E693E6B36CC537;
+			remoteInfo = TesseraIOS;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		08FE812DAE23879190B97D0B /* TesseraIOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = TesseraIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		0D0243733617D3DD6EAD9622 /* TesseraTextDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TesseraTextDocument.swift; sourceTree = "<group>"; };
+		0D16E8EBDC50BF7219636B7A /* EditorScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorScreen.swift; sourceTree = "<group>"; };
+		448ABDBDFB5BFB4E7F3296BD /* TesseraIOSTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = TesseraIOSTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		4F43D040448479EF1D85DDB8 /* TesseraBridgingHeader.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TesseraBridgingHeader.h; sourceTree = "<group>"; };
+		57A48E3610FBF7905F4A70E5 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		64B5771F3D153DC05AF18CD1 /* TesseraIOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TesseraIOSApp.swift; sourceTree = "<group>"; };
+		833E8DB62E72141CFE9B1974 /* TesseraIOSTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TesseraIOSTests.swift; sourceTree = "<group>"; };
+		A79F4689D1F2E0789D52F1FA /* TesseraCoreBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TesseraCoreBridge.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		523505B791A4257201035EC3 /* TesseraIOS */ = {
+			isa = PBXGroup;
+			children = (
+				0D16E8EBDC50BF7219636B7A /* EditorScreen.swift */,
+				57A48E3610FBF7905F4A70E5 /* Info.plist */,
+				4F43D040448479EF1D85DDB8 /* TesseraBridgingHeader.h */,
+				A79F4689D1F2E0789D52F1FA /* TesseraCoreBridge.swift */,
+				64B5771F3D153DC05AF18CD1 /* TesseraIOSApp.swift */,
+				0D0243733617D3DD6EAD9622 /* TesseraTextDocument.swift */,
+			);
+			path = TesseraIOS;
+			sourceTree = "<group>";
+		};
+		60AC64F50417923AFD72145F /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				08FE812DAE23879190B97D0B /* TesseraIOS.app */,
+				448ABDBDFB5BFB4E7F3296BD /* TesseraIOSTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		62D55E97C482C5A0D3278BCD = {
+			isa = PBXGroup;
+			children = (
+				523505B791A4257201035EC3 /* TesseraIOS */,
+				D91D2F9881E495829B741BAC /* TesseraIOSTests */,
+				60AC64F50417923AFD72145F /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		D91D2F9881E495829B741BAC /* TesseraIOSTests */ = {
+			isa = PBXGroup;
+			children = (
+				833E8DB62E72141CFE9B1974 /* TesseraIOSTests.swift */,
+			);
+			path = TesseraIOSTests;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		4A079D57A929C09A8A9F69AE /* TesseraIOSTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 83EF9721459C7B52CE8EE041 /* Build configuration list for PBXNativeTarget "TesseraIOSTests" */;
+			buildPhases = (
+				F94757CD4DED0CD1FDF84A00 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				9AA477E7928525EC25ED709A /* PBXTargetDependency */,
+			);
+			name = TesseraIOSTests;
+			packageProductDependencies = (
+			);
+			productName = TesseraIOSTests;
+			productReference = 448ABDBDFB5BFB4E7F3296BD /* TesseraIOSTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		F4F16AC836E693E6B36CC537 /* TesseraIOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 72EEE1FACDA9EC5CDC14AEB4 /* Build configuration list for PBXNativeTarget "TesseraIOS" */;
+			buildPhases = (
+				2A835DED1D833C5ECF51C176 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = TesseraIOS;
+			packageProductDependencies = (
+			);
+			productName = TesseraIOS;
+			productReference = 08FE812DAE23879190B97D0B /* TesseraIOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		DBDF42F37EF4F4D042F7C050 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = EC1EB78AC842EA1CEF5C64B0 /* Build configuration list for PBXProject "TesseraIOS" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 62D55E97C482C5A0D3278BCD;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 60AC64F50417923AFD72145F /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				F4F16AC836E693E6B36CC537 /* TesseraIOS */,
+				4A079D57A929C09A8A9F69AE /* TesseraIOSTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		2A835DED1D833C5ECF51C176 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D2501A4694E1DBBBBF1603CB /* EditorScreen.swift in Sources */,
+				11C3ED8D97898AA70BD3BE60 /* TesseraCoreBridge.swift in Sources */,
+				91789DDEBD48B70E0F245E5E /* TesseraIOSApp.swift in Sources */,
+				13FBAF710C2160247F2C0275 /* TesseraTextDocument.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F94757CD4DED0CD1FDF84A00 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				24785604329507B961CE8AA5 /* TesseraIOSTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		9AA477E7928525EC25ED709A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F4F16AC836E693E6B36CC537 /* TesseraIOS */;
+			targetProxy = B9B9A2CCD81C02867A7C4101 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		0F2957AF1BFA53D3B4281BA9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_ANALYZER_SECURITY_INSECUREAPI_GETPW_GETS = YES;
+				CLANG_ANALYZER_SECURITY_INSECUREAPI_MKSTEMP = YES;
+				CLANG_ANALYZER_SECURITY_INSECUREAPI_RAND = YES;
+				CLANG_ANALYZER_SECURITY_INSECUREAPI_STRCPY = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 5;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(SRCROOT)/../../crates/tessera_ios_core/include",
+				);
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.0.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		2501FFF7B1E132D9284E17CF /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_TESTABILITY = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = TesseraIOS/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(TESSERA_IOS_LIB_DIR)",
+				);
+				OTHER_LDFLAGS = (
+					"-ltessera_ios_core",
+					"-lc++",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.tessera.ios;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = TesseraIOS/TesseraBridgingHeader.h;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		629F822F4DE451F73506488C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_TESTABILITY = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = TesseraIOS/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(TESSERA_IOS_LIB_DIR)",
+				);
+				OTHER_LDFLAGS = (
+					"-ltessera_ios_core",
+					"-lc++",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.tessera.ios;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = TesseraIOS/TesseraBridgingHeader.h;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		826235E5690FE70FD4796C09 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_ANALYZER_SECURITY_INSECUREAPI_GETPW_GETS = YES;
+				CLANG_ANALYZER_SECURITY_INSECUREAPI_MKSTEMP = YES;
+				CLANG_ANALYZER_SECURITY_INSECUREAPI_RAND = YES;
+				CLANG_ANALYZER_SECURITY_INSECUREAPI_STRCPY = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 5;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(SRCROOT)/../../crates/tessera_ios_core/include",
+				);
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.0.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		87C7F0AE53D4AA4F99D81A44 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.tessera.ios.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/TesseraIOS.app/TesseraIOS";
+			};
+			name = Release;
+		};
+		DCD362173AEFCD3903598816 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.tessera.ios.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/TesseraIOS.app/TesseraIOS";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		72EEE1FACDA9EC5CDC14AEB4 /* Build configuration list for PBXNativeTarget "TesseraIOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				629F822F4DE451F73506488C /* Debug */,
+				2501FFF7B1E132D9284E17CF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		83EF9721459C7B52CE8EE041 /* Build configuration list for PBXNativeTarget "TesseraIOSTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DCD362173AEFCD3903598816 /* Debug */,
+				87C7F0AE53D4AA4F99D81A44 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		EC1EB78AC842EA1CEF5C64B0 /* Build configuration list for PBXProject "TesseraIOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				826235E5690FE70FD4796C09 /* Debug */,
+				0F2957AF1BFA53D3B4281BA9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = DBDF42F37EF4F4D042F7C050 /* Project object */;
+}

@@ -1,0 +1,53 @@
+name: TesseraIOS
+options:
+  bundleIdPrefix: com.tessera
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "26.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    CLANG_ENABLE_OBJC_ARC: YES
+    GCC_WARN_UNINITIALIZED_AUTOS: YES_AGGRESSIVE
+    CLANG_ANALYZER_SECURITY_INSECUREAPI_STRCPY: YES
+    CLANG_ANALYZER_SECURITY_INSECUREAPI_GETPW_GETS: YES
+    CLANG_ANALYZER_SECURITY_INSECUREAPI_MKSTEMP: YES
+    CLANG_ANALYZER_SECURITY_INSECUREAPI_RAND: YES
+    DEAD_CODE_STRIPPING: YES
+    ENABLE_STRICT_OBJC_MSGSEND: YES
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "5"
+    CODE_SIGNING_ALLOWED: NO
+    HEADER_SEARCH_PATHS:
+      - $(SRCROOT)/../../crates/tessera_ios_core/include
+targets:
+  TesseraIOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: TesseraIOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tessera.ios
+        INFOPLIST_FILE: TesseraIOS/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_OBJC_BRIDGING_HEADER: TesseraIOS/TesseraBridgingHeader.h
+        LIBRARY_SEARCH_PATHS:
+          - $(TESSERA_IOS_LIB_DIR)
+        OTHER_LDFLAGS:
+          - -ltessera_ios_core
+          - -lc++
+        ENABLE_TESTABILITY: YES
+  TesseraIOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: TesseraIOSTests
+    dependencies:
+      - target: TesseraIOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tessera.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
