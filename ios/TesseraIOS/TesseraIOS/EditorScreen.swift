@@ -654,16 +654,13 @@ struct TesseraTextView: UIViewRepresentable {
                     length: editOutcome.widenedLength
                 )
                 let normalized = editOutcome.normalizedReplacement
-                let normalizedLength = (normalized as NSString).length
                 if editOutcome.changed,
                    editRange.location >= 0,
                    editRange.location + editRange.length <= textView.textStorage.length {
                     let replacedSubstring = priorTextStorage.attributedSubstring(from: editRange).string
-                    let updatedSelection = NSRange(
-                        location: editRange.location + normalizedLength,
-                        length: 0
-                    )
                     textView.textStorage.replaceCharacters(in: editRange, with: normalized)
+                    let clampedSelection = max(0, min(editOutcome.selectionLocation, textView.textStorage.length))
+                    let updatedSelection = NSRange(location: clampedSelection, length: 0)
                     textView.selectedRange = updatedSelection
                     let actionName = isPaste ? "Paste" : (text.isEmpty ? "Delete" : "Typing")
                     registerDeltaTransition(
@@ -1228,8 +1225,12 @@ private struct FindReplaceSheet: View {
         let dot = dotMatchesNewline
         let currentEol = eol
         let currentExceptions = exceptions
-        let targetRevision = currentDocumentRevision()
-        let targetGeneration = currentLoadGeneration()
+        let targetRevision = documentRevision
+        let targetGeneration = loadGeneration
+        guard targetRevision == currentDocumentRevision(),
+              targetGeneration == currentLoadGeneration() else {
+            return
+        }
         activeTask?.cancel()
         activeTask = Task {
             defer { activeTask = nil }
@@ -1284,8 +1285,13 @@ private struct FindReplaceSheet: View {
         let currentEncoding = encoding
         let currentEol = eol
         let currentExceptions = exceptions
-        let targetRevision = currentDocumentRevision()
-        let targetGeneration = currentLoadGeneration()
+        let targetRevision = documentRevision
+        let targetGeneration = loadGeneration
+        guard targetRevision == currentDocumentRevision(),
+              targetGeneration == currentLoadGeneration() else {
+            errorMessage = "Document changed while Replace All was running; results discarded."
+            return
+        }
         activeTask?.cancel()
         activeTask = Task {
             defer { activeTask = nil }

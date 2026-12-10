@@ -578,7 +578,19 @@ fn is_global_ip_rejects_loopback_private_link_local_cgnat_and_v4_mapped() {
         "2002:7f00:0001::",
         "2002:c0a8:0101::",
         "::127.0.0.1",
+        "::8.8.8.8",
+        "::ffff:0:8.8.8.8",
         "fec0::1",
+        "100::1",
+        "100:0:0:1::1",
+        "2001::1",
+        "2001:2::1",
+        "2001:10::1",
+        "2001:20::1",
+        "2001:db8::1",
+        "3fff::1",
+        "5f00::1",
+        "192.88.99.1",
     ] {
         let ip: IpAddr = blocked.parse().expect("valid test ip");
         assert!(!is_global_ip(ip), "{ip} must be blocked");
@@ -588,6 +600,7 @@ fn is_global_ip_rejects_loopback_private_link_local_cgnat_and_v4_mapped() {
         "8.8.8.8",
         "104.16.0.35",
         "2606:4700:4700::1111",
+        "2001:4860:4860::8888",
         "64:ff9b::1.1.1.1",
     ] {
         let ip: IpAddr = allowed.parse().expect("valid global ip");
@@ -681,6 +694,7 @@ proptest! {
             || (a == 172 && (16..=31).contains(&b))
             || (a == 192 && b == 0 && c == 0)
             || (a == 192 && b == 0 && c == 2)
+            || (a == 192 && b == 88 && c == 99)
             || (a == 192 && b == 168)
             || (a == 198 && (b == 18 || b == 19))
             || (a == 198 && b == 51 && c == 100)
@@ -691,16 +705,16 @@ proptest! {
         }
     }
 
-    /// Guards `install::is_global_ip` (`cccc` cog=11) for IPv6 ULA (`fc00::/7`), link-local
-    /// (`fe80::/10`), multicast (`ff00::/8`), loopback/unspecified, and documentation (`2001:db8::/32`).
+    /// Guards `install::is_global_ip` for non-global IPv6 prefixes outside `2000::/3`,
+    /// special-purpose `2001::/23`, documentation (`2001:db8::/32`, `3fff::/20`), and RFC 8215.
     #[test]
     fn is_global_ip_blocks_non_global_ipv6_blocks(s0: u16, s1: u16, tail: u16) {
         let v6 = Ipv6Addr::new(s0, s1, 0, 0, 0, 0, 0, tail);
-        let blocked_prefix = (s0 & 0xfe00) == 0xfc00
-            || (s0 & 0xffc0) == 0xfe80
-            || (s0 & 0xff00) == 0xff00
-            || (s0 == 0x2001 && s1 == 0x0db8);
-        if blocked_prefix {
+        let outside_global_unicast = (s0 & 0xe000) != 0x2000;
+        let special_2001 = s0 == 0x2001 && s1 < 0x0200;
+        let doc_3849 = s0 == 0x2001 && s1 == 0x0db8;
+        let doc_9637 = s0 == 0x3fff && s1 < 0x1000;
+        if s0 != 0x2002 && (outside_global_unicast || special_2001 || doc_3849 || doc_9637) {
             prop_assert!(!is_global_ip(IpAddr::V6(v6)), "{} must be blocked", v6);
         }
         let local_use_nat64 = Ipv6Addr::new(0x0064, 0xff9b, 0x0001, s0, s1, 0, 0, tail);

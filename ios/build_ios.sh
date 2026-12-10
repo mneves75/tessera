@@ -43,7 +43,43 @@ if command -v xcodegen >/dev/null 2>&1; then
 fi
 
 if (( run_sim == 1 )); then
-	destination="${TESSERA_IOS_DESTINATION:-platform=iOS Simulator,name=iPhone 18 Pro}"
+	destination="${TESSERA_IOS_DESTINATION:-}"
+	if [[ -z "$destination" ]]; then
+		discovered_id="$(python3 -I - <<'PY'
+import json, subprocess
+
+try:
+    raw = subprocess.check_output(
+        ["xcrun", "simctl", "list", "devices", "available", "-j"],
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    devices_by_runtime = json.loads(raw).get("devices", {})
+except Exception:
+    devices_by_runtime = {}
+
+candidates = []
+for runtime, devices in devices_by_runtime.items():
+    if ".iOS-" not in runtime:
+        continue
+    ver_str = runtime.rsplit(".iOS-", 1)[-1]
+    ver_parts = tuple(int(p) if p.isdigit() else 0 for p in ver_str.split("-"))
+    for dev in devices:
+        if not dev.get("isAvailable", True):
+            continue
+        name = dev.get("name", "")
+        udid = dev.get("udid", "")
+        if "iPhone" in name and udid:
+            booted = 1 if dev.get("state") == "Booted" else 0
+            candidates.append((booted, ver_parts, name, udid))
+
+if candidates:
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    print(f"platform=iOS Simulator,id={candidates[0][3]}")
+PY
+)"
+		destination="${discovered_id:-platform=iOS Simulator,name=iPhone 18 Pro}"
+	fi
 	xcodebuild \
 		-project "$repo/ios/TesseraIOS/TesseraIOS.xcodeproj" \
 		-scheme TesseraIOS \

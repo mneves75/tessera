@@ -464,10 +464,49 @@ pub fn reconcile_eol_exceptions(
     Applied::of_edits(vec![(edit_range, replacement)], exceptions).exceptions
 }
 
+fn bomless_utf16_reopen_warning(mode: UniMode, encoding: &str, encoded: &[u8]) -> Option<String> {
+    let bom_target = match mode {
+        UniMode::Utf16LeNoBom => "UTF-16 LE",
+        UniMode::Utf16BeNoBom => "UTF-16 BE",
+        _ => return None,
+    };
+    if encoded.is_empty() || determine_encoding(encoded) == mode {
+        return None;
+    }
+    Some(format!(
+        "Saving in {encoding} cannot be autodetected when reopened without a BOM. Add a BOM ({bom_target}) or convert to UTF-8 to keep the file reopenable."
+    ))
+}
+
 /// Checks whether `text` encodes losslessly in `encoding`, returning `Some(message)` when characters
-/// would be converted into replacement/fallback bytes.
+/// would be converted into replacement/fallback bytes or lose BOM-less UTF-16 autodetection.
 pub fn check_encode_lossless(text: &str, encoding: &str) -> Result<Option<String>, String> {
-    let (_, code_page) = parse_encoding(encoding)?;
+    let (mode, code_page) = parse_encoding(encoding)?;
+    if matches!(mode, UniMode::Utf16LeNoBom | UniMode::Utf16BeNoBom) && !text.is_empty() {
+        let mut prefix_end = 0usize;
+        let mut utf16_units = 0usize;
+        for ch in text.chars() {
+            let next_units = utf16_units + ch.len_utf16();
+            if next_units > 512 && prefix_end > 0 {
+                break;
+            }
+            utf16_units = next_units;
+            prefix_end += ch.len_utf8();
+        }
+        let sample = &text[..prefix_end];
+        let format = Format {
+            mode,
+            code_page: None,
+            eol: Some(Eol::Unix),
+            exceptions: Vec::new(),
+        };
+        let encoded_sample = encode(sample, &format).map_err(|err| format!("{err:?}"))?;
+        return Ok(bomless_utf16_reopen_warning(
+            mode,
+            encoding,
+            &encoded_sample,
+        ));
+    }
     let Some(cp) = code_page else {
         return Ok(None);
     };
@@ -1472,6 +1511,12 @@ pub unsafe extern "C" fn tessera_ios_write_bound_json(
             .map_err(WriteFailure::Other)?;
         let encoded =
             encode_document_text(text, encoding, eol, exceptions).map_err(WriteFailure::Other)?;
+        if !allow_lossy {
+            let (mode, _) = parse_encoding(encoding).map_err(WriteFailure::Other)?;
+            if let Some(reopen_msg) = bomless_utf16_reopen_warning(mode, encoding, &encoded) {
+                return Err(WriteFailure::LossyEncoding(reopen_msg));
+            }
+        }
         if encoded.len() as u64 > MAX_IOS_DOCUMENT_BYTES {
             return Err(WriteFailure::Other(format!(
                 "result exceeds the {} MiB iOS save limit ({} bytes in {encoding})",
@@ -2820,5 +2865,114 @@ mod tests {
         );
         assert!(binding.is_null());
         assert_eq!(fs::read(&file_path).expect("read"), original);
+    }
+
+    #[test]
+    fn write_bound_guards_bomless_utf16_reopen_autodetection() {
+        let dir = tempdir().expect("tempdir");
+        let file_path = dir.path().join("bomless-utf16.txt");
+        let ascii_utf16 = encode(
+            "ab",
+            &Format {
+                mode: UniMode::Utf16LeNoBom,
+                code_page: None,
+                eol: Some(Eol::Unix),
+                exceptions: Vec::new(),
+            },
+        )
+        .expect("encode ascii");
+        fs::write(&file_path, &ascii_utf16).expect("seed");
+        let decoded = decode_document_bytes(&ascii_utf16).expect("decode seed");
+        assert_eq!(decoded.encoding, "UTF-16 LE No BOM");
+
+        let path_str = file_path.to_str().expect("utf8 path");
+        let encoding_bomless = CString::new("UTF-16 LE No BOM").expect("cstr");
+        let eol = CString::new("LF").expect("cstr");
+
+        // ASCII edit remains autodetectable as UTF-16 LE No BOM and saves cleanly.
+        let mut binding: *mut TesseraBoundFile = std::ptr::null_mut();
+        let ascii_edit = "cd";
+        // SAFETY: Valid buffers and pointers.
+        let ok_ptr = unsafe {
+            tessera_ios_write_bound_json(
+                path_str.as_ptr(),
+                path_str.len(),
+                &mut binding,
+                ascii_edit.as_ptr(),
+                ascii_edit.len(),
+                encoding_bomless.as_ptr(),
+                eol.as_ptr(),
+                std::ptr::null(),
+                false,
+            )
+        };
+        // SAFETY: Valid JSON returned by write_bound.
+        let ok_parsed: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(ok_ptr) }.to_str().expect("utf8"))
+                .expect("json");
+        // SAFETY: Freed once.
+        unsafe { tessera_ios_string_free(ok_ptr) };
+        assert_eq!(ok_parsed["ok"], true);
+
+        // Prepending U+0100 makes the leading byte 0x00, defeating Notepad++'s BOM-less detector.
+        let non_ascii = "Āab";
+        // SAFETY: Valid buffers and exclusive binding.
+        let blocked_ptr = unsafe {
+            tessera_ios_write_bound_json(
+                path_str.as_ptr(),
+                path_str.len(),
+                &mut binding,
+                non_ascii.as_ptr(),
+                non_ascii.len(),
+                encoding_bomless.as_ptr(),
+                eol.as_ptr(),
+                std::ptr::null(),
+                false,
+            )
+        };
+        // SAFETY: Valid JSON returned by write_bound.
+        let blocked_parsed: serde_json::Value = serde_json::from_str(
+            unsafe { CStr::from_ptr(blocked_ptr) }
+                .to_str()
+                .expect("utf8"),
+        )
+        .expect("json");
+        // SAFETY: Freed once.
+        unsafe { tessera_ios_string_free(blocked_ptr) };
+        assert_eq!(blocked_parsed["ok"], false);
+        assert_eq!(blocked_parsed["lossyEncoding"], true);
+        assert_eq!(fs::read(&file_path).expect("unchanged bytes"), b"c\0d\0");
+
+        // Promoting to UTF-16 LE (with BOM) saves and reopens losslessly.
+        let encoding_bom = CString::new("UTF-16 LE").expect("cstr");
+        // SAFETY: Valid buffers and exclusive binding.
+        let bom_ptr = unsafe {
+            tessera_ios_write_bound_json(
+                path_str.as_ptr(),
+                path_str.len(),
+                &mut binding,
+                non_ascii.as_ptr(),
+                non_ascii.len(),
+                encoding_bom.as_ptr(),
+                eol.as_ptr(),
+                std::ptr::null(),
+                false,
+            )
+        };
+        // SAFETY: Valid JSON returned by write_bound.
+        let bom_parsed: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(bom_ptr) }.to_str().expect("utf8"))
+                .expect("json");
+        // SAFETY: Freed once.
+        unsafe {
+            tessera_ios_string_free(bom_ptr);
+            tessera_ios_binding_free(binding);
+        }
+        assert_eq!(bom_parsed["ok"], true);
+        let reopened =
+            decode_document_bytes(&fs::read(&file_path).expect("read bom")).expect("reopen");
+        assert_eq!(reopened.encoding, "UTF-16 LE");
+        assert_eq!(reopened.text, non_ascii);
+        assert!(reopened.lossless);
     }
 }

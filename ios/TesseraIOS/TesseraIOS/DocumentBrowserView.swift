@@ -299,11 +299,28 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     private func presentLossySaveRecovery(for box: DocumentBox) {
         let document = box.value
         let presenter = presentedViewController ?? self
+        let bomTarget: String? = switch document.model.encoding {
+        case "UTF-16 LE No BOM": "UTF-16 LE"
+        case "UTF-16 BE No BOM": "UTF-16 BE"
+        default: nil
+        }
+        let title = bomTarget == nil
+            ? "Characters Not Supported in \(document.model.encoding)"
+            : "Encoding Cannot Be Reopened Without BOM"
         let alert = UIAlertController(
-            title: "Characters Not Supported in \(document.model.encoding)",
+            title: title,
             message: document.model.lastError ?? "Some characters cannot be saved losslessly in \(document.model.encoding).",
             preferredStyle: .alert
         )
+        if let bomTarget {
+            alert.addAction(UIAlertAction(title: "Add BOM (\(bomTarget)) & Save", style: .default) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    if document.updateEncoding(bomTarget) {
+                        await self?.closeDocument(box)
+                    }
+                }
+            })
+        }
         alert.addAction(UIAlertAction(title: "Convert to UTF-8 & Save", style: .default) { [weak self] _ in
             Task { @MainActor [weak self] in
                 if document.convertToUtf8() {
@@ -311,7 +328,7 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
                 }
             }
         })
-        alert.addAction(UIAlertAction(title: "Save Anyway (Lossy)", style: .destructive) { [weak self] _ in
+        alert.addAction(UIAlertAction(title: bomTarget == nil ? "Save Anyway (Lossy)" : "Save Anyway (No BOM)", style: .destructive) { [weak self] _ in
             Task { @MainActor [weak self] in
                 document.allowLossySaveOnce()
                 await self?.closeDocument(box)

@@ -104,6 +104,7 @@ struct CanvasEditResult: Sendable, Equatable {
     let widenedLocation: Int
     let widenedLength: Int
     let normalizedReplacement: String
+    let selectionLocation: Int
     let exceptionDelta: EolExceptionDelta
     let updatedRevision: UInt64
     let requiresExplicitTextStorageSync: Bool
@@ -114,6 +115,7 @@ struct CanvasEditResult: Sendable, Equatable {
         widenedLocation: 0,
         widenedLength: 0,
         normalizedReplacement: "",
+        selectionLocation: 0,
         exceptionDelta: .empty,
         updatedRevision: 0,
         requiresExplicitTextStorageSync: false
@@ -397,6 +399,7 @@ final class TesseraDocumentModel {
         widenedLocation: Int,
         widenedLength: Int,
         normalizedReplacement: String,
+        selectionLocation: Int,
         exceptionDelta: EolExceptionDelta,
         nextExceptions: [EolException],
         requiresExplicitTextStorageSync: Bool
@@ -437,6 +440,7 @@ final class TesseraDocumentModel {
                     location,
                     length,
                     replacement,
+                    location,
                     .empty,
                     sourceExceptions,
                     false
@@ -466,6 +470,7 @@ final class TesseraDocumentModel {
                 location,
                 length,
                 replacement,
+                location + (replacement as NSString).length,
                 delta,
                 nextExceptions,
                 !sourceExceptions.isEmpty
@@ -503,6 +508,7 @@ final class TesseraDocumentModel {
                 widenedLocation,
                 widenedLength,
                 outcome.text,
+                location,
                 .empty,
                 sourceExceptions,
                 false
@@ -524,6 +530,21 @@ final class TesseraDocumentModel {
             removed: removed,
             added: added
         )
+        let trailingCoalescedWithCR: Bool
+        if replacement.isEmpty {
+            trailingCoalescedWithCR = outcome.widenBefore == 1
+        } else if preserveBreaks {
+            trailingCoalescedWithCR = replacement.utf8.last == 0x0D
+        } else {
+            trailingCoalescedWithCR = (eol == "CR")
+                && (replacement.utf8.last == 0x0A || replacement.utf8.last == 0x0D)
+        }
+        let trailingBreakPreserved = (outcome.widenAfter == 1) && !trailingCoalescedWithCR
+        let normalizedUtf16Len = (outcome.text as NSString).length
+        let selectionLocation = max(
+            widenedLocation,
+            widenedLocation + normalizedUtf16Len - (trailingBreakPreserved ? 1 : 0)
+        )
         return (
             true,
             widenedStart,
@@ -531,6 +552,7 @@ final class TesseraDocumentModel {
             widenedLocation,
             widenedLength,
             outcome.text,
+            selectionLocation,
             delta,
             outcome.exceptions,
             needsExplicitSync
@@ -561,6 +583,7 @@ final class TesseraDocumentModel {
                 widenedLocation: prepared.widenedLocation,
                 widenedLength: prepared.widenedLength,
                 normalizedReplacement: prepared.normalizedReplacement,
+                selectionLocation: prepared.selectionLocation,
                 exceptionDelta: .empty,
                 updatedRevision: revision,
                 requiresExplicitTextStorageSync: false
@@ -588,6 +611,7 @@ final class TesseraDocumentModel {
             widenedLocation: prepared.widenedLocation,
             widenedLength: prepared.widenedLength,
             normalizedReplacement: prepared.normalizedReplacement,
+            selectionLocation: prepared.selectionLocation,
             exceptionDelta: prepared.exceptionDelta,
             updatedRevision: revision,
             requiresExplicitTextStorageSync: prepared.requiresExplicitTextStorageSync
@@ -1857,6 +1881,10 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
 
     nonisolated override func handleError(_ error: Error, userInteractionPermitted: Bool) {
         state.recordError(error)
+        let ref = WeakDocumentRef(self)
+        Task { @MainActor in
+            ref.document?.syncFromState()
+        }
         super.handleError(error, userInteractionPermitted: userInteractionPermitted)
     }
 }

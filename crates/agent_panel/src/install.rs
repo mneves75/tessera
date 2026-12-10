@@ -179,8 +179,10 @@ const MAX_CONNECTIONS: usize = 32;
 /// Opens the upstream connection for a tunnel to `host`.
 pub(crate) type Connect = Arc<dyn Fn(&str) -> Option<TcpStream> + Send + Sync>;
 
-/// Whether `ip` is globally routable (rejects loopback, private, link-local, CGNAT, ULA, and
-/// IPv4-mapped non-global addresses to prevent SSRF/DNS rebinding through the install proxy).
+/// Whether `ip` is globally routable under IANA Special-Purpose IP Registries (rejects loopback,
+/// private, link-local, CGNAT, 6to4 relay, ULA, documentation, benchmarking, discard-only, Teredo,
+/// ORCHID, SRv6, non-unicast, and embedded non-global IPv4/NAT64 addresses to prevent SSRF/DNS
+/// rebinding through the install proxy).
 pub fn is_global_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -194,6 +196,7 @@ pub fn is_global_ip(ip: IpAddr) -> bool {
                 || v4.is_documentation()
                 || (a == 100 && (64..=127).contains(&b))
                 || (a == 192 && b == 0 && c == 0)
+                || (a == 192 && b == 88 && c == 99)
                 || (a == 198 && (b == 18 || b == 19))
                 || a >= 240)
         }
@@ -202,10 +205,6 @@ pub fn is_global_ip(ip: IpAddr) -> bool {
                 return is_global_ip(IpAddr::V4(mapped));
             }
             let s = v6.segments();
-            // RFC 8215 local-use IPv6 translation prefix (64:ff9b:1::/48) is non-global.
-            if s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001 {
-                return false;
-            }
             // NAT64 well-known prefix (64:ff9b::/96) embeds the IPv4 target in s[6..=7].
             if s[0] == 0x0064 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
                 let embedded = Ipv4Addr::from(((u32::from(s[6])) << 16) | u32::from(s[7]));
@@ -216,16 +215,17 @@ pub fn is_global_ip(ip: IpAddr) -> bool {
                 let embedded = Ipv4Addr::from(((u32::from(s[1])) << 16) | u32::from(s[2]));
                 return is_global_ip(IpAddr::V4(embedded));
             }
-            let is_v4_compat = s[..6] == [0, 0, 0, 0, 0, 0];
-            let is_site_local = (s[0] & 0xffc0) == 0xfec0;
-            !(v6.is_unspecified()
-                || v6.is_loopback()
-                || v6.is_multicast()
-                || is_v4_compat
-                || is_site_local
-                || (s[0] & 0xfe00) == 0xfc00
-                || (s[0] & 0xffc0) == 0xfe80
-                || (s[0] == 0x2001 && s[1] == 0x0db8))
+            // Default-deny anything outside IANA Global Unicast (2000::/3), rejecting ::/96, ::ffff:0:0:0/96,
+            // 64:ff9b:1::/48, discard 100::/64, 5f00::/16 SRv6, ULA fc00::/7, fe80::/10, fec0::/10, ff00::/8.
+            if (s[0] & 0xe000) != 0x2000 {
+                return false;
+            }
+            // Within 2000::/3, deny non-global IANA special-purpose allocations:
+            // 2001::/23 (Teredo, benchmarking 2001:2::/48, ORCHIDv1/v2), 2001:db8::/32, and 3fff::/20 (docs).
+            let is_2001_special = s[0] == 0x2001 && s[1] < 0x0200;
+            let is_doc_3849 = s[0] == 0x2001 && s[1] == 0x0db8;
+            let is_doc_9637 = s[0] == 0x3fff && s[1] < 0x1000;
+            !(is_2001_special || is_doc_3849 || is_doc_9637)
         }
     }
 }

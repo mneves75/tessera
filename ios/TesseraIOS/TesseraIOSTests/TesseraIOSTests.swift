@@ -2116,4 +2116,152 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertEqual(doc.model.exceptions, [])
         XCTAssertTrue(undoManager.canUndo)
     }
+
+    @MainActor
+    func testReturnBeforeExistingLineBreakPlacesCaretOnNewBlankLine() throws {
+        let doc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("return-caret.txt")
+        )
+        doc.applyDecoded(try TesseraCoreBridge.decode(data: Data("ab\ncd".utf8)))
+        let gen = doc.model.syncedLoadGeneration
+        let epochBefore = doc.model.eolEpoch
+
+        let representable = TesseraTextView(
+            text: doc.model.text,
+            revision: doc.model.revision,
+            loadGeneration: gen,
+            eolEpoch: epochBefore,
+            latestBulkEdit: doc.model.latestBulkEdit,
+            wrapLines: true,
+            isEditable: true,
+            onApplyMultiRangeEdit: { ranges, rep, preserveBreaks, expectedGen in
+                doc.applyMultiRangeCanvasEdit(
+                    ranges: ranges,
+                    replacement: rep,
+                    preserveBreaks: preserveBreaks,
+                    expectedLoadGeneration: expectedGen
+                )
+            },
+            onApplyCanvasEdit: { loc, len, rep, preserveBreaks, expectedGen in
+                doc.applyCanvasEdit(
+                    location: loc,
+                    length: len,
+                    replacement: rep,
+                    preserveBreaks: preserveBreaks,
+                    expectedLoadGeneration: expectedGen
+                )
+            },
+            onApplyUndoDelta: { loc, repLen, fragment, delta, expectedGen, expectedEpoch in
+                doc.applyUndoDelta(
+                    location: loc,
+                    replaceLength: repLen,
+                    fragment: fragment,
+                    exceptionDelta: delta,
+                    expectedLoadGeneration: expectedGen,
+                    expectedEolEpoch: expectedEpoch
+                )
+            },
+            onApplyBatchUndoDelta: { segments, expectedGen, expectedEpoch in
+                doc.applyBatchUndoDelta(
+                    segments: segments,
+                    expectedLoadGeneration: expectedGen,
+                    expectedEolEpoch: expectedEpoch
+                )
+            },
+            onConsumeBulkEdit: { doc.clearBulkEditIfMatching($0) },
+            onFallbackTextChange: { updated, expectedGen in
+                _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
+            }
+        )
+        let coordinator = representable.makeCoordinator()
+        let textView = UITextView()
+        textView.text = doc.model.text
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        coordinator.syncedLoadGeneration = gen
+        coordinator.syncedEolEpoch = epochBefore
+        coordinator.syncedRevision = doc.model.revision
+        let undoManager = try XCTUnwrap(textView.undoManager)
+        undoManager.groupsByEvent = false
+        undoManager.removeAllActions()
+
+        // Pressing Return after `ab` in `ab\ncd` inserts a blank line and must land at index 3 (before trailing `\n`).
+        textView.selectedRange = NSRange(location: 2, length: 0)
+        undoManager.beginUndoGrouping()
+        XCTAssertFalse(coordinator.textView(textView, shouldChangeTextIn: NSRange(location: 2, length: 0), replacementText: "\n"))
+        undoManager.endUndoGrouping()
+        XCTAssertEqual(doc.model.text, "ab\n\ncd")
+        XCTAssertEqual(textView.text, "ab\n\ncd")
+        XCTAssertEqual(textView.selectedRange, NSRange(location: 3, length: 0))
+
+        undoManager.undo()
+        XCTAssertEqual(doc.model.text, "ab\ncd")
+        XCTAssertEqual(textView.text, "ab\ncd")
+        XCTAssertEqual(textView.selectedRange, NSRange(location: 2, length: 0))
+
+        undoManager.redo()
+        XCTAssertEqual(doc.model.text, "ab\n\ncd")
+        XCTAssertEqual(textView.text, "ab\n\ncd")
+        XCTAssertEqual(textView.selectedRange, NSRange(location: 3, length: 0))
+
+        // Typing next character at current caret (fast path returns true) lands on the blank line rather than before `cd`.
+        let nextRange = textView.selectedRange
+        XCTAssertTrue(coordinator.textView(textView, shouldChangeTextIn: nextRange, replacementText: "x"))
+        textView.textStorage.replaceCharacters(in: nextRange, with: "x")
+        textView.selectedRange = NSRange(location: nextRange.location + 1, length: 0)
+        coordinator.textViewDidChange(textView)
+        XCTAssertEqual(doc.model.text, "ab\nx\ncd")
+        XCTAssertEqual(textView.text, "ab\nx\ncd")
+        XCTAssertEqual(textView.selectedRange, NSRange(location: 4, length: 0))
+    }
+
+    @MainActor
+    func testHandleErrorPublishesBackgroundAutosaveFailureToModel() async throws {
+        let doc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("autosave-err.txt")
+        )
+        doc.applyDecoded(try TesseraCoreBridge.decode(data: Data("hello\n".utf8)))
+        XCTAssertNil(doc.model.lastError)
+
+        doc.handleError(TesseraCoreError.lossyEncoding("blocked"), userInteractionPermitted: false)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(doc.model.lastError, "blocked")
+        XCTAssertTrue(doc.model.lastErrorWasLossy)
+    }
+
+    @MainActor
+    func testBomlessUtf16PrependNonAsciiRequiresBomOrUtf8Conversion() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("bomless.txt")
+        let seed = try TesseraCoreBridge.encode(text: "ab", encoding: "UTF-16 LE No BOM", eol: "LF")
+        try seed.write(to: fileURL)
+
+        let doc = TesseraBoundDocument(fileURL: fileURL)
+        doc.applyDecoded(try TesseraCoreBridge.decode(data: seed))
+        XCTAssertEqual(doc.model.encoding, "UTF-16 LE No BOM")
+
+        // Prepending `Ā` defeats Notepad++'s BOM-less UTF-16LE heuristic, so save refuses without BOM/UTF-8.
+        XCTAssertTrue(doc.applyUtf16Edit(location: 0, length: 0, replacement: "Ā"))
+        let refusedSnapshot = try doc.contents(forType: "public.plain-text")
+        do {
+            try doc.writeContents(refusedSnapshot, andAttributes: nil, safelyTo: fileURL, for: .forOverwriting)
+            XCTFail("Expected BOM-less UTF-16 save with non-ASCII prefix to require BOM or UTF-8")
+        } catch let error as TesseraCoreError {
+            doc.handleError(error, userInteractionPermitted: false)
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(doc.model.lastErrorWasLossy)
+
+        // Adding a BOM (`UTF-16 LE`) allows atomic save and lossless reopen.
+        XCTAssertTrue(doc.updateEncoding("UTF-16 LE"))
+        let bomSnapshot = try doc.contents(forType: "public.plain-text")
+        try doc.writeContents(bomSnapshot, andAttributes: nil, safelyTo: fileURL, for: .forOverwriting)
+        let reopened = try TesseraCoreBridge.decode(data: Data(contentsOf: fileURL))
+        XCTAssertEqual(reopened.encoding, "UTF-16 LE")
+        XCTAssertEqual(reopened.text, "Āab")
+        XCTAssertTrue(reopened.lossless)
+    }
 }
