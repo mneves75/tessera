@@ -395,7 +395,7 @@ final class TesseraIOSTests: XCTestCase {
     func testFormatPickerIncludesDetectedCodePage() {
         XCTAssertTrue(TesseraCoreBridge.supportedEncodings.contains("Windows-1252"))
         XCTAssertTrue(TesseraCoreBridge.supportedEncodings.contains("UTF-16 LE No BOM"))
-        XCTAssertTrue(TesseraCoreBridge.supportedEncodings.contains("UTF-16 BE No BOM"))
+        XCTAssertFalse(TesseraCoreBridge.supportedEncodings.contains("UTF-16 BE No BOM"))
         let custom = TesseraCoreBridge.formatPickerEncodings(including: "cp932")
         XCTAssertTrue(custom.contains("cp932"))
         XCTAssertEqual(
@@ -1241,13 +1241,14 @@ final class TesseraIOSTests: XCTestCase {
         let doc = TesseraBoundDocument(
             fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("norm-limit.txt")
         )
-        // ~15.8 MiB with 1,500,000 LF breaks -> normalizing to CRLF pushes encoded size past 16 MiB.
-        let lfBody = String(repeating: "aaaaaaaaaa\n", count: 1_500_000)
+        // ~15.83 MiB with 405,000 LF breaks (< 500k line break limit) -> normalizing to CRLF pushes encoded size past 16 MiB.
+        let line = String(repeating: "a", count: 40) + "\n"
+        let lfBody = String(repeating: line, count: 405_000)
         doc.applyDecoded(DecodedDocument(
             text: lfBody,
             encoding: "UTF-8",
             eol: "LF",
-            exceptions: [EolException(offset: 10, eol: "CRLF")],
+            exceptions: [EolException(offset: 40, eol: "CRLF")],
             lossless: true
         ))
         XCTAssertFalse(doc.updateEol("CRLF"))
@@ -1809,5 +1810,150 @@ final class TesseraIOSTests: XCTestCase {
             }
         }
         XCTAssertThrowsError(try TesseraCoreBridge.decode(data: mixedBytes))
+    }
+
+    @MainActor
+    func testEditAndSaveRejectLineBreaksExceedingReopenLimit() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("line-limit.txt")
+        try Data("seed\n".utf8).write(to: fileURL)
+        let doc = TesseraBoundDocument(fileURL: fileURL)
+        try doc.read(from: fileURL)
+        doc.syncFromState()
+        XCTAssertFalse(doc.hasUnsavedChanges)
+
+        let overflow = String(repeating: "\n", count: TesseraDocumentModel.maxLineBreaks + 1)
+        let rejected = doc.applyCanvasEdit(location: 5, length: 0, replacement: overflow)
+        XCTAssertFalse(rejected.accepted)
+        XCTAssertFalse(doc.hasUnsavedChanges)
+        XCTAssertEqual(doc.model.text, "seed\n")
+        XCTAssertTrue(doc.model.lastError?.contains("line break") == true)
+
+        XCTAssertThrowsError(try TesseraCoreBridge.writeBound(
+            url: fileURL,
+            binding: nil,
+            text: overflow,
+            encoding: "UTF-8",
+            eol: "LF"
+        ))
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "seed\n")
+    }
+
+    func testSupportedEncodingsRoundTripThroughAutodetection() throws {
+        XCTAssertFalse(TesseraCoreBridge.supportedEncodings.contains("UTF-16 BE No BOM"))
+        let sample = "Hello café 123\r\nSecond line"
+        let normalizedSample = "Hello café 123\nSecond line"
+
+        for encoding in TesseraCoreBridge.supportedEncodings {
+            let data = try TesseraCoreBridge.encode(
+                text: normalizedSample,
+                encoding: encoding,
+                eol: "CRLF"
+            )
+            let decoded = try TesseraCoreBridge.decode(data: data)
+            XCTAssertTrue(decoded.lossless, "Expected lossless decode for \(encoding)")
+            XCTAssertEqual(decoded.text, normalizedSample, "Text mismatch for \(encoding)")
+            let expectedEolDecoded = try TesseraCoreBridge.decode(
+                data: try TesseraCoreBridge.encode(text: "Line 1\nLine 2\n", encoding: encoding, eol: "CRLF")
+            )
+            XCTAssertEqual(expectedEolDecoded.eol, "CRLF")
+            _ = sample
+        }
+    }
+
+    @MainActor
+    func testFallbackUpdateTextCoalescesAdjacentCrAndLfInMixedDocument() throws {
+        let doc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("fallback-coalesce.txt")
+        )
+        doc.applyDecoded(try TesseraCoreBridge.decode(data: Data("a\nX\rb\nc\n".utf8)))
+        XCTAssertEqual(doc.model.eol, "LF")
+        XCTAssertEqual(doc.model.exceptions, [EolException(offset: 3, eol: "CR")])
+
+        // Deleting `b` between `\r` (offset 3) and `\n` (offset 5) via fallback `updateText`
+        // must coalesce `\r` + `\n` into `\r\n`, matching incremental range edits.
+        XCTAssertTrue(doc.updateText("a\nX\n\nc\n"))
+        XCTAssertEqual(doc.model.text, "a\nX\nc\n")
+        XCTAssertEqual(doc.model.exceptions, [EolException(offset: 3, eol: "CRLF")])
+        let encoded = try TesseraCoreBridge.encode(
+            text: doc.model.text,
+            encoding: doc.model.encoding,
+            eol: doc.model.eol,
+            exceptions: doc.model.exceptions
+        )
+        XCTAssertEqual(encoded, Data("a\nX\r\nc\n".utf8))
+    }
+
+    @MainActor
+    func testNonBreakKeystrokeFastPathMatchesMixedEolExpectations() throws {
+        // Construct a document with 50,000 mixed-EOL exceptions and verify typing after the last break
+        // and before earlier breaks preserves exact offsets without JSON round-trip overhead.
+        var builder = String()
+        var exceptions: [EolException] = []
+        let excCount = 50_000
+        builder.reserveCapacity(excCount * 2 + 16)
+        exceptions.reserveCapacity(excCount)
+        for idx in 0..<excCount {
+            exceptions.append(EolException(offset: idx * 2 + 1, eol: "CRLF"))
+            builder.append("a\n")
+        }
+        builder.append("tail")
+
+        let doc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("fast-path.txt")
+        )
+        doc.applyDecoded(DecodedDocument(
+            text: builder,
+            encoding: "UTF-8",
+            eol: "LF",
+            exceptions: exceptions,
+            lossless: true
+        ))
+
+        let tailEdit = doc.applyCanvasEdit(location: builder.utf16.count, length: 0, replacement: "!")
+        XCTAssertTrue(tailEdit.accepted)
+        XCTAssertTrue(tailEdit.changed)
+        XCTAssertEqual(doc.model.exceptions.last, EolException(offset: (excCount - 1) * 2 + 1, eol: "CRLF"))
+
+        let headEdit = doc.applyCanvasEdit(location: 0, length: 0, replacement: "ZZ")
+        XCTAssertTrue(headEdit.accepted)
+        XCTAssertTrue(headEdit.changed)
+        XCTAssertEqual(doc.model.exceptions.first, EolException(offset: 3, eol: "CRLF"))
+        XCTAssertEqual(doc.model.exceptions.last, EolException(offset: (excCount - 1) * 2 + 3, eol: "CRLF"))
+    }
+
+    @MainActor
+    func testSceneURLRelayQueuesMultipleIncomingURLsBeforeControllerAttaches() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let u1 = dir.appendingPathComponent("first.txt")
+        let u2 = dir.appendingPathComponent("second.txt")
+        try Data("1\n".utf8).write(to: u1)
+        try Data("2\n".utf8).write(to: u2)
+
+        let relay = SceneURLRelay()
+        relay.handleIncomingURL(u1)
+        relay.handleIncomingURL(u2)
+        XCTAssertEqual(relay.pendingURLs, [u1, u2])
+
+        let browser = TesseraDocumentBrowserController(forOpening: nil)
+        var presented: [URL] = []
+        var handlers: [URL: (URL?, Error?) -> Void] = [:]
+        browser.presentDocumentOverride = { presented.append($0) }
+        browser.revealDocumentOverride = { url, handler in
+            handlers[url] = handler
+        }
+
+        relay.attach(browser)
+        XCTAssertTrue(relay.pendingURLs.isEmpty)
+        XCTAssertEqual(browser.queuedExternalURLs, [u2])
+        handlers[u1]?(u1, nil)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(presented, [u1])
     }
 }

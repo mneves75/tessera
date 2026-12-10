@@ -528,7 +528,10 @@ struct TesseraTextView: UIViewRepresentable {
             view.alwaysBounceHorizontal = false
         } else {
             view.textContainer.widthTracksTextView = false
-            view.textContainer.size = CGSize(width: 10_000, height: CGFloat.greatestFiniteMagnitude)
+            view.textContainer.size = CGSize(
+                width: CGFloat.greatestFiniteMagnitude,
+                height: CGFloat.greatestFiniteMagnitude
+            )
             view.alwaysBounceHorizontal = true
         }
         view.setNeedsLayout()
@@ -957,6 +960,7 @@ private struct FindReplaceSheet: View {
     @State private var dotMatchesNewline = false
     @State private var matches: [RegexMatch] = []
     @State private var truncated = false
+    @State private var hasSearched = false
     @State private var activeTask: Task<Void, Never>?
     @State private var errorMessage: String?
 
@@ -1035,6 +1039,12 @@ private struct FindReplaceSheet: View {
                                 .monospacedDigit()
                         }
                     }
+                } else if hasSearched && errorMessage == nil {
+                    Section("Matches (0)") {
+                        Text("No matches found.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .navigationTitle("Boost Find & Replace")
@@ -1051,21 +1061,25 @@ private struct FindReplaceSheet: View {
             .onChange(of: pattern) {
                 matches = []
                 truncated = false
+                hasSearched = false
                 errorMessage = nil
             }
             .onChange(of: matchCase) {
                 matches = []
                 truncated = false
+                hasSearched = false
                 errorMessage = nil
             }
             .onChange(of: dotMatchesNewline) {
                 matches = []
                 truncated = false
+                hasSearched = false
                 errorMessage = nil
             }
             .onChange(of: documentRevision) {
                 matches = []
                 truncated = false
+                hasSearched = false
                 errorMessage = nil
             }
             .onDisappear {
@@ -1108,9 +1122,11 @@ private struct FindReplaceSheet: View {
                 }
                 matches = result.matches
                 truncated = result.truncated
+                hasSearched = true
                 errorMessage = nil
             } catch {
                 guard !Task.isCancelled else { return }
+                hasSearched = false
                 errorMessage = error.localizedDescription
             }
         }

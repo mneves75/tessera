@@ -299,11 +299,14 @@ private final class LockedDocumentState: @unchecked Sendable {
 @Observable
 final class TesseraDocumentModel {
     static let maxDocumentBytes = 16 * 1024 * 1024
+    static let maxLineBreaks = 500_000
+    static let maxEolExceptions = 200_000
 
     private(set) var text: String
     private(set) var encoding: String
     private(set) var eol: String
     private(set) var exceptions: [EolException]
+    private var cachedNewlineCount: Int
     private(set) var lossless: Bool
     private(set) var openedLossy: Bool
     private(set) var syncedLoadGeneration: UInt64
@@ -322,6 +325,7 @@ final class TesseraDocumentModel {
         self.encoding = snapshot.encoding
         self.eol = snapshot.eol
         self.exceptions = snapshot.exceptions
+        self.cachedNewlineCount = Self.countNewlines(in: snapshot.text.utf8)
         self.lossless = snapshot.lossless
         self.openedLossy = !snapshot.lossless
         self.syncedLoadGeneration = loadGeneration
@@ -342,85 +346,39 @@ final class TesseraDocumentModel {
         guard lossless else {
             return false
         }
-        if newText.containsCarriageReturnCodeUnit {
-            let oldUtf8 = Array(text.utf8)
-            let newUtf8 = Array(newText.utf8)
-            var prefix = 0
-            while prefix < oldUtf8.count && prefix < newUtf8.count && oldUtf8[prefix] == newUtf8[prefix] {
-                prefix += 1
-            }
-            while prefix > 0 && (!isUtf8Boundary(oldUtf8, at: prefix) || !isUtf8Boundary(newUtf8, at: prefix)) {
-                prefix -= 1
-            }
-            let maxSuffix = min(oldUtf8.count - prefix, newUtf8.count - prefix)
-            var suffix = 0
-            while suffix < maxSuffix && oldUtf8[oldUtf8.count - 1 - suffix] == newUtf8[newUtf8.count - 1 - suffix] {
-                suffix += 1
-            }
-            while suffix > 0 && (
-                !isUtf8Boundary(oldUtf8, at: oldUtf8.count - suffix)
-                || !isUtf8Boundary(newUtf8, at: newUtf8.count - suffix)
-            ) {
-                suffix -= 1
-            }
-            let endIdx = oldUtf8.count - suffix
-            let newEndIdx = newUtf8.count - suffix
-            let insertedStr = String(decoding: newUtf8[prefix..<newEndIdx], as: UTF8.self)
-            let hasBreakBefore = prefix > 0 && oldUtf8[prefix - 1] == 0x0A
-            let hasBreakAfter = endIdx < oldUtf8.count && oldUtf8[endIdx] == 0x0A
-            if let transformed = try? TesseraCoreBridge.reconcileRangeEdit(
-                byteStart: prefix,
-                byteEnd: endIdx,
-                replacement: insertedStr,
-                eol: eol,
-                exceptions: exceptions,
-                preserveBreaks: true,
-                hasBreakBefore: hasBreakBefore,
-                hasBreakAfter: hasBreakAfter
-            ) {
-                let prefixStr = String(decoding: oldUtf8[..<(prefix - transformed.widenBefore)], as: UTF8.self)
-                let suffixStr = String(decoding: oldUtf8[(endIdx + transformed.widenAfter)...], as: UTF8.self)
-                let candidateText = prefixStr + transformed.text + suffixStr
-                guard !exceedsSaveLimit(
-                    candidateText: candidateText,
-                    encoding: encoding,
-                    eol: eol,
-                    exceptions: transformed.exceptions
-                ) else {
-                    return false
-                }
-                return applyTextAndExceptions(
-                    text: candidateText,
-                    exceptions: transformed.exceptions
-                )
-            }
-            return applyTextEdit(newText.normalizedToLF)
+        let oldScalars = text.unicodeScalars
+        let newScalars = newText.unicodeScalars
+        var pOld = oldScalars.startIndex
+        var pNew = newScalars.startIndex
+        while pOld < oldScalars.endIndex && pNew < newScalars.endIndex
+                && oldScalars[pOld] == newScalars[pNew] {
+            pOld = oldScalars.index(after: pOld)
+            pNew = newScalars.index(after: pNew)
         }
-        guard !newText.utf8.elementsEqual(text.utf8) else {
+        var sOld = oldScalars.endIndex
+        var sNew = newScalars.endIndex
+        while sOld > pOld && sNew > pNew {
+            let prevOld = oldScalars.index(before: sOld)
+            let prevNew = newScalars.index(before: sNew)
+            if oldScalars[prevOld] != newScalars[prevNew] {
+                break
+            }
+            sOld = prevOld
+            sNew = prevNew
+        }
+        guard pOld != sOld || pNew != sNew else {
             return false
         }
-        let nextExceptions: [EolException]
-        if !exceptions.isEmpty {
-            nextExceptions = (try? TesseraCoreBridge.reconcileExceptions(
-                from: text,
-                to: newText,
-                exceptions: exceptions
-            )) ?? []
-        } else {
-            nextExceptions = []
-        }
-        guard !exceedsSaveLimit(
-            candidateText: newText,
-            encoding: encoding,
-            eol: eol,
-            exceptions: nextExceptions
-        ) else {
-            return false
-        }
-        exceptions = nextExceptions
-        text = newText
-        revision &+= 1
-        return true
+        let location = text.utf16.distance(from: text.startIndex, to: pOld)
+        let length = text.utf16.distance(from: pOld, to: sOld)
+        let inserted = String(newText[pNew..<sNew])
+        let result = applyUtf16RangeEdit(
+            location: location,
+            length: length,
+            replacement: inserted,
+            preserveBreaks: inserted.containsCarriageReturnCodeUnit
+        )
+        return result.accepted && result.changed
     }
 
     private func prepareSingleRangeEdit(
@@ -456,7 +414,19 @@ final class TesseraDocumentModel {
               let end = u16End.samePosition(in: sourceText.unicodeScalars) else {
             return nil
         }
-        if sourceExceptions.isEmpty && !preserveBreaks && !replacement.containsCarriageReturnCodeUnit {
+        let byteStart = sourceText.utf8.distance(from: sourceText.startIndex, to: start)
+        let byteEnd = sourceText.utf8.distance(from: sourceText.startIndex, to: end)
+        let hasBreakBefore = start > sourceText.startIndex
+            && sourceText.utf8[sourceText.utf8.index(before: start)] == 0x0A
+        let hasBreakAfter = end < sourceText.endIndex && sourceText.utf8[end] == 0x0A
+
+        // Fast path: non-break keystrokes/edits cannot create, remove, or coalesce breaks,
+        // avoiding full-list JSON serialization across FFI on every keystroke.
+        if !preserveBreaks
+            && !replacement.containsCarriageReturnCodeUnit
+            && !replacement.utf8.contains(0x0A)
+            && !sourceText[start..<end].utf8.contains(0x0A)
+            && !(replacement.isEmpty && hasBreakBefore && hasBreakAfter) {
             guard !sourceText[start..<end].utf8.elementsEqual(replacement.utf8) else {
                 return (
                     false,
@@ -470,6 +440,23 @@ final class TesseraDocumentModel {
                     false
                 )
             }
+            let newByteEnd = byteStart + replacement.utf8.count
+            let shift = newByteEnd - byteEnd
+            let delta: EolExceptionDelta
+            let nextExceptions: [EolException]
+            if sourceExceptions.isEmpty || shift == 0 || byteEnd > (sourceExceptions.last?.offset ?? -1) {
+                delta = .empty
+                nextExceptions = sourceExceptions
+            } else {
+                delta = EolExceptionDelta(
+                    byteStart: byteStart,
+                    oldByteEnd: byteEnd,
+                    newByteEnd: newByteEnd,
+                    removed: [],
+                    added: []
+                )
+                nextExceptions = delta.applying(to: sourceExceptions)
+            }
             return (
                 true,
                 start,
@@ -477,16 +464,11 @@ final class TesseraDocumentModel {
                 location,
                 length,
                 replacement,
-                .empty,
-                sourceExceptions,
-                false
+                delta,
+                nextExceptions,
+                !sourceExceptions.isEmpty
             )
         }
-        let byteStart = sourceText.utf8.distance(from: sourceText.startIndex, to: start)
-        let byteEnd = sourceText.utf8.distance(from: sourceText.startIndex, to: end)
-        let hasBreakBefore = start > sourceText.startIndex
-            && sourceText.utf8[sourceText.utf8.index(before: start)] == 0x0A
-        let hasBreakAfter = end < sourceText.endIndex && sourceText.utf8[end] == 0x0A
         guard let outcome = try? TesseraCoreBridge.reconcileRangeEdit(
             byteStart: byteStart,
             byteEnd: byteEnd,
@@ -591,7 +573,10 @@ final class TesseraDocumentModel {
         ) else {
             return .rejected
         }
+        let deltaNewlines = Self.countNewlines(in: prepared.normalizedReplacement.utf8)
+            - Self.countNewlines(in: text[prepared.widenedStart..<prepared.widenedEnd].utf8)
         text.replaceSubrange(prepared.widenedStart..<prepared.widenedEnd, with: prepared.normalizedReplacement)
+        cachedNewlineCount += deltaNewlines
         exceptions = prepared.nextExceptions
         latestBulkEdit = nil
         revision &+= 1
@@ -772,6 +757,7 @@ final class TesseraDocumentModel {
         let finalSelectionLocation = max(0, min(rawCaret, workingText.utf16.count))
 
         text = workingText
+        cachedNewlineCount = Self.countNewlines(in: workingText.utf8)
         exceptions = reconciled.exceptions
         latestBulkEdit = nil
         revision &+= 1
@@ -809,7 +795,10 @@ final class TesseraDocumentModel {
         ) else {
             return false
         }
+        let deltaNewlines = Self.countNewlines(in: fragment.utf8)
+            - Self.countNewlines(in: text[start..<end].utf8)
         text.replaceSubrange(start..<end, with: fragment)
+        cachedNewlineCount += deltaNewlines
         exceptions = updatedExceptions
         latestBulkEdit = nil
         revision &+= 1
@@ -823,6 +812,17 @@ final class TesseraDocumentModel {
         eol targetEol: String,
         exceptions targetExceptions: [EolException]
     ) -> Bool {
+        if targetExceptions.count > Self.maxEolExceptions {
+            recordEolExceptionLimitError()
+            return true
+        }
+        let newlineCount = cachedNewlineCount
+            - Self.countNewlines(in: text[range].utf8)
+            + Self.countNewlines(in: replacement.utf8)
+        if newlineCount > Self.maxLineBreaks {
+            recordLineBreakLimitError()
+            return true
+        }
         let newUtf8Count = text.utf8.count - text[range].utf8.count + replacement.utf8.count
         let newUtf16Count = text.utf16.count - text[range].utf16.count + replacement.utf16.count
         if (targetEncoding == "UTF-8" || targetEncoding == "UTF-8 BOM")
@@ -850,9 +850,6 @@ final class TesseraDocumentModel {
                 exceptions: targetExceptions
             )
         }
-        let newlineCount = countNewlines(in: text[..<range.lowerBound].utf8)
-            + countNewlines(in: replacement.utf8)
-            + countNewlines(in: text[range.upperBound...].utf8)
         let encodedBytes = exactUtfEncodedBytes(
             utf8Count: newUtf8Count,
             utf16Count: newUtf16Count,
@@ -874,8 +871,19 @@ final class TesseraDocumentModel {
         eol targetEol: String,
         exceptions targetExceptions: [EolException]
     ) -> Bool {
+        if targetExceptions.count > Self.maxEolExceptions {
+            recordEolExceptionLimitError()
+            return true
+        }
+        let utf8Count = candidateText.utf8.count
+        if utf8Count > Self.maxLineBreaks {
+            let newlineCount = Self.countNewlines(in: candidateText.utf8)
+            if newlineCount > Self.maxLineBreaks {
+                recordLineBreakLimitError()
+                return true
+            }
+        }
         if targetEncoding == "UTF-8" || targetEncoding == "UTF-8 BOM" || targetEncoding.hasPrefix("UTF-16") {
-            let utf8Count = candidateText.utf8.count
             let utf16Count = candidateText.utf16.count
             if !targetEncoding.hasPrefix("UTF-16") && utf8Count < 8_000_000 {
                 return false
@@ -883,7 +891,7 @@ final class TesseraDocumentModel {
             if targetEncoding.hasPrefix("UTF-16") && utf16Count < 4_000_000 {
                 return false
             }
-            let newlineCount = countNewlines(in: candidateText.utf8)
+            let newlineCount = Self.countNewlines(in: candidateText.utf8)
             let encodedBytes = exactUtfEncodedBytes(
                 utf8Count: utf8Count,
                 utf16Count: utf16Count,
@@ -898,7 +906,7 @@ final class TesseraDocumentModel {
             }
             return false
         }
-        if candidateText.utf8.count < 4_000_000 {
+        if utf8Count < 4_000_000 {
             return false
         }
         let encodedCount = (try? TesseraCoreBridge.encode(
@@ -906,7 +914,7 @@ final class TesseraDocumentModel {
             encoding: targetEncoding,
             eol: targetEol,
             exceptions: targetExceptions
-        ))?.count ?? (candidateText.utf8.count + countNewlines(in: candidateText.utf8))
+        ))?.count ?? (utf8Count + Self.countNewlines(in: candidateText.utf8))
         if encodedCount > Self.maxDocumentBytes {
             recordSaveLimitError(for: targetEncoding)
             return true
@@ -936,7 +944,7 @@ final class TesseraDocumentModel {
         return bom + 2 * (utf16Count + crlfCount)
     }
 
-    private func countNewlines<S: Sequence>(in bytes: S) -> Int where S.Element == UInt8 {
+    private static func countNewlines<S: Sequence>(in bytes: S) -> Int where S.Element == UInt8 {
         bytes.reduce(0) { $0 + ($1 == 0x0A ? 1 : 0) }
     }
 
@@ -946,8 +954,16 @@ final class TesseraDocumentModel {
         lastErrorWasDirectoryNotWritable = false
     }
 
-    private func isUtf8Boundary(_ bytes: [UInt8], at index: Int) -> Bool {
-        index == 0 || index == bytes.count || (bytes[index] & 0b1100_0000) != 0b1000_0000
+    private func recordLineBreakLimitError() {
+        lastError = "Edit exceeds the \(Self.maxLineBreaks) line break iOS limit."
+        lastErrorWasLossy = false
+        lastErrorWasDirectoryNotWritable = false
+    }
+
+    private func recordEolExceptionLimitError() {
+        lastError = "Edit exceeds the \(Self.maxEolExceptions) mixed line-ending iOS limit."
+        lastErrorWasLossy = false
+        lastErrorWasDirectoryNotWritable = false
     }
 
     func clearBulkEditIfMatching(_ id: UInt64) {
@@ -984,6 +1000,7 @@ final class TesseraDocumentModel {
             )
         }
         text = updatedText
+        cachedNewlineCount = Self.countNewlines(in: updatedText.utf8)
         exceptions = updatedExceptions
         revision &+= 1
         if let bulkTransition {
@@ -1225,6 +1242,7 @@ final class TesseraDocumentModel {
 
     func applyLoaded(_ decoded: DecodedDocument, loadGeneration: UInt64 = 0) {
         text = decoded.text
+        cachedNewlineCount = Self.countNewlines(in: decoded.text.utf8)
         encoding = decoded.encoding
         eol = decoded.eol
         exceptions = decoded.exceptions

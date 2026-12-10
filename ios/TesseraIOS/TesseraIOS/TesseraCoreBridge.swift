@@ -261,7 +261,6 @@ enum TesseraCoreBridge {
         "UTF-16 LE",
         "UTF-16 BE",
         "UTF-16 LE No BOM",
-        "UTF-16 BE No BOM",
         "Windows-1252",
     ]
 

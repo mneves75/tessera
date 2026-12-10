@@ -1468,6 +1468,8 @@ pub unsafe extern "C" fn tessera_ios_write_bound_json(
             Some(cstr_to_str(exceptions_json).map_err(|e| WriteFailure::Other(e.to_owned()))?)
         };
         let exceptions = parse_exceptions_json(exceptions_raw).map_err(WriteFailure::Other)?;
+        ensure_text_and_exceptions_within_ios_limit(text, exceptions.len())
+            .map_err(WriteFailure::Other)?;
         let encoded =
             encode_document_text(text, encoding, eol, exceptions).map_err(WriteFailure::Other)?;
         if encoded.len() as u64 > MAX_IOS_DOCUMENT_BYTES {
@@ -2776,5 +2778,47 @@ mod tests {
             exc_err.contains("mixed line-ending"),
             "unexpected exception limit error: {exc_err}"
         );
+    }
+
+    #[test]
+    fn write_bound_rejects_line_breaks_past_reopen_limit() {
+        let dir = tempdir().expect("tempdir");
+        let file_path = dir.path().join("too-many-lines.txt");
+        let original = b"keep-me\n";
+        fs::write(&file_path, original).expect("seed");
+        let too_many = "\n".repeat(MAX_IOS_LINE_BREAKS + 1);
+        let path_str = file_path.to_str().expect("utf8 path");
+        let encoding = CString::new("UTF-8").expect("cstr");
+        let eol = CString::new("LF").expect("cstr");
+        let mut binding: *mut TesseraBoundFile = std::ptr::null_mut();
+        // SAFETY: Valid buffers and pointers for write_bound.
+        let ptr = unsafe {
+            tessera_ios_write_bound_json(
+                path_str.as_ptr(),
+                path_str.len(),
+                &mut binding,
+                too_many.as_ptr(),
+                too_many.len(),
+                encoding.as_ptr(),
+                eol.as_ptr(),
+                std::ptr::null(),
+                false,
+            )
+        };
+        // SAFETY: Valid JSON C string returned by `tessera_ios_write_bound_json`.
+        let parsed: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(ptr) }.to_str().expect("utf8"))
+                .expect("json");
+        // SAFETY: Freed once.
+        unsafe { tessera_ios_string_free(ptr) };
+        assert_eq!(parsed["ok"], false);
+        assert!(
+            parsed["error"]
+                .as_str()
+                .is_some_and(|msg| msg.contains("line break")),
+            "unexpected line break limit error: {parsed:?}"
+        );
+        assert!(binding.is_null());
+        assert_eq!(fs::read(&file_path).expect("read"), original);
     }
 }

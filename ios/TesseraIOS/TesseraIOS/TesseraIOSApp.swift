@@ -10,13 +10,13 @@ struct TesseraIOSApp: App {
 }
 
 private struct TesseraSceneRootView: View {
-    @State private var incomingURL: URL?
+    @State private var urlRelay = SceneURLRelay()
 
     var body: some View {
-        DocumentBrowserView(incomingURL: $incomingURL)
+        DocumentBrowserView(urlRelay: urlRelay)
             .ignoresSafeArea()
             .onOpenURL { url in
-                incomingURL = url
+                urlRelay.handleIncomingURL(url)
             }
     }
 }

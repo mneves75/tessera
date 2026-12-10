@@ -2,18 +2,42 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+@MainActor
+final class SceneURLRelay {
+    private(set) var pendingURLs: [URL] = []
+    weak var browser: TesseraDocumentBrowserController?
+
+    func attach(_ browser: TesseraDocumentBrowserController) {
+        self.browser = browser
+        guard !pendingURLs.isEmpty else { return }
+        let batch = pendingURLs
+        pendingURLs.removeAll()
+        for url in batch {
+            browser.openExternalURL(url)
+        }
+    }
+
+    func handleIncomingURL(_ url: URL) {
+        if let browser {
+            browser.openExternalURL(url)
+        } else {
+            pendingURLs.append(url)
+        }
+    }
+}
+
 struct DocumentBrowserView: UIViewControllerRepresentable {
-    @Binding var incomingURL: URL?
+    let urlRelay: SceneURLRelay
 
     func makeUIViewController(context: Context) -> TesseraDocumentBrowserController {
-        TesseraDocumentBrowserController(forOpening: nil)
+        let controller = TesseraDocumentBrowserController(forOpening: nil)
+        urlRelay.attach(controller)
+        return controller
     }
 
     func updateUIViewController(_ uiViewController: TesseraDocumentBrowserController, context: Context) {
-        guard let url = incomingURL else { return }
-        Task { @MainActor in
-            incomingURL = nil
-            uiViewController.openExternalURL(url)
+        if urlRelay.browser !== uiViewController {
+            urlRelay.attach(uiViewController)
         }
     }
 }
