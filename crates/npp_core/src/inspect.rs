@@ -78,11 +78,21 @@ pub struct DiagnosticHit {
     pub message: String,
 }
 
+fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 fn classify_kind(tag: &str) -> DiagnosticKind {
-    let lower = tag.trim().to_ascii_lowercase();
-    if lower.starts_with('e') || lower.contains("error") {
+    let trimmed = tag.trim();
+    let first = trimmed.as_bytes().first().copied();
+    if first.is_some_and(|b| b.eq_ignore_ascii_case(&b'e')) || contains_ascii_ci(trimmed, b"error") {
         DiagnosticKind::Error
-    } else if lower.starts_with('w') || lower.contains("warn") {
+    } else if first.is_some_and(|b| b.eq_ignore_ascii_case(&b'w'))
+        || contains_ascii_ci(trimmed, b"warn")
+    {
         DiagnosticKind::Warning
     } else {
         DiagnosticKind::Note
