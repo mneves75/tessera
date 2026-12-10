@@ -33,7 +33,7 @@ safe_save = { path = "crates/safe_save" }
 tessera_cli = { path = "crates/tessera_cli" }
 tessera_features = { path = "crates/tessera_features" }
 
-# Third-party crates shared across workspace members (aligned with Zed v1.31.0 where applicable)
+# Third-party crates shared across workspace members (aligned with Zed v1.32.0 where applicable)
 anyhow = "1.0"
 async-tar = "0.7"
 async-trait = "0.1"
@@ -115,7 +115,7 @@ watch = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
 workspace = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
 zed_actions = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
 
-# Copied from Zed v1.31.0's root Cargo.toml: a git dependency does not inherit its [patch] table.
+# Copied from Zed v1.32.0's root Cargo.toml: a git dependency does not inherit its [patch] table.
 # Left out: windows-capture, livekit, libwebrtc, webrtc-sys, cpal, crash-context and scratch
 # (none is in this graph). Bump together with the tag above.
 [patch.crates-io]

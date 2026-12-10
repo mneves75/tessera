@@ -80,13 +80,6 @@ actions!(
 /// `FINDREPLACE_MAXLENGTH` (`NppConstants.h:295`): Find what holds at most this many UTF-16 units.
 const MAX_LENGTH: usize = 16383;
 
-/// `HighlightKey` slot past `marks::LAYERS`, `incremental`, `smart_highlight`, `edge`, and
-/// `matching` (`LAYERS + 1..=4`) so Find dialog's "Highlight all matches" never collides.
-const HIGHLIGHT_LAYER: usize = marks::LAYERS + 5;
-const HIGHLIGHT_MATCHES: editor::HighlightKey =
-    editor::HighlightKey::HighlightsTreeView(HIGHLIGHT_LAYER);
-const HIGHLIGHT_COLOUR: u32 = 0xFFAA0064;
-
 /// `<GUIConfig name="Searching">` as `config.xml` holds it now (SRCH-CFG-1): Notepad++ reads
 /// `NppGUI` at each use, so a Preferences change applies to the next search.
 fn searching(cx: &App) -> settings::Searching {
@@ -121,16 +114,13 @@ struct ReplaceSessionGuard {
 }
 
 impl ReplaceSessionGuard {
-    fn clear(&mut self) {
+    fn clear(&mut self, cx: &mut App) {
         if self.active {
             self.active = false;
-            let state = self.state.clone();
-            self.app.update(|cx| {
-                state.update(cx, |state, _| {
-                    if state.session == FilesSession::ReplacingInFiles {
-                        state.session = FilesSession::Idle;
-                    }
-                });
+            self.state.update(cx, |state, _| {
+                if state.session == FilesSession::ReplacingInFiles {
+                    state.session = FilesSession::Idle;
+                }
             });
         }
     }
@@ -138,7 +128,22 @@ impl ReplaceSessionGuard {
 
 impl Drop for ReplaceSessionGuard {
     fn drop(&mut self) {
-        self.clear();
+        if self.active {
+            self.active = false;
+            let state = self.state.clone();
+            let app = self.app.clone();
+            self.app
+                .spawn(async move |_| {
+                    app.update(|cx| {
+                        state.update(cx, |state, _| {
+                            if state.session == FilesSession::ReplacingInFiles {
+                                state.session = FilesSession::Idle;
+                            }
+                        });
+                    });
+                })
+                .detach();
+        }
     }
 }
 
@@ -182,8 +187,6 @@ pub(crate) struct FindDialog {
     /// Active Find in Files / Replace in Files session state.
     pub(crate) session: FilesSession,
     next_search_gen: u64,
-    /// Find/Replace tab "Highlight all matches" (`findDlgHighlightMatches` parity).
-    pub(crate) highlight_matches: bool,
 }
 
 impl FindDialog {
@@ -244,7 +247,6 @@ fn dialog_or_create(cx: &mut App) -> Entity<FindDialog> {
         window: None,
         session: FilesSession::Idle,
         next_search_gen: 0,
-        highlight_matches: false,
     });
     cx.set_global(Global_(state.clone()));
     state
@@ -833,7 +835,6 @@ impl FindWindow {
                 if matches!(event, EditorEvent::BufferEdited) {
                     let text = field.read(cx).text(cx);
                     this.state.update(cx, |state, _| state.text = text);
-                    this.refresh_highlight_matches(cx);
                 }
             }),
             cx.subscribe(&replace_with, |this, field, event: &EditorEvent, cx| {
@@ -1394,7 +1395,7 @@ impl FindWindow {
                 active: true,
             };
             if answer.await != Ok(0) {
-                guard.clear();
+                let _ = cx.update(|_, cx| guard.clear(cx));
                 return;
             }
             let task = this
@@ -1428,11 +1429,11 @@ impl FindWindow {
                 .ok()
                 .flatten();
             let Some(task) = task else {
-                guard.clear();
+                let _ = cx.update(|_, cx| guard.clear(cx));
                 return;
             };
             let done = task.await;
-            guard.clear();
+            let _ = cx.update(|_, cx| guard.clear(cx));
             this.update(cx, |this, cx| {
                 let line = replaced_line("Replace in Files", done);
                 set_status(&this.state, Some(line), cx);
@@ -1529,67 +1530,6 @@ impl FindWindow {
             let outcome = find::find_next(editor, Query::Text(text), &options, window, cx);
             report(&state, outcome, &options, cx);
         });
-        self.refresh_highlight_matches(cx);
-    }
-
-    fn toggle_highlight_matches(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| {
-            state.highlight_matches = on;
-            cx.notify();
-        });
-        self.refresh_highlight_matches(cx);
-    }
-
-    fn refresh_highlight_matches(&self, cx: &mut App) {
-        let state = self.state.clone();
-        let (enabled, text, options) = {
-            let s = state.read(cx);
-            (
-                s.highlight_matches,
-                s.text.clone(),
-                s.dialog.options.clone(),
-            )
-        };
-        on_owner(&state, cx, |editor, window, cx| {
-            if !enabled || text.is_empty() {
-                editor.update(cx, |editor, cx| {
-                    editor.clear_background_highlights(HIGHLIGHT_MATCHES, cx);
-                });
-                return;
-            }
-            let runs = find::with_view(editor, window, cx, |engine, selections| {
-                let main = selections.main();
-                let hits = engine
-                    .searcher
-                    .find_all(&text, &options, main)
-                    .ok()
-                    .map(|ranges| {
-                        ranges
-                            .into_iter()
-                            .map(|r| engine.view.to_lf(r.start)..engine.view.to_lf(r.end))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                (None, hits)
-            })
-            .unwrap_or_default();
-            editor.update(cx, |editor, cx| {
-                if runs.is_empty() {
-                    editor.clear_background_highlights(HIGHLIGHT_MATCHES, cx);
-                    return;
-                }
-                let snapshot = editor.buffer().read(cx).snapshot(cx);
-                let anchors: Vec<_> = runs
-                    .into_iter()
-                    .map(|r| {
-                        snapshot.anchor_after(editor::MultiBufferOffset(r.start))
-                            ..snapshot.anchor_before(editor::MultiBufferOffset(r.end))
-                    })
-                    .collect();
-                let colour: gpui::Hsla = gpui::rgba(HIGHLIGHT_COLOUR).into();
-                editor.highlight_background(HIGHLIGHT_MATCHES, &anchors, move |_, _| colour, cx);
-            });
-        });
     }
 
     /// Count (`:2605-2645`).
@@ -1646,11 +1586,6 @@ impl FindWindow {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // `IDCANCEL` cancels the call tip and clears the status line (`:2087-2089`).
         find::cancel_call_tip(cx);
-        on_owner(&self.state, cx, |editor, _, cx| {
-            editor.update(cx, |editor, cx| {
-                editor.clear_background_highlights(HIGHLIGHT_MATCHES, cx);
-            });
-        });
         self.state.update(cx, |state, _| state.status = None);
         window.remove_window();
     }
@@ -2058,20 +1993,7 @@ impl Render for FindWindow {
                                 "In selection",
                                 Check::InSelection,
                                 cx,
-                            ))
-                            .when(!mark_tab && !files_tab, |this| {
-                                let checked = self.state.read(cx).highlight_matches;
-                                this.child(
-                                    Checkbox::new("highlight-matches", ToggleState::from(checked))
-                                        .label("Highlight all matches")
-                                        .on_click(cx.listener(|this, toggled, _, cx| {
-                                            this.toggle_highlight_matches(
-                                                *toggled == ToggleState::Selected,
-                                                cx,
-                                            );
-                                        })),
-                                )
-                            }),
+                            )),
                     )
                 })
                 .when(!less, |this| {
@@ -3979,45 +3901,5 @@ pub(crate) mod tests {
             !cx.has_pending_prompt(),
             "second ReplaceInFiles click must not queue a second prompt"
         );
-    }
-
-    #[gpui::test]
-    async fn highlight_all_matches_paints_and_clears_on_close(cx: &mut TestAppContext) {
-        let (window, editor, _folder) = setup(b"bar x bar y bar\n", cx).await;
-        let painted = |cx: &mut TestAppContext| -> Vec<std::ops::Range<u32>> {
-            let colour: gpui::Hsla = gpui::rgba(super::HIGHLIGHT_COLOUR).into();
-            window
-                .update(cx, |_, window, cx| {
-                    editor.update(cx, |editor, cx| {
-                        editor
-                            .all_text_background_highlights(window, cx)
-                            .into_iter()
-                            .filter(|(_, painted)| *painted == colour)
-                            .map(|(range, _)| range.start.column()..range.end.column())
-                            .collect()
-                    })
-                })
-                .expect("window")
-        };
-
-        send(window, command("IDM_SEARCH_FIND"), cx);
-        type_query("bar", cx);
-        let find = find_window(cx);
-        find.update(cx, |fw, _, cx| fw.toggle_highlight_matches(true, cx))
-            .expect("window");
-        cx.run_until_parked();
-        assert_eq!(painted(cx), [0..3, 6..9, 12..15]);
-
-        find.update(cx, |fw, _, cx| fw.toggle_highlight_matches(false, cx))
-            .expect("window");
-        cx.run_until_parked();
-        assert!(painted(cx).is_empty());
-
-        find.update(cx, |fw, _, cx| fw.toggle_highlight_matches(true, cx))
-            .expect("window");
-        cx.run_until_parked();
-        assert_eq!(painted(cx), [0..3, 6..9, 12..15]);
-        in_find_window(super::Close, cx);
-        assert!(painted(cx).is_empty());
     }
 }

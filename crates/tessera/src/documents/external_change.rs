@@ -483,15 +483,16 @@ async fn reload(
     workspace: &gpui::WeakEntity<Workspace>,
     cx: &mut gpui::AsyncWindowContext,
 ) -> bool {
-    let Ok((reloading, version, was_read_only)) = cx.update(|_, cx| {
+    let Ok((reloading, version, was_manual_read_only)) = cx.update(|_, cx| {
         documents.arm_reload(buffer.entity_id());
         let read = buffer.read(cx);
         let version = read.version();
-        let was_read_only = read.capability() == Capability::Read;
+        let was_manual_read_only = read.capability() == Capability::Read
+            && !documents.has_document_read_only(buffer.entity_id());
         (
             buffer.update(cx, |buffer, cx| buffer.reload(cx)),
             version,
-            was_read_only,
+            was_manual_read_only,
         )
     }) else {
         return false;
@@ -502,7 +503,7 @@ async fn reload(
             .update(|_, cx| buffer.read(cx).version() != version)
             .unwrap_or(false);
     }
-    if was_read_only {
+    if was_manual_read_only {
         let _ = cx.update(|_, cx| {
             if buffer.read(cx).capability() == Capability::ReadWrite {
                 buffer.update(cx, |buffer, cx| buffer.set_capability(Capability::Read, cx));
@@ -1344,6 +1345,29 @@ mod tests {
             buffer.read_with(cx, |buffer, _| buffer.capability()),
             Capability::Read,
             "manual Edit > Read-Only must survive an external file reload"
+        );
+    }
+
+    #[gpui::test]
+    async fn disk_read_only_clears_when_file_becomes_writable_on_reload(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let open = open(&[("a.txt", "one\n")], "auto", cx).await;
+        let path = open.paths[0].clone();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).expect("chmod");
+        reactivate(&open, cx);
+        let buffer = buffer_of(&open, &path, cx).expect("open");
+        assert_eq!(
+            buffer.read_with(cx, |buffer, _| buffer.capability()),
+            Capability::Read
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        change(&path, "two\n");
+        reactivate(&open, cx);
+        until(cx, |cx| text(&open, 0, cx) == "two\n");
+        assert_eq!(
+            buffer.read_with(cx, |buffer, _| buffer.capability()),
+            Capability::ReadWrite,
+            "a file read-only on disk must become writable after chmod +w and reload"
         );
     }
 }

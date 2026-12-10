@@ -201,18 +201,54 @@ pub fn is_global_ip(ip: IpAddr) -> bool {
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 return is_global_ip(IpAddr::V4(mapped));
             }
-            let seg0 = v6.segments()[0];
+            let s = v6.segments();
+            // NAT64 well-known prefix (64:ff9b::/96) embeds the IPv4 target in s[6..=7].
+            if s[0] == 0x0064 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
+                let embedded = Ipv4Addr::from(((u32::from(s[6])) << 16) | u32::from(s[7]));
+                return is_global_ip(IpAddr::V4(embedded));
+            }
+            // 6to4 (2002::/16) embeds the IPv4 target in s[1..=2].
+            if s[0] == 0x2002 {
+                let embedded = Ipv4Addr::from(((u32::from(s[1])) << 16) | u32::from(s[2]));
+                return is_global_ip(IpAddr::V4(embedded));
+            }
+            let is_v4_compat = s[..6] == [0, 0, 0, 0, 0, 0];
+            let is_site_local = (s[0] & 0xffc0) == 0xfec0;
             !(v6.is_unspecified()
                 || v6.is_loopback()
                 || v6.is_multicast()
-                || (seg0 & 0xfe00) == 0xfc00
-                || (seg0 & 0xffc0) == 0xfe80
-                || (v6.segments()[0] == 0x2001 && v6.segments()[1] == 0x0db8))
+                || is_v4_compat
+                || is_site_local
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] == 0x2001 && s[1] == 0x0db8))
         }
     }
 }
 
 /// `host` on port 443, the first of its globally routable addresses that answers.
+fn poll_listener_readable(listener: &TcpListener, timeout_ms: i32) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd as _;
+        let mut pfd = libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `pfd` points to one initialized stack `pollfd` holding `listener`'s open fd.
+        unsafe { libc::poll(&mut pfd, 1, timeout_ms) > 0 && (pfd.revents & libc::POLLIN) != 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        std::thread::sleep(Duration::from_millis(
+            u64::try_from(timeout_ms).unwrap_or(100),
+        ));
+        let _ = listener;
+        true
+    }
+}
+
 fn connect_443(host: &str) -> Option<TcpStream> {
     (host, 443)
         .to_socket_addrs()
@@ -238,6 +274,7 @@ impl EgressProxy {
                 .collect(),
         );
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         // A local process can reach any loopback port; only the npm run this URL is given to
         // holds the token, so no other user's process can open a tunnel through it.
@@ -254,8 +291,19 @@ impl EgressProxy {
                 move || {
                     let _stopped = AcceptGuard { open: open.clone() };
                     let listener = listener;
-                    for client in listener.incoming() {
-                        let Ok(mut client) = client else { continue };
+                    loop {
+                        if lock(&open).phase != ProxyPhase::Running {
+                            break;
+                        }
+                        if !poll_listener_readable(&listener, 100) {
+                            continue;
+                        }
+                        let mut client = match listener.accept() {
+                            Ok((stream, _)) => stream,
+                            Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
+                            Err(_) => break,
+                        };
+                        let _ = client.set_nonblocking(false);
                         let mut held = lock(&open);
                         if held.phase != ProxyPhase::Running {
                             break;

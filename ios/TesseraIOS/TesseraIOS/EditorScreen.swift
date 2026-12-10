@@ -19,7 +19,13 @@ struct EditorScreen: View {
 
         VStack(spacing: 0) {
             if !document.lossless {
-                LosslessWarningBanner(encoding: document.encoding)
+                LosslessWarningBanner(
+                    encoding: document.encoding,
+                    onConvertToUtf8: {
+                        document.convertToUtf8()
+                        statusBanner = "Converted document format to lossless UTF-8."
+                    }
+                )
             }
 
             if let statusBanner {
@@ -77,15 +83,18 @@ struct EditorScreen: View {
 
 private struct LosslessWarningBanner: View {
     let encoding: String
+    let onConvertToUtf8: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
-            Text("Lossy decode detected (\(encoding)); inspect before overwriting.")
+            Text("Lossy decode (\(encoding)); read-only until converted.")
                 .font(.footnote)
                 .lineLimit(2)
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
+            Button("Convert to UTF-8", action: onConvertToUtf8)
+                .font(.footnote.weight(.semibold))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -243,6 +252,7 @@ private struct FindReplaceSheet: View {
     @State private var matchCase = false
     @State private var dotMatchesNewline = false
     @State private var matches: [RegexMatch] = []
+    @State private var truncated = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -281,7 +291,12 @@ private struct FindReplaceSheet: View {
                 }
 
                 if !matches.isEmpty {
-                    Section("Matches (\(matches.count))") {
+                    Section("Matches (\(matches.count)\(truncated ? "+" : ""))") {
+                        if truncated {
+                            Text("Stopped at 10,000 matches limit.")
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                        }
                         ForEach(matches.prefix(25)) { match in
                             Text("UTF-16 \(match.utf16Start)..\(match.utf16End)")
                                 .font(.caption.monospaced())
@@ -302,12 +317,14 @@ private struct FindReplaceSheet: View {
 
     private func runSearch() {
         do {
-            matches = try TesseraCoreBridge.regexSearch(
+            let result = try TesseraCoreBridge.regexSearch(
                 text: text,
                 pattern: pattern,
                 matchCase: matchCase,
                 dotMatchesNewline: dotMatchesNewline
             )
+            matches = result.matches
+            truncated = result.truncated
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -325,7 +342,11 @@ private struct FindReplaceSheet: View {
             )
             text = result.text
             errorMessage = nil
-            onComplete("Replaced \(result.count) match(es).")
+            if result.truncated {
+                onComplete("Replaced \(result.count) match(es); stopped at 10,000 limit.")
+            } else {
+                onComplete("Replaced \(result.count) match(es).")
+            }
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

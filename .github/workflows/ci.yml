@@ -92,3 +92,7 @@ jobs:
         run: |
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked -p agent_panel --test refusals
+      - name: Verify tessera_ios_core iOS simulator cross-compile
+        run: |
+          rustup target add aarch64-apple-ios-sim
+          cargo build --locked --target aarch64-apple-ios-sim -p tessera_ios_core

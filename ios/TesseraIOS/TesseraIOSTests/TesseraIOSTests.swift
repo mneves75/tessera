@@ -16,17 +16,32 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertTrue(decoded.lossless)
     }
 
-    func testBoostRegexSearchAndReplaceWithGroups() throws {
-        let text = "item-10\nitem-25\n"
-        let matches = try TesseraCoreBridge.regexSearch(
+    func testEmbeddedNulAndMixedEolRoundTripWithoutTruncation() throws {
+        let raw = Data([0xEF, 0xBB, 0xBF]) + Data("abc\0def\r\nghi\njkl\r".utf8)
+        let decoded = try TesseraCoreBridge.decode(data: raw)
+        XCTAssertEqual(decoded.text, "abc\0def\nghi\njkl\n")
+        XCTAssertTrue(decoded.lossless)
+        let reencoded = try TesseraCoreBridge.encode(
+            text: decoded.text,
+            encoding: decoded.encoding,
+            eol: decoded.eol,
+            exceptions: decoded.exceptions
+        )
+        XCTAssertEqual(reencoded, raw)
+    }
+
+    func testBoostRegexSearchAndReplacePreserveEmbeddedNul() throws {
+        let text = "item-10\0item-25\n"
+        let search = try TesseraCoreBridge.regexSearch(
             text: text,
             pattern: #"item-(\d+)"#,
             matchCase: true,
             dotMatchesNewline: false
         )
-        XCTAssertEqual(matches.count, 2)
-        XCTAssertEqual(matches[0].utf16Start, 0)
-        XCTAssertEqual(matches[0].utf16End, 7)
+        XCTAssertFalse(search.truncated)
+        XCTAssertEqual(search.matches.count, 2)
+        XCTAssertEqual(search.matches[0].utf16Start, 0)
+        XCTAssertEqual(search.matches[0].utf16End, 7)
 
         let replaced = try TesseraCoreBridge.regexReplaceAll(
             text: text,
@@ -35,8 +50,9 @@ final class TesseraIOSTests: XCTestCase {
             matchCase: true,
             dotMatchesNewline: false
         )
+        XCTAssertFalse(replaced.truncated)
         XCTAssertEqual(replaced.count, 2)
-        XCTAssertEqual(replaced.text, "#10\n#25\n")
+        XCTAssertEqual(replaced.text, "#10\0#25\n")
     }
 
     func testLineOperationsMatchNotepadParity() throws {
@@ -51,5 +67,19 @@ final class TesseraIOSTests: XCTestCase {
             operation: "trim_trailing"
         )
         XCTAssertEqual(trimmed, "one\ntwo\n")
+    }
+
+    func testLossyDecodeRefusesOverwrite() throws {
+        var doc = TesseraTextDocument(
+            text: "bad\u{FFFD}byte",
+            encoding: "Windows-1252",
+            eol: "LF",
+            lossless: false
+        )
+        XCTAssertThrowsError(try doc.encodeForWrite())
+        doc.convertToUtf8()
+        XCTAssertTrue(doc.lossless)
+        XCTAssertEqual(doc.encoding, "UTF-8")
+        XCTAssertEqual(try doc.encodeForWrite(), Data("bad\u{FFFD}byte".utf8))
     }
 }

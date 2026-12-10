@@ -570,11 +570,23 @@ fn is_global_ip_rejects_loopback_private_link_local_cgnat_and_v4_mapped() {
         "::ffff:169.254.169.254",
         "::ffff:10.0.0.1",
         "::ffff:192.168.1.10",
+        "64:ff9b::127.0.0.1",
+        "64:ff9b::10.0.0.1",
+        "2002:7f00:0001::",
+        "2002:c0a8:0101::",
+        "::127.0.0.1",
+        "fec0::1",
     ] {
         let ip: IpAddr = blocked.parse().expect("valid test ip");
         assert!(!is_global_ip(ip), "{ip} must be blocked");
     }
-    for allowed in ["1.1.1.1", "8.8.8.8", "104.16.0.35", "2606:4700:4700::1111"] {
+    for allowed in [
+        "1.1.1.1",
+        "8.8.8.8",
+        "104.16.0.35",
+        "2606:4700:4700::1111",
+        "64:ff9b::1.1.1.1",
+    ] {
         let ip: IpAddr = allowed.parse().expect("valid global ip");
         assert!(is_global_ip(ip), "{ip} should be permitted");
     }
@@ -624,6 +636,38 @@ proptest! {
             is_global_ip(IpAddr::V6(mapped_v6)),
             is_global_ip(IpAddr::V4(v4)),
             "v4-mapped address must never bypass v4 SSRF check for {}",
+            v4
+        );
+        let nat64 = Ipv6Addr::new(
+            0x0064,
+            0xff9b,
+            0,
+            0,
+            0,
+            0,
+            u16::from_be_bytes([a, b]),
+            u16::from_be_bytes([c, d]),
+        );
+        prop_assert_eq!(
+            is_global_ip(IpAddr::V6(nat64)),
+            is_global_ip(IpAddr::V4(v4)),
+            "NAT64 64:ff9b::/96 address must match IPv4 decision for {}",
+            v4
+        );
+        let six_to_four = Ipv6Addr::new(
+            0x2002,
+            u16::from_be_bytes([a, b]),
+            u16::from_be_bytes([c, d]),
+            0,
+            0,
+            0,
+            0,
+            1,
+        );
+        prop_assert_eq!(
+            is_global_ip(IpAddr::V6(six_to_four)),
+            is_global_ip(IpAddr::V4(v4)),
+            "6to4 2002::/16 address must match IPv4 decision for {}",
             v4
         );
         let expected_blocked = a == 0

@@ -1,7 +1,8 @@
-//! Panic-safe C ABI exposing Notepad++-compatible encoding detection/conversion (`npp_core`),
-//! Boost regular-expression search & replace (`npp_regex`), and line operations for the native
-//! SwiftUI `TesseraIOS` iOS/iPadOS application. Never depends on Zed or GPUI.
+//! Panic-safe, length-delimited C ABI exposing Notepad++-compatible encoding detection/conversion
+//! (`npp_core`), Boost regular-expression search & replace (`npp_regex`), and line operations for
+//! the native SwiftUI `TesseraIOS` iOS/iPadOS application. Never depends on Zed or GPUI.
 
+use std::borrow::Cow;
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
@@ -10,7 +11,7 @@ use npp_core::codepage::CodePage;
 use npp_core::doc::{Encoding, Eol, Format, LoadOptions, UniMode, encode, load};
 use npp_core::sort::{Columns, SortKind, sort_order};
 use npp_regex::{EditSource, EmptyMatch, FindFlags, SearchDocument};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const MAX_REGEX_MATCHES: usize = 10_000;
 
@@ -23,6 +24,7 @@ struct DecodeResponse<'a> {
     encoding: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     eol: Option<&'a str>,
+    exceptions: Vec<(usize, &'a str)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     lossless: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -42,6 +44,7 @@ struct MatchRange {
 struct SearchResponse {
     ok: bool,
     matches: Vec<MatchRange>,
+    truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -52,6 +55,7 @@ struct ReplaceResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
     count: usize,
+    truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -73,11 +77,13 @@ struct StatsResponse {
     bytes: usize,
 }
 
+#[derive(Deserialize)]
+struct RawException(usize, String);
+
 fn to_c_json<T: Serialize>(value: &T) -> *mut c_char {
-    let Ok(mut json) = serde_json::to_string(value) else {
+    let Ok(json) = serde_json::to_string(value) else {
         return std::ptr::null_mut();
     };
-    json.retain(|ch| ch != '\0');
     match CString::new(json) {
         Ok(cstr) => cstr.into_raw(),
         Err(_) => std::ptr::null_mut(),
@@ -88,9 +94,23 @@ fn cstr_to_str<'a>(ptr: *const c_char) -> Result<&'a str, &'static str> {
     if ptr.is_null() {
         return Err("null string pointer");
     }
-    // SAFETY: Caller passes a valid NUL-terminated C string for the duration of the FFI call.
+    // SAFETY: Caller passes a valid NUL-terminated short C identifier/enum string.
     let cstr = unsafe { CStr::from_ptr(ptr) };
     cstr.to_str().map_err(|_| "invalid UTF-8 string")
+}
+
+/// # Safety
+/// When `len > 0`, `ptr` must point to `len` readable bytes for the duration of this call.
+unsafe fn bytes_to_str<'a>(ptr: *const u8, len: usize) -> Result<&'a str, &'static str> {
+    if len == 0 {
+        return Ok("");
+    }
+    if ptr.is_null() {
+        return Err("null byte buffer");
+    }
+    // SAFETY: Caller guarantees `ptr` is valid for `len` bytes for this call's lifetime.
+    let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+    std::str::from_utf8(bytes).map_err(|_| "invalid UTF-8 buffer")
 }
 
 fn encoding_label(mode: UniMode, code_page: Option<CodePage>) -> String {
@@ -159,25 +179,72 @@ fn default_load_options() -> Result<LoadOptions, String> {
     })
 }
 
-pub fn decode_document_bytes(bytes: &[u8]) -> Result<(String, String, &'static str, bool), String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedDocument {
+    pub text: String,
+    pub encoding: String,
+    pub eol: &'static str,
+    pub exceptions: Vec<(usize, &'static str)>,
+    pub lossless: bool,
+}
+
+pub fn decode_document_bytes(bytes: &[u8]) -> Result<DecodedDocument, String> {
     let options = default_load_options()?;
     let loaded = load(bytes, &options).map_err(|err| format!("{err:?}"))?;
     let encoding = encoding_label(loaded.format.mode, loaded.format.code_page);
     let eol = eol_label(loaded.format.eol);
-    Ok((loaded.text, encoding, eol, loaded.lossless))
+    let exceptions = loaded
+        .format
+        .exceptions
+        .into_iter()
+        .map(|(offset, kind)| (offset, eol_label(Some(kind))))
+        .collect();
+    Ok(DecodedDocument {
+        text: loaded.text,
+        encoding,
+        eol,
+        exceptions,
+        lossless: loaded.lossless,
+    })
 }
 
-pub fn encode_document_text(text: &str, encoding: &str, eol: &str) -> Result<Vec<u8>, String> {
+pub fn encode_document_text(
+    text: &str,
+    encoding: &str,
+    eol: &str,
+    exceptions: Vec<(usize, Eol)>,
+) -> Result<Vec<u8>, String> {
     let (mode, code_page) = parse_encoding(encoding)?;
     let parsed_eol = parse_eol(eol)?;
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let normalized: Cow<'_, str> = if exceptions.is_empty() && text.contains('\r') {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(text)
+    };
     let format = Format {
         mode,
         code_page,
         eol: Some(parsed_eol),
-        exceptions: Vec::new(),
+        exceptions,
     };
     encode(&normalized, &format).map_err(|err| format!("{err:?}"))
+}
+
+fn parse_exceptions_json(raw: Option<&str>) -> Result<Vec<(usize, Eol)>, String> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let items: Vec<RawException> =
+        serde_json::from_str(trimmed).map_err(|err| format!("invalid exceptions JSON: {err}"))?;
+    let mut out = Vec::with_capacity(items.len());
+    for RawException(offset, label) in items {
+        out.push((offset, parse_eol(&label)?));
+    }
+    Ok(out)
 }
 
 fn byte_to_utf16_offset_table(text: &str) -> Vec<usize> {
@@ -194,14 +261,31 @@ fn byte_to_utf16_offset_table(text: &str) -> Vec<usize> {
     table
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegexMatchSpan {
+    pub utf16_start: usize,
+    pub utf16_end: usize,
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegexSearchOutcome {
+    pub matches: Vec<RegexMatchSpan>,
+    pub truncated: bool,
+}
+
 pub fn regex_search(
     text: &str,
     pattern: &str,
     match_case: bool,
     dot_matches_newline: bool,
-) -> Result<Vec<(usize, usize, usize, usize)>, String> {
+) -> Result<RegexSearchOutcome, String> {
     if pattern.is_empty() {
-        return Ok(Vec::new());
+        return Ok(RegexSearchOutcome {
+            matches: Vec::new(),
+            truncated: false,
+        });
     }
     let mut doc = SearchDocument::new(text);
     let flags = FindFlags {
@@ -215,19 +299,24 @@ pub fn regex_search(
     let total = text.len() as isize;
     let mut cursor = 0isize;
     let mut out = Vec::new();
-    while cursor <= total && out.len() < MAX_REGEX_MATCHES {
+    let mut truncated = false;
+    while cursor <= total {
         let Some(range) = doc
             .find(pattern, cursor, total, flags)
             .map_err(|err| format!("{err:?}"))?
         else {
             break;
         };
-        out.push((
-            utf16_table[range.start],
-            utf16_table[range.end],
-            range.start,
-            range.end,
-        ));
+        if out.len() >= MAX_REGEX_MATCHES {
+            truncated = true;
+            break;
+        }
+        out.push(RegexMatchSpan {
+            utf16_start: utf16_table[range.start],
+            utf16_end: utf16_table[range.end],
+            byte_start: range.start,
+            byte_end: range.end,
+        });
         if range.start == range.end {
             let next = text[range.end..]
                 .chars()
@@ -241,7 +330,10 @@ pub fn regex_search(
             cursor = range.end as isize;
         }
     }
-    Ok(out)
+    Ok(RegexSearchOutcome {
+        matches: out,
+        truncated,
+    })
 }
 
 pub fn regex_replace_all(
@@ -250,9 +342,9 @@ pub fn regex_replace_all(
     replacement: &str,
     match_case: bool,
     dot_matches_newline: bool,
-) -> Result<(String, usize), String> {
+) -> Result<(String, usize, bool), String> {
     if pattern.is_empty() {
-        return Ok((text.to_owned(), 0));
+        return Ok((text.to_owned(), 0, false));
     }
     let mut doc = SearchDocument::new(text);
     let flags = FindFlags {
@@ -264,7 +356,8 @@ pub fn regex_replace_all(
     };
     let mut cursor = 0isize;
     let mut count = 0usize;
-    while count < MAX_REGEX_MATCHES {
+    let mut truncated = false;
+    loop {
         let total = doc.parts().len() as isize;
         if cursor > total {
             break;
@@ -275,6 +368,10 @@ pub fn regex_replace_all(
         else {
             break;
         };
+        if count >= MAX_REGEX_MATCHES {
+            truncated = true;
+            break;
+        }
         let formatted = doc
             .format_all(replacement)
             .map_err(|err| format!("{err:?}"))?;
@@ -299,7 +396,7 @@ pub fn regex_replace_all(
             cursor = next_pos as isize;
         }
     }
-    Ok((doc.text().to_owned(), count))
+    Ok((doc.text().to_owned(), count, truncated))
 }
 
 pub fn transform_lines(text: &str, op: &str) -> Result<String, String> {
@@ -385,6 +482,7 @@ pub unsafe extern "C" fn tessera_ios_decode_json(bytes: *const u8, len: usize) -
                 text: None,
                 encoding: None,
                 eol: None,
+                exceptions: Vec::new(),
                 lossless: None,
                 error: Some("null input buffer".to_owned()),
             };
@@ -396,12 +494,13 @@ pub unsafe extern "C" fn tessera_ios_decode_json(bytes: *const u8, len: usize) -
             unsafe { slice::from_raw_parts(bytes, len) }
         };
         match decode_document_bytes(raw) {
-            Ok((text, encoding, eol, lossless)) => DecodeResponse {
+            Ok(doc) => DecodeResponse {
                 ok: true,
-                text: Some(text),
-                encoding: Some(encoding),
-                eol: Some(eol),
-                lossless: Some(lossless),
+                text: Some(doc.text),
+                encoding: Some(doc.encoding),
+                eol: Some(doc.eol),
+                exceptions: doc.exceptions,
+                lossless: Some(doc.lossless),
                 error: None,
             },
             Err(error) => DecodeResponse {
@@ -409,6 +508,7 @@ pub unsafe extern "C" fn tessera_ios_decode_json(bytes: *const u8, len: usize) -
                 text: None,
                 encoding: None,
                 eol: None,
+                exceptions: Vec::new(),
                 lossless: None,
                 error: Some(error),
             },
@@ -422,6 +522,7 @@ pub unsafe extern "C" fn tessera_ios_decode_json(bytes: *const u8, len: usize) -
             text: None,
             encoding: None,
             eol: None,
+            exceptions: Vec::new(),
             lossless: None,
             error: Some("internal decode panic".to_owned()),
         }),
@@ -429,19 +530,30 @@ pub unsafe extern "C" fn tessera_ios_decode_json(bytes: *const u8, len: usize) -
 }
 
 /// # Safety
-/// `text`, `encoding`, and `eol` must be valid NUL-terminated UTF-8 strings; `out_len` must be null or point to writable `usize` storage.
+/// When `text_len > 0`, `text_bytes` must point to `text_len` readable UTF-8 bytes;
+/// `encoding` and `eol` must be valid NUL-terminated UTF-8 strings; `exceptions_json` must be
+/// null or a valid NUL-terminated JSON string; `out_len` must be null or writable `usize` storage.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tessera_ios_encode(
-    text: *const c_char,
+    text_bytes: *const u8,
+    text_len: usize,
     encoding: *const c_char,
     eol: *const c_char,
+    exceptions_json: *const c_char,
     out_len: *mut usize,
 ) -> *mut u8 {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let text = cstr_to_str(text)?;
+        // SAFETY: Caller guarantees `text_bytes` covers `text_len` readable bytes for this call.
+        let text = unsafe { bytes_to_str(text_bytes, text_len) }?;
         let encoding = cstr_to_str(encoding)?;
         let eol = cstr_to_str(eol)?;
-        encode_document_text(text, encoding, eol)
+        let exceptions_raw = if exceptions_json.is_null() {
+            None
+        } else {
+            Some(cstr_to_str(exceptions_json)?)
+        };
+        let exceptions = parse_exceptions_json(exceptions_raw)?;
+        encode_document_text(text, encoding, eol, exceptions)
     }));
 
     if let Some(out) = (!out_len.is_null()).then_some(out_len) {
@@ -469,54 +581,52 @@ pub unsafe extern "C" fn tessera_ios_encode(
 }
 
 /// # Safety
-/// `text` and `pattern` must be valid NUL-terminated UTF-8 strings.
+/// `text_bytes`/`text_len` and `pattern_bytes`/`pattern_len` must point to readable UTF-8 bytes
+/// when non-empty.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tessera_ios_regex_search_json(
-    text: *const c_char,
-    pattern: *const c_char,
+    text_bytes: *const u8,
+    text_len: usize,
+    pattern_bytes: *const u8,
+    pattern_len: usize,
     match_case: bool,
     dot_matches_newline: bool,
 ) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let text = match cstr_to_str(text) {
-            Ok(s) => s,
-            Err(e) => {
-                return SearchResponse {
-                    ok: false,
-                    matches: Vec::new(),
-                    error: Some(e.to_owned()),
-                };
-            }
-        };
-        let pattern = match cstr_to_str(pattern) {
-            Ok(s) => s,
-            Err(e) => {
-                return SearchResponse {
-                    ok: false,
-                    matches: Vec::new(),
-                    error: Some(e.to_owned()),
-                };
-            }
+        // SAFETY: Caller guarantees both slices are readable for this call.
+        let (Ok(text), Ok(pattern)) = (unsafe {
+            (
+                bytes_to_str(text_bytes, text_len),
+                bytes_to_str(pattern_bytes, pattern_len),
+            )
+        }) else {
+            return SearchResponse {
+                ok: false,
+                matches: Vec::new(),
+                truncated: false,
+                error: Some("invalid UTF-8 buffer".to_owned()),
+            };
         };
         match regex_search(text, pattern, match_case, dot_matches_newline) {
-            Ok(ranges) => SearchResponse {
+            Ok(outcome) => SearchResponse {
                 ok: true,
-                matches: ranges
+                matches: outcome
+                    .matches
                     .into_iter()
-                    .map(
-                        |(utf16_start, utf16_end, byte_start, byte_end)| MatchRange {
-                            utf16_start,
-                            utf16_end,
-                            byte_start,
-                            byte_end,
-                        },
-                    )
+                    .map(|span| MatchRange {
+                        utf16_start: span.utf16_start,
+                        utf16_end: span.utf16_end,
+                        byte_start: span.byte_start,
+                        byte_end: span.byte_end,
+                    })
                     .collect(),
+                truncated: outcome.truncated,
                 error: None,
             },
             Err(error) => SearchResponse {
                 ok: false,
                 matches: Vec::new(),
+                truncated: false,
                 error: Some(error),
             },
         }
@@ -527,45 +637,56 @@ pub unsafe extern "C" fn tessera_ios_regex_search_json(
         Err(_) => to_c_json(&SearchResponse {
             ok: false,
             matches: Vec::new(),
+            truncated: false,
             error: Some("internal regex search panic".to_owned()),
         }),
     }
 }
 
 /// # Safety
-/// `text`, `pattern`, and `replacement` must be valid NUL-terminated UTF-8 strings.
+/// `text_bytes`/`text_len`, `pattern_bytes`/`pattern_len`, and `replacement_bytes`/`replacement_len`
+/// must point to readable UTF-8 bytes when non-empty.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tessera_ios_regex_replace_json(
-    text: *const c_char,
-    pattern: *const c_char,
-    replacement: *const c_char,
+    text_bytes: *const u8,
+    text_len: usize,
+    pattern_bytes: *const u8,
+    pattern_len: usize,
+    replacement_bytes: *const u8,
+    replacement_len: usize,
     match_case: bool,
     dot_matches_newline: bool,
 ) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let (Ok(text), Ok(pattern), Ok(replacement)) = (
-            cstr_to_str(text),
-            cstr_to_str(pattern),
-            cstr_to_str(replacement),
-        ) else {
+        // SAFETY: Caller guarantees all three slices are readable for this call.
+        let (Ok(text), Ok(pattern), Ok(replacement)) = (unsafe {
+            (
+                bytes_to_str(text_bytes, text_len),
+                bytes_to_str(pattern_bytes, pattern_len),
+                bytes_to_str(replacement_bytes, replacement_len),
+            )
+        }) else {
             return ReplaceResponse {
                 ok: false,
                 text: None,
                 count: 0,
-                error: Some("invalid string pointer or UTF-8".to_owned()),
+                truncated: false,
+                error: Some("invalid UTF-8 buffer".to_owned()),
             };
         };
         match regex_replace_all(text, pattern, replacement, match_case, dot_matches_newline) {
-            Ok((updated, count)) => ReplaceResponse {
+            Ok((updated, count, truncated)) => ReplaceResponse {
                 ok: true,
                 text: Some(updated),
                 count,
+                truncated,
                 error: None,
             },
             Err(error) => ReplaceResponse {
                 ok: false,
                 text: None,
                 count: 0,
+                truncated: false,
                 error: Some(error),
             },
         }
@@ -577,20 +698,27 @@ pub unsafe extern "C" fn tessera_ios_regex_replace_json(
             ok: false,
             text: None,
             count: 0,
+            truncated: false,
             error: Some("internal regex replace panic".to_owned()),
         }),
     }
 }
 
 /// # Safety
-/// `text` and `op` must be valid NUL-terminated UTF-8 strings.
+/// When `text_len > 0`, `text_bytes` must point to readable UTF-8 bytes; `op` must be a valid
+/// NUL-terminated UTF-8 string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tessera_ios_transform_lines_json(
-    text: *const c_char,
+    text_bytes: *const u8,
+    text_len: usize,
     op: *const c_char,
 ) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let (Ok(text), Ok(op)) = (cstr_to_str(text), cstr_to_str(op)) else {
+        // SAFETY: Caller guarantees `text_bytes` covers `text_len` bytes for this call.
+        let (Ok(text), Ok(op)) = (
+            unsafe { bytes_to_str(text_bytes, text_len) },
+            cstr_to_str(op),
+        ) else {
             return TransformResponse {
                 ok: false,
                 text: None,
@@ -622,11 +750,15 @@ pub unsafe extern "C" fn tessera_ios_transform_lines_json(
 }
 
 /// # Safety
-/// `text` must be null or a valid NUL-terminated UTF-8 string.
+/// When `text_len > 0`, `text_bytes` must point to readable UTF-8 bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tessera_ios_text_stats_json(text: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tessera_ios_text_stats_json(
+    text_bytes: *const u8,
+    text_len: usize,
+) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let text = cstr_to_str(text).unwrap_or("");
+        // SAFETY: Caller guarantees `text_bytes` covers `text_len` bytes for this call.
+        let text = unsafe { bytes_to_str(text_bytes, text_len) }.unwrap_or("");
         let lines = if text.is_empty() {
             1
         } else {
@@ -656,16 +788,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn boost_regex_search_and_replace_captures_unicode() {
-        let matches = regex_search("café 42 foo 99", r"([0-9]+)", true, false).expect("search");
-        assert_eq!(matches.len(), 2);
-        assert_eq!(matches[0], (5, 7, 6, 8));
+    fn boost_regex_search_and_replace_captures_unicode_and_preserves_nul() {
+        let outcome = regex_search("café 42 foo\0 99", r"([0-9]+)", true, false).expect("search");
+        assert!(!outcome.truncated);
+        assert_eq!(outcome.matches.len(), 2);
+        assert_eq!(
+            outcome.matches[0],
+            RegexMatchSpan {
+                utf16_start: 5,
+                utf16_end: 7,
+                byte_start: 6,
+                byte_end: 8,
+            }
+        );
 
-        let (replaced, count) =
-            regex_replace_all("a=1 b=2", r"([a-z])=([0-9])", r"$1:$2", true, false)
+        let (replaced, count, truncated_replace) =
+            regex_replace_all("a=1\0b=2", r"([a-z])=([0-9])", r"$1:$2", true, false)
                 .expect("replace");
+        assert!(!truncated_replace);
         assert_eq!(count, 2);
-        assert_eq!(replaced, "a:1 b:2");
+        assert_eq!(replaced, "a:1\0b:2");
+    }
+
+    #[test]
+    fn mixed_eol_and_embedded_nul_survive_ffi_round_trip() {
+        let raw = b"\xEF\xBB\xBFalpha\0one\r\nbeta\ngamma\r";
+        // SAFETY: `raw` is valid for `raw.len()` bytes; pointer freed via `tessera_ios_string_free`.
+        let c_json = unsafe { tessera_ios_decode_json(raw.as_ptr(), raw.len()) };
+        assert!(!c_json.is_null());
+        // SAFETY: `c_json` was allocated cleanly by `tessera_ios_decode_json`.
+        let json_str = unsafe { CStr::from_ptr(c_json) }
+            .to_str()
+            .expect("valid json utf8")
+            .to_owned();
+        // SAFETY: `c_json` is freed once here.
+        unsafe { tessera_ios_string_free(c_json) };
+
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).expect("decode json");
+        assert_eq!(parsed["ok"], true);
+        let text = parsed["text"].as_str().expect("text");
+        assert_eq!(text, "alpha\0one\nbeta\ngamma\n");
+        let encoding = CString::new(parsed["encoding"].as_str().expect("enc")).expect("cstr");
+        let eol = CString::new(parsed["eol"].as_str().expect("eol")).expect("cstr");
+        let exceptions_json =
+            CString::new(serde_json::to_string(&parsed["exceptions"]).expect("exc")).expect("cstr");
+        let mut out_len = 0usize;
+        // SAFETY: valid UTF-8 byte buffer, NUL-terminated C strings, and writable `out_len`.
+        let out_ptr = unsafe {
+            tessera_ios_encode(
+                text.as_ptr(),
+                text.len(),
+                encoding.as_ptr(),
+                eol.as_ptr(),
+                exceptions_json.as_ptr(),
+                &mut out_len,
+            )
+        };
+        assert!(!out_ptr.is_null());
+        // SAFETY: `out_ptr` is valid for `out_len` bytes until freed below.
+        let round_tripped = unsafe { slice::from_raw_parts(out_ptr, out_len) }.to_vec();
+        // SAFETY: `out_ptr`/`out_len` freed once here.
+        unsafe { tessera_ios_bytes_free(out_ptr, out_len) };
+        assert_eq!(round_tripped, raw);
     }
 
     #[test]

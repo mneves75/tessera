@@ -36,7 +36,7 @@
 ## Notepad++ `v8.9.9.1` & Nextpad++ `v1.1.4` Parity (`1.0.0-beta.5`)
 
 - `external_change::reload`: manual `Edit > Read-Only` (`Capability::Read`) is preserved across external reloads of writable files, while disk `0o444 <-> 0o644` changes still update via `apply()`.
-- `FindWindow`: Find/Replace tab supports `Highlight all matches` (`findDlgHighlightMatches` behavior) on `HighlightKey::HighlightsTreeView(LAYERS + 5)`, clearing on toggle-off or dialog close without altering the v8.9.9 309-field `config.xml` contract.
+- `Commands::close`: closing an inactive clean tab keeps the active tab focused.
 - `ResultsPanel`: inherits `ThemeSettings::buffer_font` through Zed `Editor::multi_line`.
 - `FolderPanel` FAW symlinks (`isFawSymlinkAllowed`): covered by `folder_workspace::tests::faw_symlink_setting`.
 - `lao.xml` CLI mapping (`-L lo` / `lo-la`): deferred until upstream `lao.xml` localization is bundled in `crates/tessera/localization/`.

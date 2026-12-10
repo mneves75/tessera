@@ -13,9 +13,8 @@ security hardening**, and **cognitive complexity (`cccc`) refactoring** on **Rus
   Zed `v1.32.0`, updated yanked crates (`async-tar 0.7`, `resvg 0.49`), added `Fs::is_symlink`,
   and enforced image decode dimension limits in GPUI (`docs/spec/16-upstream-tracking.md`).
 - **Notepad++ `v8.9.9.1` & Nextpad++ `v1.1.4` parity:** Preserved manual `Capability::Read`
-  across external file reloads (`documents/external_change.rs`), added `Highlight all matches`
-  in the Find window (`find_window.rs`), and kept active tab focus when closing background clean
-  tabs (`commands/close.rs`).
+  across external file reloads (`documents/external_change.rs`) and kept active tab focus when
+  closing background clean tabs (`commands/close.rs`).
 
 ### Performance (Empirical Hillclimb)
 - **`npp_core::url::find`:** `memchr(b':')` early-exit and `OnceLock` default scheme caching

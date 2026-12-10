@@ -3322,11 +3322,6 @@ impl Doc {
 
 /// `SCI_TAB` and `SCI_BACKTAB`: `Editor::Indent` (scintilla/src/Editor.cxx:4197) ported loop for
 /// loop, each selection in turn (creation order) on the document the earlier ones left (so two carets in one line's
-/// indentation indent it twice). On one line, Tab replaces the selection and indents the line from
-/// its indentation or inserts spaces to the next tab stop; Backtab dedents the line from its
-/// indentation or moves the caret back to the previous tab stop. Several lines take
-/// `Document::Indent` (Document.cxx:1908): Tab skips empty lines, a last line selected only at its
-/// start is left out, and the lines end selected whole.
 fn line_selection_span(
     doc: &Doc,
     anchor: usize,
@@ -3343,24 +3338,21 @@ fn line_selection_span(
 }
 
 fn reselect_whole_lines(
-    anchor: usize,
-    caret: usize,
     anchor_line: usize,
     caret_line: usize,
+    anchor_at_line_start: bool,
+    caret_at_line_start: bool,
     start_at: impl Fn(usize) -> usize,
-    line_start: impl Fn(usize) -> usize,
 ) -> (usize, usize) {
     if anchor_line < caret_line {
-        let caret_on_line = caret - line_start(caret_line);
-        let caret_to = if caret_on_line == 0 {
+        let caret_to = if caret_at_line_start {
             caret_line
         } else {
             caret_line + 1
         };
         (start_at(caret_to), start_at(anchor_line))
     } else {
-        let anchor_on_line = anchor - line_start(anchor_line);
-        let anchor_to = if anchor_on_line == 0 {
+        let anchor_to = if anchor_at_line_start {
             anchor_line
         } else {
             anchor_line + 1
@@ -3378,6 +3370,8 @@ fn indent_single_multiline(
     forwards: bool,
 ) -> Change {
     let step = doc.tab;
+    let anchor_at_line_start = anchor == doc.start(anchor_line);
+    let caret_at_line_start = caret == doc.start(caret_line);
     let (top, bottom) = line_selection_span(doc, anchor, caret, anchor_line, caret_line);
     let mut edits = Vec::new();
     let mut total_delta: isize = 0;
@@ -3409,10 +3403,13 @@ fn indent_single_multiline(
             (doc_start_of(line) as isize + total_delta) as usize
         }
     };
-    let (new_caret, new_anchor) =
-        reselect_whole_lines(anchor, caret, anchor_line, caret_line, shifted, |line| {
-            doc.start(line)
-        });
+    let (new_caret, new_anchor) = reselect_whole_lines(
+        anchor_line,
+        caret_line,
+        anchor_at_line_start,
+        caret_at_line_start,
+        shifted,
+    );
     Change {
         edits,
         sels: Some(vec![(new_anchor, new_caret)]),
@@ -3457,6 +3454,11 @@ fn indent_single_line_selection(live: &mut Doc, sel_idx: usize, step: usize, for
     live.sels[sel_idx] = (at, at);
 }
 
+/// indentation indent it twice). On one line, Tab replaces the selection and indents the line from
+/// its indentation or inserts spaces to the next tab stop; Backtab dedents the line from its
+/// indentation or moves the caret back to the previous tab stop. Several lines take
+/// `Document::Indent` (Document.cxx:1908): Tab skips empty lines, a last line selected only at its
+/// start is left out, and the lines end selected whole.
 fn indent_each(doc: &Doc, forwards: bool) -> Change {
     let step = doc.tab;
     if doc.order.len() == 1 {
@@ -3476,13 +3478,18 @@ fn indent_each(doc: &Doc, forwards: bool) -> Change {
             indent_single_line_selection(&mut live, r, step, forwards);
             continue;
         }
+        let anchor_at_line_start = anchor == live.start(anchor_line);
+        let caret_at_line_start = caret == live.start(caret_line);
         let (top, bottom) = line_selection_span(&live, anchor, caret, anchor_line, caret_line);
         live.indent_range(top, bottom, forwards);
         let start_of = |line: usize| live.starts.get(line).copied().unwrap_or(live.text.len());
-        let (new_caret, new_anchor) =
-            reselect_whole_lines(anchor, caret, anchor_line, caret_line, start_of, |line| {
-                live.start(line)
-            });
+        let (new_caret, new_anchor) = reselect_whole_lines(
+            anchor_line,
+            caret_line,
+            anchor_at_line_start,
+            caret_at_line_start,
+            start_of,
+        );
         live.sels[r] = (new_anchor, new_caret);
     }
     // The line count never changes, so each changed line is one edit.
@@ -3893,6 +3900,17 @@ pub(super) mod tests {
         ("IDM_EDIT_RMV_TAB", "«    abc\n    defˇ»", "«abc\ndefˇ»"),
         ("IDM_EDIT_RMV_TAB", "«    abc\n\n\tdefˇ»", "«abc\n\ndefˇ»"),
         ("IDM_EDIT_RMV_TAB", "«ˇ    a\n      b»", "«ˇa\n  b»"),
+        // Multi-selection combining a multi-line selection ending at line start with another caret.
+        (
+            "IDM_EDIT_RMV_TAB",
+            "«    a\n    b\nˇ»c\nˇd",
+            "«a\nb\nˇ»c\nˇd",
+        ),
+        (
+            "IDM_EDIT_INS_TAB",
+            "«a\nb\nˇ»c\nˇd",
+            "«    a\n    b\nˇ»c\n    ˇd",
+        ),
         // Several carets: in the indentation the line dedents; past it the caret only moves back
         // to the previous tab stop.
         ("IDM_EDIT_RMV_TAB", "    ˇa\n  ˇb", "ˇa\nˇb"),
