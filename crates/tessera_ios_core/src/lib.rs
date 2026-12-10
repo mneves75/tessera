@@ -2218,4 +2218,12 @@ mod tests {
         let reloaded_sorted = decode_document_bytes(&sorted_bytes).expect("reload sorted");
         assert_eq!(reloaded_sorted.text, "1\n0\n\n");
     }
+
+    #[test]
+    fn regex_replace_all_preserves_embedded_nul_in_capture() {
+        let outcome = regex_replace_all("a\0b", "(a.b)", "$1", true, true, "UTF-8", "LF", &[])
+            .expect("replace succeeds");
+        assert_eq!(outcome.text.as_bytes(), b"a\0b");
+        assert_eq!(outcome.count, 1);
+    }
 }

@@ -758,6 +758,13 @@ final class TesseraIOSTests: XCTestCase {
             eolEpoch: doc.model.eolEpoch,
             wrapLines: true,
             isEditable: true,
+            onValidateMultiRangeEdit: { ranges, rep, expectedGen in
+                doc.canApplyMultiRangeEdit(
+                    ranges: ranges,
+                    replacement: rep,
+                    expectedLoadGeneration: expectedGen
+                )
+            },
             onApplyCanvasEdit: { loc, len, rep, preserveBreaks, expectedGen in
                 doc.applyCanvasEdit(
                     location: loc,
@@ -853,6 +860,13 @@ final class TesseraIOSTests: XCTestCase {
             eolEpoch: doc.model.eolEpoch,
             wrapLines: true,
             isEditable: true,
+            onValidateMultiRangeEdit: { ranges, rep, expectedGen in
+                doc.canApplyMultiRangeEdit(
+                    ranges: ranges,
+                    replacement: rep,
+                    expectedLoadGeneration: expectedGen
+                )
+            },
             onApplyCanvasEdit: { loc, len, rep, preserveBreaks, expectedGen in
                 doc.applyCanvasEdit(
                     location: loc,
@@ -994,5 +1008,234 @@ final class TesseraIOSTests: XCTestCase {
         // Splitting the 2-unit UTF-16 surrogate pair "😀" (index 3 inside "e 😀") must be rejected.
         XCTAssertFalse(doc.applyUtf16Edit(location: 3, length: 1, replacement: "x"))
         XCTAssertEqual(doc.model.text, "e 😀")
+    }
+
+    @MainActor
+    func testDiscontiguousMultiRangeEditPreservesUnselectedMiddleTextAndUndoRedo() throws {
+        let doc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("multi-range.txt")
+        )
+        doc.applyDecoded(DecodedDocument(
+            text: "ab123cd",
+            encoding: "UTF-8",
+            eol: "LF",
+            exceptions: [],
+            lossless: true
+        ))
+        let gen = doc.model.syncedLoadGeneration
+        let representable = TesseraTextView(
+            text: doc.model.text,
+            revision: doc.model.revision,
+            loadGeneration: gen,
+            eolEpoch: doc.model.eolEpoch,
+            wrapLines: true,
+            isEditable: true,
+            onValidateMultiRangeEdit: { ranges, rep, expectedGen in
+                doc.canApplyMultiRangeEdit(
+                    ranges: ranges,
+                    replacement: rep,
+                    expectedLoadGeneration: expectedGen
+                )
+            },
+            onApplyCanvasEdit: { loc, len, rep, preserveBreaks, expectedGen in
+                doc.applyCanvasEdit(
+                    location: loc,
+                    length: len,
+                    replacement: rep,
+                    preserveBreaks: preserveBreaks,
+                    expectedLoadGeneration: expectedGen
+                )
+            },
+            onApplyUndoDelta: { loc, repLen, fragment, delta, expectedGen, expectedEpoch in
+                doc.applyUndoDelta(
+                    location: loc,
+                    replaceLength: repLen,
+                    fragment: fragment,
+                    exceptionDelta: delta,
+                    expectedLoadGeneration: expectedGen,
+                    expectedEolEpoch: expectedEpoch
+                )
+            },
+            onFallbackTextChange: { updated, expectedGen in
+                _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
+            }
+        )
+        let coordinator = representable.makeCoordinator()
+        let textView = UITextView()
+        textView.text = doc.model.text
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        coordinator.syncedLoadGeneration = gen
+        coordinator.syncedEolEpoch = doc.model.eolEpoch
+        coordinator.syncedRevision = doc.model.revision
+        let undoManager = try XCTUnwrap(textView.undoManager)
+        undoManager.groupsByEvent = false
+        undoManager.removeAllActions()
+
+        // Discontiguous selection covering "ab" (0..<2) and "cd" (5..<7) with unselected "123" between.
+        let discontiguous = [NSValue(range: NSRange(location: 0, length: 2)), NSValue(range: NSRange(location: 5, length: 2))]
+        undoManager.beginUndoGrouping()
+        XCTAssertFalse(coordinator.textView(textView, shouldChangeTextInRanges: discontiguous, replacementText: "X"))
+        undoManager.endUndoGrouping()
+        XCTAssertEqual(textView.text, "X123")
+        XCTAssertEqual(doc.model.text, "X123")
+
+        undoManager.undo()
+        XCTAssertEqual(textView.text, "ab123cd")
+        XCTAssertEqual(doc.model.text, "ab123cd")
+
+        undoManager.redo()
+        XCTAssertEqual(textView.text, "X123")
+        XCTAssertEqual(doc.model.text, "X123")
+    }
+
+    func testRegexReplacePreservesEmbeddedNulInCapture() throws {
+        let result = try TesseraCoreBridge.regexReplaceAll(
+            text: "a\0b",
+            pattern: "(a.b)",
+            replacement: "$1",
+            matchCase: true,
+            dotMatchesNewline: true,
+            encoding: "UTF-8",
+            eol: "LF",
+            exceptions: []
+        )
+        XCTAssertEqual(Array(result.text.utf8), [UInt8(ascii: "a"), 0, UInt8(ascii: "b")])
+    }
+
+    @MainActor
+    func testDocumentEditingDisabledBlocksMutationsWhileReverting() {
+        final class EditingDisabledDoc: TesseraBoundDocument {
+            var forceDisabled = true
+            override var documentState: UIDocument.State {
+                forceDisabled ? .editingDisabled : .normal
+            }
+        }
+        let doc = EditingDisabledDoc(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("editing-disabled.txt")
+        )
+        doc.applyDecoded(DecodedDocument(
+            text: "seed\n",
+            encoding: "UTF-8",
+            eol: "LF",
+            exceptions: [],
+            lossless: true
+        ))
+        XCTAssertFalse(doc.applyCanvasEdit(location: 0, length: 0, replacement: "x").accepted)
+        XCTAssertFalse(doc.updateText("changed\n"))
+        XCTAssertFalse(doc.updateEncoding("UTF-8 BOM"))
+        XCTAssertFalse(doc.updateEol("CRLF"))
+        XCTAssertFalse(doc.convertToUtf8())
+        XCTAssertEqual(doc.applyReplaceAll(text: "other\n", exceptions: [], expectedRevision: doc.model.revision), .staleRevision)
+        XCTAssertEqual(doc.model.text, "seed\n")
+    }
+
+    @MainActor
+    func testFailedSaveSyncFromStatePreservesEolEpochAndUndoHistory() throws {
+        let doc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("failed-save-undo.txt")
+        )
+        doc.applyDecoded(try TesseraCoreBridge.decode(data: Data("a\rb\nc\n".utf8)))
+        let gen = doc.model.syncedLoadGeneration
+        let epochBefore = doc.model.eolEpoch
+
+        let representable = TesseraTextView(
+            text: doc.model.text,
+            revision: doc.model.revision,
+            loadGeneration: gen,
+            eolEpoch: doc.model.eolEpoch,
+            wrapLines: true,
+            isEditable: true,
+            onValidateMultiRangeEdit: { ranges, rep, expectedGen in
+                doc.canApplyMultiRangeEdit(ranges: ranges, replacement: rep, expectedLoadGeneration: expectedGen)
+            },
+            onApplyCanvasEdit: { loc, len, rep, preserveBreaks, expectedGen in
+                doc.applyCanvasEdit(location: loc, length: len, replacement: rep, preserveBreaks: preserveBreaks, expectedLoadGeneration: expectedGen)
+            },
+            onApplyUndoDelta: { loc, repLen, fragment, delta, expectedGen, expectedEpoch in
+                doc.applyUndoDelta(location: loc, replaceLength: repLen, fragment: fragment, exceptionDelta: delta, expectedLoadGeneration: expectedGen, expectedEolEpoch: expectedEpoch)
+            },
+            onFallbackTextChange: { updated, expectedGen in
+                _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
+            }
+        )
+        let coordinator = representable.makeCoordinator()
+        let textView = UITextView()
+        textView.text = doc.model.text
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        coordinator.syncedLoadGeneration = gen
+        coordinator.syncedEolEpoch = epochBefore
+        coordinator.syncedRevision = doc.model.revision
+        let undoManager = try XCTUnwrap(textView.undoManager)
+        undoManager.groupsByEvent = false
+        undoManager.removeAllActions()
+
+        undoManager.beginUndoGrouping()
+        XCTAssertFalse(coordinator.textView(textView, shouldChangeTextIn: NSRange(location: 2, length: 1), replacementText: ""))
+        undoManager.endUndoGrouping()
+        XCTAssertEqual(doc.model.text, "a\nc\n")
+
+        // Simulate failed save calling syncFromState() with no load generation increment.
+        doc.syncFromState()
+        XCTAssertEqual(doc.model.eolEpoch, epochBefore)
+
+        undoManager.undo()
+        XCTAssertEqual(doc.model.text, "a\nb\nc\n")
+        XCTAssertEqual(doc.model.exceptions, [EolException(offset: 3, eol: "LF"), EolException(offset: 5, eol: "LF")])
+    }
+
+    @MainActor
+    func testUtf8RecoveryRejectsExpansionPastSixteenMiBSaveLimit() {
+        // 9,000,000 accented 'é' characters fit in 9 MB (UTF-8 18 MB > 16 MiB).
+        let bigAccented = String(repeating: "é", count: 9_000_000)
+
+        let losslessDoc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("utf8-recovery-limit.txt")
+        )
+        losslessDoc.applyDecoded(DecodedDocument(
+            text: bigAccented,
+            encoding: "Windows-1252",
+            eol: "LF",
+            exceptions: [],
+            lossless: true
+        ))
+        XCTAssertFalse(losslessDoc.convertToUtf8())
+        XCTAssertEqual(losslessDoc.model.encoding, "Windows-1252")
+        XCTAssertTrue(losslessDoc.model.lastError?.contains("save limit") == true)
+
+        let lossyDoc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("lossy-unlock-limit.txt")
+        )
+        lossyDoc.applyDecoded(DecodedDocument(
+            text: bigAccented,
+            encoding: "Windows-1252",
+            eol: "LF",
+            exceptions: [],
+            lossless: false
+        ))
+        XCTAssertFalse(lossyDoc.confirmLossyDecodeOverwriteToUtf8())
+        XCTAssertEqual(lossyDoc.model.encoding, "Windows-1252")
+        XCTAssertFalse(lossyDoc.model.lossless)
+        XCTAssertTrue(lossyDoc.model.lastError?.contains("save limit") == true)
+    }
+
+    @MainActor
+    func testNormalizeLineEndingsReturnsFalseWhenCrlfExpansionExceedsSaveLimit() {
+        let doc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("norm-limit.txt")
+        )
+        // ~15.8 MiB with 1,500,000 LF breaks -> normalizing to CRLF pushes encoded size past 16 MiB.
+        let lfBody = String(repeating: "aaaaaaaaaa\n", count: 1_500_000)
+        doc.applyDecoded(DecodedDocument(
+            text: lfBody,
+            encoding: "UTF-8",
+            eol: "LF",
+            exceptions: [EolException(offset: 10, eol: "CRLF")],
+            lossless: true
+        ))
+        XCTAssertFalse(doc.updateEol("CRLF"))
+        XCTAssertEqual(doc.model.eol, "LF")
+        XCTAssertTrue(doc.model.lastError?.contains("save limit") == true)
     }
 }

@@ -26,7 +26,7 @@ struct EditorScreen: View {
     }
 
     private var isEditingDisabled: Bool {
-        isReadOnly || model.isClosing
+        isReadOnly || model.isClosing || model.isDocumentEditingDisabled
     }
 
     var body: some View {
@@ -38,7 +38,7 @@ struct EditorScreen: View {
                         showLossyUnlockDialog = true
                     }
                 )
-                .disabled(model.isClosing)
+                .disabled(model.isClosing || model.isDocumentEditingDisabled)
             }
 
             if let errorMessage = model.lastError {
@@ -61,6 +61,13 @@ struct EditorScreen: View {
                 eolEpoch: model.eolEpoch,
                 wrapLines: wrapLines,
                 isReadOnly: isEditingDisabled,
+                onValidateMultiRangeEdit: { ranges, replacement, canvasGeneration in
+                    document.canApplyMultiRangeEdit(
+                        ranges: ranges,
+                        replacement: replacement,
+                        expectedLoadGeneration: canvasGeneration
+                    )
+                },
                 onApplyCanvasEdit: { location, length, replacement, preserveBreaks, canvasGeneration in
                     document.applyCanvasEdit(
                         location: location,
@@ -103,6 +110,12 @@ struct EditorScreen: View {
             guard !Task.isCancelled else { return }
             stats = computed
         }
+        .onAppear {
+            document.refreshDocumentState()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDocument.stateChangedNotification, object: document)) { _ in
+            document.refreshDocumentState()
+        }
         .confirmationDialog(
             "Convert Lossy-Decoded File to UTF-8?",
             isPresented: $showLossyUnlockDialog,
@@ -112,8 +125,9 @@ struct EditorScreen: View {
                 onExportUtf8Copy()
             }
             Button("Unlock & Allow Overwriting Original", role: .destructive) {
-                document.confirmLossyDecodeOverwriteToUtf8()
-                statusBanner = "Unlocked for UTF-8 editing; saving will replace the original file."
+                if document.confirmLossyDecodeOverwriteToUtf8() {
+                    statusBanner = "Unlocked for UTF-8 editing; saving will replace the original file."
+                }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -171,14 +185,21 @@ struct EditorScreen: View {
                 ),
                 hasMixedEols: !model.exceptions.isEmpty,
                 isReadOnly: isEditingDisabled,
+                errorMessage: model.lastError,
                 onNormalizeEols: {
-                    _ = document.normalizeLineEndings()
+                    guard document.normalizeLineEndings() else {
+                        return false
+                    }
                     statusBanner = "Normalized all line breaks to \(model.eol)."
+                    return true
                 },
                 onSaveUtf8Copy: onExportUtf8Copy,
                 onConfirmLossyOverwrite: {
-                    document.confirmLossyDecodeOverwriteToUtf8()
+                    guard document.confirmLossyDecodeOverwriteToUtf8() else {
+                        return false
+                    }
                     statusBanner = "Unlocked for UTF-8 editing; saving will replace the original file."
+                    return true
                 }
             )
         }
@@ -283,6 +304,7 @@ private struct EditorCanvas: View {
     let eolEpoch: UInt64
     let wrapLines: Bool
     let isReadOnly: Bool
+    let onValidateMultiRangeEdit: ([(Int, Int)], String, UInt64) -> Bool
     let onApplyCanvasEdit: (Int, Int, String, Bool, UInt64) -> CanvasEditResult
     let onApplyUndoDelta: (Int, Int, String, EolExceptionDelta, UInt64, UInt64) -> UInt64?
     let onFallbackTextChange: (String, UInt64) -> Void
@@ -299,6 +321,7 @@ private struct EditorCanvas: View {
                     eolEpoch: eolEpoch,
                     wrapLines: wrapLines,
                     isEditable: !isReadOnly,
+                    onValidateMultiRangeEdit: onValidateMultiRangeEdit,
                     onApplyCanvasEdit: onApplyCanvasEdit,
                     onApplyUndoDelta: onApplyUndoDelta,
                     onFallbackTextChange: onFallbackTextChange
@@ -346,6 +369,7 @@ struct TesseraTextView: UIViewRepresentable {
     let eolEpoch: UInt64
     let wrapLines: Bool
     let isEditable: Bool
+    let onValidateMultiRangeEdit: ([(Int, Int)], String, UInt64) -> Bool
     let onApplyCanvasEdit: (Int, Int, String, Bool, UInt64) -> CanvasEditResult
     let onApplyUndoDelta: (Int, Int, String, EolExceptionDelta, UInt64, UInt64) -> UInt64?
     let onFallbackTextChange: (String, UInt64) -> Void
@@ -455,6 +479,36 @@ struct TesseraTextView: UIViewRepresentable {
             shouldChangeTextIn range: NSRange,
             replacementText text: String
         ) -> Bool {
+            handleSingleRangeEdit(textView: textView, range: range, replacementText: text)
+        }
+
+        func textView(
+            _ textView: UITextView,
+            shouldChangeTextInRanges ranges: [NSValue],
+            replacementText text: String
+        ) -> Bool {
+            guard !ranges.isEmpty else {
+                return false
+            }
+            if ranges.count == 1 {
+                return handleSingleRangeEdit(
+                    textView: textView,
+                    range: ranges[0].rangeValue,
+                    replacementText: text
+                )
+            }
+            return handleMultiRangeEdit(
+                textView: textView,
+                ranges: ranges.map(\.rangeValue),
+                replacementText: text
+            )
+        }
+
+        private func handleSingleRangeEdit(
+            textView: UITextView,
+            range: NSRange,
+            replacementText text: String
+        ) -> Bool {
             let targetGeneration = syncedLoadGeneration
             let targetEolEpoch = syncedEolEpoch
             guard targetGeneration == parent.loadGeneration,
@@ -519,6 +573,99 @@ struct TesseraTextView: UIViewRepresentable {
             }
             pendingDelegateSync = true
             return true
+        }
+
+        private func handleMultiRangeEdit(
+            textView: UITextView,
+            ranges: [NSRange],
+            replacementText text: String
+        ) -> Bool {
+            let targetGeneration = syncedLoadGeneration
+            let targetEolEpoch = syncedEolEpoch
+            guard targetGeneration == parent.loadGeneration,
+                  targetEolEpoch == parent.eolEpoch,
+                  textView.markedTextRange == nil,
+                  !ranges.contains(where: { $0.location == NSNotFound }) else {
+                return false
+            }
+            let sorted = ranges.sorted { $0.location < $1.location }
+            let pairs = sorted.map { ($0.location, $0.length) }
+            guard parent.onValidateMultiRangeEdit(pairs, text, targetGeneration) else {
+                return false
+            }
+            let isPaste = (textView as? PasteAwareTextView)?.isPasting ?? false
+            let priorSelection = textView.selectedRange
+            let undoManager = textView.undoManager
+            undoManager?.beginUndoGrouping()
+            defer { undoManager?.endUndoGrouping() }
+
+            var anyChanged = false
+            var lastRevision = syncedRevision
+            var firstReplacementEnd = sorted[0].location
+            let actionName = isPaste ? "Paste" : (text.isEmpty ? "Delete" : "Typing")
+
+            for (idx, subRange) in sorted.enumerated().reversed() {
+                let subReplacement = idx == 0 ? text : ""
+                if subRange.length == 0 && subReplacement.isEmpty {
+                    continue
+                }
+                let preserveBreaks = isPaste || (idx == 0 && subReplacement.containsCarriageReturnCodeUnit)
+                let editOutcome = parent.onApplyCanvasEdit(
+                    subRange.location,
+                    subRange.length,
+                    subReplacement,
+                    preserveBreaks,
+                    targetGeneration
+                )
+                guard editOutcome.accepted else {
+                    pendingDelegateSync = false
+                    return false
+                }
+                lastRevision = editOutcome.updatedRevision
+                guard editOutcome.changed else {
+                    continue
+                }
+                anyChanged = true
+                let editRange = NSRange(
+                    location: editOutcome.widenedLocation,
+                    length: editOutcome.widenedLength
+                )
+                let normalized = editOutcome.normalizedReplacement
+                let normalizedLength = (normalized as NSString).length
+                if editRange.location >= 0,
+                   editRange.location + editRange.length <= textView.textStorage.length {
+                    let replacedSubstring = (textView.textStorage as NSAttributedString)
+                        .attributedSubstring(from: editRange).string
+                    textView.textStorage.replaceCharacters(in: editRange, with: normalized)
+                    let stepSelection = NSRange(
+                        location: editRange.location + normalizedLength,
+                        length: 0
+                    )
+                    if idx == 0 {
+                        firstReplacementEnd = stepSelection.location
+                    }
+                    registerDeltaTransition(
+                        on: textView,
+                        actionName: actionName,
+                        targetGeneration: targetGeneration,
+                        targetEolEpoch: targetEolEpoch,
+                        editLocation: editRange.location,
+                        fromFragment: replacedSubstring,
+                        toFragment: normalized,
+                        fromSelection: idx == 0 ? priorSelection : stepSelection,
+                        toSelection: stepSelection,
+                        delta: editOutcome.exceptionDelta.inverted
+                    )
+                }
+            }
+
+            if anyChanged {
+                let clamped = max(0, min(firstReplacementEnd, textView.textStorage.length))
+                textView.selectedRange = NSRange(location: clamped, length: 0)
+            }
+            syncedRevision = lastRevision
+            pendingDelegateSync = false
+            return false
         }
 
         func textViewDidChange(_ textView: UITextView) {
@@ -888,9 +1035,10 @@ private struct FormatSheet: View {
     @Binding var eol: String
     let hasMixedEols: Bool
     let isReadOnly: Bool
-    let onNormalizeEols: () -> Void
+    let errorMessage: String?
+    let onNormalizeEols: () -> Bool
     let onSaveUtf8Copy: () -> Void
-    let onConfirmLossyOverwrite: () -> Void
+    let onConfirmLossyOverwrite: () -> Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var confirmOverwrite = false
@@ -902,6 +1050,14 @@ private struct FormatSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .foregroundStyle(.red)
+                            .font(.footnote)
+                    }
+                }
+
                 if isReadOnly {
                     Section {
                         Text("This file was lossy-decoded. Save a UTF-8 copy to keep the original intact, or confirm unlocking it for in-place overwrite.")
@@ -938,8 +1094,9 @@ private struct FormatSheet: View {
 
                     if !isReadOnly && hasMixedEols {
                         Button("Normalize All Line Breaks to \(eol)") {
-                            onNormalizeEols()
-                            dismiss()
+                            if onNormalizeEols() {
+                                dismiss()
+                            }
                         }
                     }
                 }
@@ -950,8 +1107,9 @@ private struct FormatSheet: View {
                 titleVisibility: .visible
             ) {
                 Button("Unlock & Allow Overwriting Original", role: .destructive) {
-                    onConfirmLossyOverwrite()
-                    dismiss()
+                    if onConfirmLossyOverwrite() {
+                        dismiss()
+                    }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {

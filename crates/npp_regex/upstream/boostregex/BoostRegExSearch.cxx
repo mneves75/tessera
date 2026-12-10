@@ -252,6 +252,8 @@ private:
 	static char    *wcharToUtf8(const wchar_t *w);
 	static char    *stringToCharPtr(const std::string& str);
 	static char    *stringToCharPtr(const std::wstring& str);
+	static char    *stringToCharPtrWithLength(const std::string& str, Sci::Position *length);
+	static char    *stringToCharPtrWithLength(const std::wstring& str, Sci::Position *length);
 
 	EncodingDependent<char,    AnsiDocumentIterator> _ansi;
 	EncodingDependent<wchar_t, UTF8DocumentIterator> _utf8;
@@ -542,9 +544,7 @@ char *BoostRegexSearch::EncodingDependent<CharT, CharacterIterator>::SubstituteB
 		std::basic_string<CharT> formatted;
 		BoundedBackInserter<CharT> out(formatted, g_maxSubstitutionBytes);
 		_match.format(out, static_cast<const CharT*>(CharTPtr(text)), boost::format_all);
-		char *substituted = stringToCharPtr(formatted);
-		*length = static_cast<Sci::Position>(strlen(substituted));
-		return substituted;
+		return stringToCharPtrWithLength(formatted, length);
 	}
 	char *substituted = stringToCharPtr(_match.format(static_cast<const CharT*>(CharTPtr(text)), boost::format_all));
 	*length = static_cast<int>(strlen(substituted));
@@ -582,4 +582,65 @@ char *BoostRegexSearch::stringToCharPtr(const std::string& str)
 char *BoostRegexSearch::stringToCharPtr(const std::wstring& str)
 {
 	return wcharToUtf8(str.c_str());
+}
+
+char *BoostRegexSearch::stringToCharPtrWithLength(const std::string& str, Sci::Position *length)
+{
+	if (str.length() > g_maxSubstitutionBytes) {
+		g_substitutionLimitHit = true;
+		throw std::runtime_error("Regex replacement exceeded byte output limit");
+	}
+	char *charPtr = new char[str.length() + 1];
+	std::copy(str.begin(), str.end(), charPtr);
+	charPtr[str.length()] = '\0';
+	*length = static_cast<Sci::Position>(str.length());
+	return charPtr;
+}
+
+char *BoostRegexSearch::stringToCharPtrWithLength(const std::wstring& str, Sci::Position *length)
+{
+	// Split on embedded NUL because Scintilla's UTF8Length/UTF8FromUTF16 stop at wchar_t(0).
+	const std::wstring_view full(str);
+	size_t totalBytes = 0;
+	size_t pos = 0;
+	while (pos < full.length()) {
+		const size_t nul = full.find(L'\0', pos);
+		if (nul == std::wstring_view::npos) {
+			totalBytes += UTF8Length(full.substr(pos));
+			break;
+		}
+		if (nul > pos) {
+			totalBytes += UTF8Length(full.substr(pos, nul - pos));
+		}
+		++totalBytes;
+		pos = nul + 1;
+	}
+	if (totalBytes > g_maxSubstitutionBytes) {
+		g_substitutionLimitHit = true;
+		throw std::runtime_error("Regex replacement exceeded byte output limit");
+	}
+	char *c = new char[totalBytes + 1];
+	size_t outPos = 0;
+	pos = 0;
+	while (pos < full.length()) {
+		const size_t nul = full.find(L'\0', pos);
+		if (nul == std::wstring_view::npos) {
+			const std::wstring_view chunk = full.substr(pos);
+			const size_t chunkLen = UTF8Length(chunk);
+			UTF8FromUTF16(chunk, c + outPos, chunkLen);
+			outPos += chunkLen;
+			break;
+		}
+		if (nul > pos) {
+			const std::wstring_view chunk = full.substr(pos, nul - pos);
+			const size_t chunkLen = UTF8Length(chunk);
+			UTF8FromUTF16(chunk, c + outPos, chunkLen);
+			outPos += chunkLen;
+		}
+		c[outPos++] = '\0';
+		pos = nul + 1;
+	}
+	c[outPos] = '\0';
+	*length = static_cast<Sci::Position>(outPos);
+	return c;
 }

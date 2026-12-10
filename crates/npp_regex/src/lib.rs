@@ -577,4 +577,21 @@ mod regression_tests {
         assert_eq!(found, Some(5..9));
         assert_eq!(doc.format_all("$1").as_deref(), Ok("2"));
     }
+
+    #[test]
+    fn format_all_up_to_preserves_embedded_nul_bytes_in_captures() {
+        let mut doc = SearchDocument::new("a\0b");
+        let found = doc
+            .find(r"(a.b)", 0, 3, FindFlags::default())
+            .expect("search");
+        assert_eq!(found, Some(0..3));
+        assert_eq!(doc.format_all_up_to("$1", 64).as_deref(), Ok("a\0b"));
+
+        let mut nul_pair = SearchDocument::new("\0\0");
+        let found_nuls = nul_pair
+            .find(r"(..)", 0, 2, FindFlags::default())
+            .expect("search");
+        assert_eq!(found_nuls, Some(0..2));
+        assert_eq!(nul_pair.format_all_up_to("$1", 64).as_deref(), Ok("\0\0"));
+    }
 }
