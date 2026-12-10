@@ -57,13 +57,19 @@ struct EditorScreen: View {
             EditorCanvas(
                 text: model.text,
                 revision: model.revision,
+                loadGeneration: model.syncedLoadGeneration,
                 wrapLines: wrapLines,
                 isReadOnly: isEditingDisabled,
-                onApplyUtf16Edit: { location, length, replacement in
-                    document.applyUtf16Edit(location: location, length: length, replacement: replacement)
+                onApplyUtf16Edit: { location, length, replacement, preserveBreaks in
+                    document.applyUtf16Edit(
+                        location: location,
+                        length: length,
+                        replacement: replacement,
+                        preserveBreaks: preserveBreaks
+                    )
                 },
-                onFallbackTextChange: { updatedText in
-                    _ = document.updateText(updatedText)
+                onFallbackTextChange: { updatedText, canvasGeneration in
+                    _ = document.updateText(updatedText, expectedLoadGeneration: canvasGeneration)
                 }
             )
 
@@ -259,10 +265,11 @@ private struct StatusFeedbackBanner: View {
 private struct EditorCanvas: View {
     let text: String
     let revision: UInt64
+    let loadGeneration: UInt64
     let wrapLines: Bool
     let isReadOnly: Bool
-    let onApplyUtf16Edit: (Int, Int, String) -> Bool
-    let onFallbackTextChange: (String) -> Void
+    let onApplyUtf16Edit: (Int, Int, String, Bool) -> Bool
+    let onFallbackTextChange: (String, UInt64) -> Void
 
     var body: some View {
         Group {
@@ -272,6 +279,7 @@ private struct EditorCanvas: View {
                 TesseraTextView(
                     text: text,
                     revision: revision,
+                    loadGeneration: loadGeneration,
                     wrapLines: wrapLines,
                     isEditable: !isReadOnly,
                     onApplyUtf16Edit: onApplyUtf16Edit,
@@ -303,20 +311,31 @@ private struct EditorCanvas: View {
     }
 }
 
+private final class PasteAwareTextView: UITextView {
+    private(set) var isPasting = false
+
+    override func paste(_ sender: Any?) {
+        isPasting = true
+        defer { isPasting = false }
+        super.paste(sender)
+    }
+}
+
 private struct TesseraTextView: UIViewRepresentable {
     let text: String
     let revision: UInt64
+    let loadGeneration: UInt64
     let wrapLines: Bool
     let isEditable: Bool
-    let onApplyUtf16Edit: (Int, Int, String) -> Bool
-    let onFallbackTextChange: (String) -> Void
+    let onApplyUtf16Edit: (Int, Int, String, Bool) -> Bool
+    let onFallbackTextChange: (String, UInt64) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
     }
 
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        let view = PasteAwareTextView()
         let fontSize = UIFont.preferredFont(forTextStyle: .body).pointSize
         view.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
         view.autocorrectionType = .no
@@ -331,6 +350,7 @@ private struct TesseraTextView: UIViewRepresentable {
         applyWrapConfiguration(to: view, wrapLines: wrapLines)
         view.text = text
         context.coordinator.syncedRevision = revision
+        context.coordinator.syncedLoadGeneration = loadGeneration
         context.coordinator.lastWrapLines = wrapLines
         return view
     }
@@ -344,7 +364,17 @@ private struct TesseraTextView: UIViewRepresentable {
             applyWrapConfiguration(to: uiView, wrapLines: wrapLines)
             context.coordinator.lastWrapLines = wrapLines
         }
-        if uiView.markedTextRange == nil && (uiView.text ?? "") != text {
+        if context.coordinator.syncedLoadGeneration != loadGeneration {
+            if uiView.markedTextRange != nil {
+                uiView.unmarkText()
+            }
+            uiView.text = text
+            let maxLoc = (text as NSString).length
+            uiView.selectedRange = NSRange(location: maxLoc, length: 0)
+            context.coordinator.syncedLoadGeneration = loadGeneration
+            context.coordinator.syncedRevision = revision
+            context.coordinator.pendingDelegateSync = false
+        } else if uiView.markedTextRange == nil && !(uiView.text ?? "").utf8.elementsEqual(text.utf8) {
             let previousSelection = uiView.selectedRange
             uiView.text = text
             let maxLoc = (text as NSString).length
@@ -372,8 +402,9 @@ private struct TesseraTextView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: TesseraTextView
         var syncedRevision: UInt64 = 0
+        var syncedLoadGeneration: UInt64 = 0
         var lastWrapLines: Bool = true
-        private var pendingDelegateSync = false
+        var pendingDelegateSync = false
 
         init(parent: TesseraTextView) {
             self.parent = parent
@@ -384,6 +415,9 @@ private struct TesseraTextView: UIViewRepresentable {
             shouldChangeTextIn range: NSRange,
             replacementText text: String
         ) -> Bool {
+            guard syncedLoadGeneration == parent.loadGeneration else {
+                return false
+            }
             if textView.markedTextRange != nil {
                 pendingDelegateSync = false
                 return true
@@ -391,13 +425,13 @@ private struct TesseraTextView: UIViewRepresentable {
             guard range.location != NSNotFound else {
                 return false
             }
-            guard parent.onApplyUtf16Edit(range.location, range.length, text) else {
+            let isPaste = (textView as? PasteAwareTextView)?.isPasting ?? false
+            let preserveBreaks = isPaste || text.containsCarriageReturnCodeUnit
+            guard parent.onApplyUtf16Edit(range.location, range.length, text, preserveBreaks) else {
                 return false
             }
-            if text.contains("\r") {
-                let normalized = text
-                    .replacingOccurrences(of: "\r\n", with: "\n")
-                    .replacingOccurrences(of: "\r", with: "\n")
+            if text.containsCarriageReturnCodeUnit {
+                let normalized = text.normalizedToLF
                 let current = (textView.text ?? "") as NSString
                 if range.location + range.length <= current.length {
                     textView.text = current.replacingCharacters(in: range, with: normalized)
@@ -413,12 +447,15 @@ private struct TesseraTextView: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
+            guard syncedLoadGeneration == parent.loadGeneration else {
+                return
+            }
             if pendingDelegateSync {
                 pendingDelegateSync = false
                 syncedRevision = parent.revision
                 return
             }
-            parent.onFallbackTextChange(textView.text ?? "")
+            parent.onFallbackTextChange(textView.text ?? "", syncedLoadGeneration)
         }
     }
 }

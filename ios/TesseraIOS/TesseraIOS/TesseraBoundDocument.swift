@@ -42,6 +42,11 @@ struct DocumentSnapshot: Sendable, Equatable {
     }
 }
 
+private struct VersionedSavePayload: Sendable {
+    let snapshot: DocumentSnapshot
+    let loadGeneration: UInt64
+}
+
 enum ReplaceApplyStatus: Sendable, Equatable {
     case applied
     case unchanged
@@ -111,8 +116,28 @@ private final class LockedDocumentState: @unchecked Sendable {
         lock.withLock { boundFile }
     }
 
+    func bindingForSave(expectedLoadGeneration: UInt64) -> (binding: SafeSaveBinding?, allowLossy: Bool)? {
+        lock.withLock {
+            guard loadGeneration == expectedLoadGeneration else {
+                return nil
+            }
+            let allowLossy = allowLossyOnce
+            allowLossyOnce = false
+            return (boundFile, allowLossy)
+        }
+    }
+
     func setBinding(_ next: SafeSaveBinding) {
         lock.withLock {
+            boundFile = next
+        }
+    }
+
+    func setBinding(_ next: SafeSaveBinding, expectedLoadGeneration: UInt64) {
+        lock.withLock {
+            guard loadGeneration == expectedLoadGeneration else {
+                return
+            }
             boundFile = next
         }
     }
@@ -196,7 +221,7 @@ final class TesseraDocumentModel {
         guard lossless else {
             return false
         }
-        if newText.contains("\r") {
+        if newText.containsCarriageReturnCodeUnit {
             let oldUtf8 = Array(text.utf8)
             let newUtf8 = Array(newText.utf8)
             var prefix = 0
@@ -218,22 +243,22 @@ final class TesseraDocumentModel {
                 suffix -= 1
             }
             let prefixStr = String(decoding: oldUtf8[..<prefix], as: UTF8.self)
-            let deletedStr = String(decoding: oldUtf8[prefix..<(oldUtf8.count - suffix)], as: UTF8.self)
+            let suffixStr = String(decoding: oldUtf8[(oldUtf8.count - suffix)...], as: UTF8.self)
             let insertedStr = String(decoding: newUtf8[prefix..<(newUtf8.count - suffix)], as: UTF8.self)
-            if let transformed = try? TesseraCoreBridge.applyUtf16Edit(
-                text: text,
-                utf16Start: prefixStr.utf16.count,
-                utf16Length: deletedStr.utf16.count,
+            if let transformed = try? TesseraCoreBridge.reconcileRangeEdit(
+                byteStart: prefix,
+                byteEnd: oldUtf8.count - suffix,
                 replacement: insertedStr,
                 eol: eol,
-                exceptions: exceptions
+                exceptions: exceptions,
+                preserveBreaks: true
             ) {
-                return applyTextAndExceptions(text: transformed.text, exceptions: transformed.exceptions)
+                return applyTextAndExceptions(
+                    text: prefixStr + transformed.text + suffixStr,
+                    exceptions: transformed.exceptions
+                )
             }
-            let normalized = newText
-                .replacingOccurrences(of: "\r\n", with: "\n")
-                .replacingOccurrences(of: "\r", with: "\n")
-            return applyTextEdit(normalized)
+            return applyTextEdit(newText.normalizedToLF)
         }
         guard !newText.utf8.elementsEqual(text.utf8) else {
             return false
@@ -250,26 +275,51 @@ final class TesseraDocumentModel {
         return true
     }
 
-    func applyUtf16RangeEdit(location: Int, length: Int, replacement: String) -> (accepted: Bool, changed: Bool) {
-        guard lossless else {
+    func applyUtf16RangeEdit(
+        location: Int,
+        length: Int,
+        replacement: String,
+        preserveBreaks: Bool = false
+    ) -> (accepted: Bool, changed: Bool) {
+        guard lossless, location >= 0, length >= 0 else {
             return (false, false)
         }
+        guard let u16Start = text.utf16.index(text.utf16.startIndex, offsetBy: location, limitedBy: text.utf16.endIndex),
+              let u16End = text.utf16.index(u16Start, offsetBy: length, limitedBy: text.utf16.endIndex),
+              let start = u16Start.samePosition(in: text),
+              let end = u16End.samePosition(in: text) else {
+            return (false, false)
+        }
+        if exceptions.isEmpty && !preserveBreaks && !replacement.containsCarriageReturnCodeUnit {
+            guard !text[start..<end].utf8.elementsEqual(replacement.utf8) else {
+                return (true, false)
+            }
+            text.replaceSubrange(start..<end, with: replacement)
+            revision &+= 1
+            return (true, true)
+        }
         do {
-            let outcome = try TesseraCoreBridge.applyUtf16Edit(
-                text: text,
-                utf16Start: location,
-                utf16Length: length,
+            let byteStart = text.utf8.distance(from: text.startIndex, to: start)
+            let byteEnd = text.utf8.distance(from: text.startIndex, to: end)
+            let outcome = try TesseraCoreBridge.reconcileRangeEdit(
+                byteStart: byteStart,
+                byteEnd: byteEnd,
                 replacement: replacement,
                 eol: eol,
-                exceptions: exceptions
+                exceptions: exceptions,
+                preserveBreaks: preserveBreaks
             )
-            let changed = !outcome.text.utf8.elementsEqual(text.utf8) || outcome.exceptions != exceptions
-            if changed {
-                text = outcome.text
+            let sliceChanged = !text[start..<end].utf8.elementsEqual(outcome.text.utf8)
+            let exceptionsChanged = outcome.exceptions != exceptions
+            if sliceChanged || exceptionsChanged {
+                if sliceChanged {
+                    text.replaceSubrange(start..<end, with: outcome.text)
+                }
                 exceptions = outcome.exceptions
                 revision &+= 1
+                return (true, true)
             }
-            return (true, changed)
+            return (true, false)
         } catch {
             return (false, false)
         }
@@ -406,7 +456,11 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
 
     @MainActor
     @discardableResult
-    func updateText(_ newText: String) -> Bool {
+    func updateText(_ newText: String, expectedLoadGeneration: UInt64? = nil) -> Bool {
+        if let expectedLoadGeneration, expectedLoadGeneration != state.currentLoadGeneration() {
+            syncFromState()
+            return false
+        }
         guard !model.isClosing, !syncIfReloaded() else {
             return false
         }
@@ -419,12 +473,22 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     }
 
     @MainActor
-    func applyUtf16Edit(location: Int, length: Int, replacement: String) -> Bool {
+    func applyUtf16Edit(
+        location: Int,
+        length: Int,
+        replacement: String,
+        preserveBreaks: Bool = false
+    ) -> Bool {
         guard !model.isClosing, !syncIfReloaded() else {
             return false
         }
         let expectedGen = model.syncedLoadGeneration
-        let outcome = model.applyUtf16RangeEdit(location: location, length: length, replacement: replacement)
+        let outcome = model.applyUtf16RangeEdit(
+            location: location,
+            length: length,
+            replacement: replacement,
+            preserveBreaks: preserveBreaks
+        )
         guard outcome.accepted else {
             return false
         }
@@ -576,13 +640,13 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     }
 
     nonisolated override func contents(forType typeName: String) throws -> Any {
-        let current = state.readSnapshot()
-        guard current.lossless else {
+        let loaded = state.readLoadedState()
+        guard loaded.snapshot.lossless else {
             throw TesseraCoreError.coreFailure(
-                "Lossy-decoded document (\(current.encoding)) cannot overwrite original bytes; save a UTF-8 copy or confirm overwrite first."
+                "Lossy-decoded document (\(loaded.snapshot.encoding)) cannot overwrite original bytes; save a UTF-8 copy or confirm overwrite first."
             )
         }
-        return current
+        return VersionedSavePayload(snapshot: loaded.snapshot, loadGeneration: loaded.generation)
     }
 
     nonisolated override func writeContents(
@@ -591,10 +655,12 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
         safelyTo url: URL,
         for saveOperation: UIDocument.SaveOperation
     ) throws {
-        let payload = (contents as? DocumentSnapshot) ?? state.readSnapshot()
-        guard payload.lossless else {
+        guard let payload = contents as? VersionedSavePayload else {
+            throw TesseraCoreError.coreFailure("Missing versioned document snapshot for save.")
+        }
+        guard payload.snapshot.lossless else {
             throw TesseraCoreError.coreFailure(
-                "Lossy-decoded document (\(payload.encoding)) cannot overwrite original bytes; save a UTF-8 copy or confirm overwrite first."
+                "Lossy-decoded document (\(payload.snapshot.encoding)) cannot overwrite original bytes; save a UTF-8 copy or confirm overwrite first."
             )
         }
 
@@ -605,18 +671,21 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
             }
         }
 
-        let existing = state.currentBinding()
-        let allowLossy = state.consumeAllowLossyOnce()
+        guard let saveCtx = state.bindingForSave(expectedLoadGeneration: payload.loadGeneration) else {
+            throw TesseraCoreError.coreFailure(
+                "Document reloaded from disk while save was pending; save aborted to preserve external changes."
+            )
+        }
         let updated = try TesseraCoreBridge.writeBound(
             url: url,
-            binding: existing,
-            text: payload.text,
-            encoding: payload.encoding,
-            eol: payload.eol,
-            exceptions: payload.exceptions,
-            allowLossy: allowLossy
+            binding: saveCtx.binding,
+            text: payload.snapshot.text,
+            encoding: payload.snapshot.encoding,
+            eol: payload.snapshot.eol,
+            exceptions: payload.snapshot.exceptions,
+            allowLossy: saveCtx.allowLossy
         )
-        state.setBinding(updated)
+        state.setBinding(updated, expectedLoadGeneration: payload.loadGeneration)
     }
 
     nonisolated override func handleError(_ error: Error, userInteractionPermitted: Bool) {

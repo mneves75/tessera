@@ -457,13 +457,87 @@ final class TesseraIOSTests: XCTestCase {
             exceptions: [],
             lossless: true
         ))
-        XCTAssertTrue(doc.applyUtf16Edit(location: 1, length: 1, replacement: "x\r\ny\rz"))
+        XCTAssertTrue(doc.applyUtf16Edit(location: 1, length: 1, replacement: "x\r\ny\rz", preserveBreaks: true))
         XCTAssertEqual(doc.model.text, "ax\ny\nzb")
-        XCTAssertFalse(doc.model.text.contains("\r"))
+        XCTAssertFalse(doc.model.text.containsCarriageReturnCodeUnit)
+
+        // CRLF-only paste (no lone CR) must be caught via code-unit detection in both paths.
+        XCTAssertTrue(doc.applyUtf16Edit(location: 0, length: 0, replacement: "p\r\nq", preserveBreaks: true))
+        XCTAssertFalse(doc.model.text.containsCarriageReturnCodeUnit)
+
+        XCTAssertTrue(doc.updateText("a\r\nb"))
+        XCTAssertEqual(doc.model.text, "a\nb")
+        XCTAssertFalse(doc.model.text.containsCarriageReturnCodeUnit)
 
         XCTAssertTrue(doc.updateText("one\r\ntwo\rthree"))
         XCTAssertEqual(doc.model.text, "one\ntwo\nthree")
-        XCTAssertFalse(doc.model.text.contains("\r"))
+        XCTAssertFalse(doc.model.text.containsCarriageReturnCodeUnit)
+    }
+
+    @MainActor
+    func testKeyboardReturnFollowsDocumentEolWithoutCreatingLfException() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("crlf.txt")
+        try Data("a\r\nb".utf8).write(to: fileURL)
+
+        let doc = TesseraBoundDocument(fileURL: fileURL)
+        try doc.read(from: fileURL)
+        doc.syncFromState()
+        XCTAssertEqual(doc.model.eol, "CRLF")
+        XCTAssertTrue(doc.model.exceptions.isEmpty)
+
+        XCTAssertTrue(doc.applyUtf16Edit(location: 2, length: 0, replacement: "\n", preserveBreaks: false))
+        XCTAssertTrue(doc.model.exceptions.isEmpty)
+        let snapshot = try doc.contents(forType: "public.plain-text")
+        try doc.writeContents(snapshot, andAttributes: nil, safelyTo: fileURL, for: .forOverwriting)
+        XCTAssertEqual(try Data(contentsOf: fileURL), Data("a\r\n\r\nb".utf8))
+    }
+
+    @MainActor
+    func testStaleSavePayloadAndPreReloadGenerationAreRejectedAfterReload() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("save-gen.txt")
+        try Data("v1\n".utf8).write(to: fileURL)
+
+        let doc = TesseraBoundDocument(fileURL: fileURL)
+        try doc.read(from: fileURL)
+        doc.syncFromState()
+        let staleGen = doc.model.syncedLoadGeneration
+        XCTAssertTrue(doc.updateText("v1-dirty\n"))
+        let stalePayload = try doc.contents(forType: "public.plain-text")
+
+        try Data("v2-external\n".utf8).write(to: fileURL)
+        try doc.read(from: fileURL)
+
+        XCTAssertThrowsError(
+            try doc.writeContents(stalePayload, andAttributes: nil, safelyTo: fileURL, for: .forOverwriting)
+        )
+        XCTAssertEqual(try Data(contentsOf: fileURL), Data("v2-external\n".utf8))
+        XCTAssertFalse(doc.updateText("stale-ime\n", expectedLoadGeneration: staleGen))
+        XCTAssertEqual(doc.model.text, "v2-external\n")
+    }
+
+    @MainActor
+    func testNormalizationCodeUnitCheckDistinguishesPrecomposedAndDecomposedUnicode() throws {
+        let doc = TesseraBoundDocument(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("norm.txt"))
+        doc.applyDecoded(DecodedDocument(
+            text: "é",
+            encoding: "UTF-8",
+            eol: "LF",
+            exceptions: [],
+            lossless: true
+        ))
+        let nfd = "e\u{0301}"
+        XCTAssertEqual(doc.model.text, nfd)
+        XCTAssertFalse(doc.model.text.utf8.elementsEqual(nfd.utf8))
+        XCTAssertTrue(doc.updateText(nfd))
+        XCTAssertTrue(doc.model.text.utf8.elementsEqual(nfd.utf8))
     }
 
     @MainActor

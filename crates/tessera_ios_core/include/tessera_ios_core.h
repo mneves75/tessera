@@ -121,17 +121,15 @@ char *tessera_ios_transform_lines_json(
     const char *exceptions_json
 );
 
-/// Applies a UTF-16 range edit against LF text, normalizing pasted `\r\n`/`\r` and updating mixed-EOL exceptions.
-/// Returns JSON `{ "ok": true, "text": ..., "exceptions": [[off, eol], ...] }` or `{ "ok": false, "error": ... }`.
-char *tessera_ios_apply_edit_json(
-    const uint8_t *text_bytes,
-    size_t text_len,
-    size_t utf16_start,
-    size_t utf16_length,
+/// Reconciles an incremental byte-range edit returning `{ "ok": true, "text": normalized_replacement, "exceptions": [[off, eol], ...] }`.
+char *tessera_ios_reconcile_range_edit_json(
+    size_t byte_start,
+    size_t byte_end,
     const uint8_t *replacement_bytes,
     size_t replacement_len,
     const char *eol,
-    const char *exceptions_json
+    const char *exceptions_json,
+    bool preserve_breaks
 );
 
 /// Computes text statistics `{ "lines": N, "words": N, "chars": N, "bytes": N }` on UTF-8 bytes.

@@ -544,63 +544,41 @@ pub struct LineTransformOutcome {
     pub exceptions: Vec<(usize, Eol)>,
 }
 
-fn utf16_range_to_byte_range(
-    text: &str,
-    utf16_start: usize,
-    utf16_len: usize,
-) -> Result<Range<usize>, String> {
-    let Some(utf16_end) = utf16_start.checked_add(utf16_len) else {
-        return Err("UTF-16 edit range overflow".to_owned());
-    };
-    let mut byte_start = (utf16_start == 0).then_some(0);
-    let mut byte_end = (utf16_end == 0).then_some(0);
-    let mut utf16_pos = 0usize;
-    for (byte_pos, ch) in text.char_indices() {
-        if byte_start.is_none() && utf16_pos == utf16_start {
-            byte_start = Some(byte_pos);
-        }
-        if byte_end.is_none() && utf16_pos == utf16_end {
-            byte_end = Some(byte_pos);
-        }
-        utf16_pos += ch.len_utf16();
-    }
-    if byte_start.is_none() && utf16_pos == utf16_start {
-        byte_start = Some(text.len());
-    }
-    if byte_end.is_none() && utf16_pos == utf16_end {
-        byte_end = Some(text.len());
-    }
-    match (byte_start, byte_end) {
-        (Some(start), Some(end)) if start <= end => Ok(start..end),
-        _ => Err(format!(
-            "UTF-16 range {utf16_start}..{utf16_end} is out of bounds or splits a surrogate pair"
-        )),
-    }
-}
-
-/// Applies an incremental UTF-16 range edit against LF `text`, normalizing any pasted `\r\n`/`\r`
-/// into `\n` while preserving untouched mixed-EOL `exceptions` across adjacent line breaks.
-pub fn apply_utf16_edit(
-    text: &str,
-    utf16_start: usize,
-    utf16_length: usize,
+/// Reconciles an incremental byte-range edit (`byte_start..byte_end` in LF bytes) returning only
+/// the normalized `replacement` slice and updated mixed-EOL `exceptions` (never allocating or
+/// copying the whole document across FFI). When `preserve_breaks` is `false` (keyboard typing /
+/// Return), newlines follow the document's configured `eol` mode; when `true` (paste), inserted
+/// `\r\n`/`\r`/`\n` breaks that differ from `eol` become exceptions via [`Applied::replacing`].
+pub fn reconcile_range_edit(
+    byte_start: usize,
+    byte_end: usize,
     replacement: &str,
     eol: &str,
     exceptions: &[(usize, Eol)],
+    preserve_breaks: bool,
 ) -> Result<LineTransformOutcome, String> {
-    let base_eol = parse_eol(eol)?;
-    let byte_range = utf16_range_to_byte_range(text, utf16_start, utf16_length)?;
-    let applied = Applied::replacing(byte_range, replacement, exceptions, base_eol);
-    let mut updated = String::with_capacity(text.len() + replacement.len());
-    let mut prev = 0usize;
-    for (range, rep) in &applied.edits {
-        updated.push_str(&text[prev..range.start]);
-        updated.push_str(rep);
-        prev = range.end;
+    if byte_start > byte_end {
+        return Err(format!("invalid byte range {byte_start}..{byte_end}"));
     }
-    updated.push_str(&text[prev..]);
+    let base_eol = parse_eol(eol)?;
+    let applied = if preserve_breaks {
+        Applied::replacing(byte_start..byte_end, replacement, exceptions, base_eol)
+    } else {
+        let lf = if replacement.contains('\r') {
+            replacement.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            replacement.to_owned()
+        };
+        Applied::of_edits(vec![(byte_start..byte_end, lf)], exceptions)
+    };
+    let normalized = applied
+        .edits
+        .into_iter()
+        .next()
+        .map(|(_, rep)| rep)
+        .unwrap_or_default();
     Ok(LineTransformOutcome {
-        text: updated,
+        text: normalized,
         exceptions: applied.exceptions,
     })
 }
@@ -971,6 +949,13 @@ pub unsafe extern "C" fn tessera_ios_write_bound_json(
         let exceptions = parse_exceptions_json(exceptions_raw).map_err(WriteFailure::Other)?;
         let encoded =
             encode_document_text(text, encoding, eol, exceptions).map_err(WriteFailure::Other)?;
+        if encoded.len() as u64 > MAX_IOS_DOCUMENT_BYTES {
+            return Err(WriteFailure::Other(format!(
+                "encoded document exceeds the {} MiB iOS limit ({} bytes)",
+                MAX_IOS_DOCUMENT_BYTES / (1024 * 1024),
+                encoded.len()
+            )));
+        }
         let path = Path::new(path_str);
 
         let existing = if binding_inout.is_null() {
@@ -1310,33 +1295,29 @@ pub unsafe extern "C" fn tessera_ios_transform_lines_json(
     }
 }
 
-/// Applies an exact UTF-16 range edit (normalizing pasted `\r\n`/`\r` and shifting mixed-EOL
-/// `exceptions`).
+/// Reconciles an incremental byte-range edit returning only `{ "ok": true, "text": normalized_replacement, "exceptions": [...] }`.
 ///
 /// # Safety
-/// When `text_len > 0` / `replacement_len > 0`, pointers must reference readable UTF-8 bytes;
+/// When `replacement_len > 0`, `replacement_bytes` must reference readable UTF-8 bytes;
 /// `eol` and optional `exceptions_json` must be valid NUL-terminated UTF-8 strings.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tessera_ios_apply_edit_json(
-    text_bytes: *const u8,
-    text_len: usize,
-    utf16_start: usize,
-    utf16_length: usize,
+pub unsafe extern "C" fn tessera_ios_reconcile_range_edit_json(
+    byte_start: usize,
+    byte_end: usize,
     replacement_bytes: *const u8,
     replacement_len: usize,
     eol: *const c_char,
     exceptions_json: *const c_char,
+    preserve_breaks: bool,
 ) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: Caller guarantees byte slices cover their respective lengths for this call.
-        let (Ok(text), Ok(replacement)) = (unsafe { bytes_to_str(text_bytes, text_len) }, unsafe {
-            bytes_to_str(replacement_bytes, replacement_len)
-        }) else {
+        // SAFETY: Caller guarantees `replacement_bytes` covers `replacement_len` bytes for this call.
+        let Ok(replacement) = (unsafe { bytes_to_str(replacement_bytes, replacement_len) }) else {
             return TransformResponse {
                 ok: false,
                 text: None,
                 exceptions: Vec::new(),
-                error: Some("invalid UTF-8 buffer".to_owned()),
+                error: Some("invalid UTF-8 replacement buffer".to_owned()),
             };
         };
         let (eol_str, exceptions) = match parse_eol_and_exceptions(eol, exceptions_json) {
@@ -1350,13 +1331,13 @@ pub unsafe extern "C" fn tessera_ios_apply_edit_json(
                 };
             }
         };
-        match apply_utf16_edit(
-            text,
-            utf16_start,
-            utf16_length,
+        match reconcile_range_edit(
+            byte_start,
+            byte_end,
             replacement,
             &eol_str,
             &exceptions,
+            preserve_breaks,
         ) {
             Ok(outcome) => TransformResponse {
                 ok: true,
@@ -1834,23 +1815,67 @@ mod tests {
     }
 
     #[test]
-    fn apply_utf16_edit_preserves_adjacent_mixed_break_and_normalizes_pasted_crlf() {
+    fn reconcile_range_edit_handles_return_vs_paste_and_adjacent_mixed_breaks() {
         // Text `"a\n\nb"` with LF default and second break marked Mac (`\r`): deleting first break
-        // must keep the Mac exception shifted onto offset 1 (`"a\rb"`).
+        // keeps the Mac exception shifted onto offset 1 (`"a\rb"`).
         let deleted_first =
-            apply_utf16_edit("a\n\nb", 1, 1, "", "LF", &[(2, Eol::Mac)]).expect("delete first");
-        assert_eq!(deleted_first.text, "a\nb");
+            reconcile_range_edit(1, 2, "", "LF", &[(2, Eol::Mac)], false).expect("delete first");
+        assert_eq!(deleted_first.text, "");
         assert_eq!(deleted_first.exceptions, vec![(1, Eol::Mac)]);
-        let encoded_first =
-            encode_document_text(&deleted_first.text, "UTF-8", "LF", deleted_first.exceptions)
-                .expect("encode first");
-        assert_eq!(encoded_first, b"a\rb");
 
-        // Pasting `"x\r\ny\rz"` replaces range without letting raw `\r` into LF `text`.
-        let pasted =
-            apply_utf16_edit("a\nb", 1, 1, "x\r\ny\rz", "LF", &[]).expect("paste mixed crlf/cr");
-        assert_eq!(pasted.text, "ax\ny\nzb");
+        // Keyboard Return (`preserve_breaks = false`) in a CRLF document inserts configured EOL
+        // without creating a stray LF exception.
+        let typed_return =
+            reconcile_range_edit(1, 1, "\n", "CRLF", &[], false).expect("return in CRLF");
+        assert_eq!(typed_return.text, "\n");
+        assert!(typed_return.exceptions.is_empty());
+
+        // Pasting `"x\r\ny\rz"` (`preserve_breaks = true`) normalizes raw CR and keeps break exceptions.
+        let pasted = reconcile_range_edit(1, 2, "x\r\ny\rz", "LF", &[], true).expect("paste mixed");
+        assert_eq!(pasted.text, "x\ny\nz");
         assert!(!pasted.text.contains('\r'));
         assert_eq!(pasted.exceptions, vec![(2, Eol::Windows), (4, Eol::Mac)]);
+    }
+
+    #[test]
+    fn write_bound_rejects_utf16_expansion_past_ios_limit() {
+        let dir = tempdir().expect("tempdir");
+        let file_path = dir.path().join("expand.txt");
+        let original = b"seed\n";
+        fs::write(&file_path, original).expect("seed");
+        let big_ascii = "a".repeat((MAX_IOS_DOCUMENT_BYTES as usize / 2) + 128);
+        let path_str = file_path.to_str().expect("utf8 path");
+        let encoding = CString::new("UTF-16 LE").expect("cstr");
+        let eol = CString::new("LF").expect("cstr");
+        let mut binding: *mut TesseraBoundFile = std::ptr::null_mut();
+        // SAFETY: Valid pointers and buffers for this FFI call.
+        let ptr = unsafe {
+            tessera_ios_write_bound_json(
+                path_str.as_ptr(),
+                path_str.len(),
+                &mut binding,
+                big_ascii.as_ptr(),
+                big_ascii.len(),
+                encoding.as_ptr(),
+                eol.as_ptr(),
+                std::ptr::null(),
+                false,
+            )
+        };
+        // SAFETY: Valid JSON C string returned by `tessera_ios_write_bound_json`.
+        let parsed: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(ptr) }.to_str().expect("utf8"))
+                .expect("json");
+        // SAFETY: Freed once.
+        unsafe { tessera_ios_string_free(ptr) };
+        assert_eq!(parsed["ok"], false);
+        assert!(
+            parsed["error"]
+                .as_str()
+                .is_some_and(|msg| msg.contains("limit")),
+            "expected write size limit error, got {parsed:?}"
+        );
+        assert!(binding.is_null());
+        assert_eq!(fs::read(&file_path).expect("read"), original);
     }
 }

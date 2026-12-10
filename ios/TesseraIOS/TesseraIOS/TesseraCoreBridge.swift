@@ -1,5 +1,34 @@
 import Foundation
 
+extension String {
+    /// Checks raw UTF-8/UTF-16 code units rather than Character graphemes because Swift treats `\r\n` as a single `Character`.
+    var containsCarriageReturnCodeUnit: Bool {
+        utf8.contains(0x0D)
+    }
+
+    /// Normalizes `\r\n` and `\r` scalars into `\n` at scalar boundaries so CRLF is never split or skipped.
+    var normalizedToLF: String {
+        guard containsCarriageReturnCodeUnit else {
+            return self
+        }
+        var out = String()
+        out.reserveCapacity(utf8.count)
+        var sawCR = false
+        for scalar in unicodeScalars {
+            if scalar.value == 0x0D {
+                out.append("\n")
+                sawCR = true
+            } else if scalar.value == 0x0A && sawCR {
+                sawCR = false
+            } else {
+                sawCR = false
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
+}
+
 struct EolException: Sendable, Equatable {
     let offset: Int
     let eol: String
@@ -440,34 +469,31 @@ enum TesseraCoreBridge {
         return try decodeTransformResult(jsonData, fallbackError: "Line transform failed.")
     }
 
-    static func applyUtf16Edit(
-        text: String,
-        utf16Start: Int,
-        utf16Length: Int,
+    static func reconcileRangeEdit(
+        byteStart: Int,
+        byteEnd: Int,
         replacement: String,
         eol: String = "LF",
-        exceptions: [EolException] = []
+        exceptions: [EolException] = [],
+        preserveBreaks: Bool = false
     ) throws -> TransformResult {
-        guard utf16Start >= 0, utf16Length >= 0 else {
-            throw TesseraCoreError.coreFailure("Invalid negative UTF-16 edit range.")
+        guard byteStart >= 0, byteEnd >= byteStart else {
+            throw TesseraCoreError.coreFailure("Invalid UTF-8 byte edit range.")
         }
         let exceptionsJson = try encodeExceptionsJson(exceptions)
-        let jsonData: Data = try withUtf8Bytes(text) { textPtr, textLen in
-            try withUtf8Bytes(replacement) { repPtr, repLen in
-                try eol.withCString { cEol in
-                    try withOptionalCString(exceptionsJson) { cExc in
-                        let cJson = tessera_ios_apply_edit_json(
-                            textPtr,
-                            textLen,
-                            utf16Start,
-                            utf16Length,
-                            repPtr,
-                            repLen,
-                            cEol,
-                            cExc
-                        )
-                        return try takeOwnedJsonData(cJson)
-                    }
+        let jsonData: Data = try withUtf8Bytes(replacement) { repPtr, repLen in
+            try eol.withCString { cEol in
+                try withOptionalCString(exceptionsJson) { cExc in
+                    let cJson = tessera_ios_reconcile_range_edit_json(
+                        byteStart,
+                        byteEnd,
+                        repPtr,
+                        repLen,
+                        cEol,
+                        cExc,
+                        preserveBreaks
+                    )
+                    return try takeOwnedJsonData(cJson)
                 }
             }
         }
