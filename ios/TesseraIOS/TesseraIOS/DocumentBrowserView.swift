@@ -3,19 +3,49 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct DocumentBrowserView: UIViewControllerRepresentable {
+    @Binding var incomingURL: URL?
+
     func makeUIViewController(context: Context) -> TesseraDocumentBrowserController {
         TesseraDocumentBrowserController(forOpening: nil)
     }
 
-    func updateUIViewController(_ uiViewController: TesseraDocumentBrowserController, context: Context) {}
+    func updateUIViewController(_ uiViewController: TesseraDocumentBrowserController, context: Context) {
+        guard let url = incomingURL else { return }
+        Task { @MainActor in
+            incomingURL = nil
+            uiViewController.openExternalURL(url)
+        }
+    }
 }
 
-final class TesseraDocumentBrowserController: UIDocumentBrowserViewController, UIDocumentBrowserViewControllerDelegate {
+final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
+    UIDocumentBrowserViewControllerDelegate,
+    UIDocumentPickerDelegate
+{
+    private var pendingConflictClose: (@MainActor () -> Void)?
+    private var pendingExportTempURL: URL?
+
     override func viewDidLoad() {
         super.viewDidLoad()
         delegate = self
         allowsDocumentCreation = true
         allowsPickingMultipleItems = false
+    }
+
+    @MainActor
+    func openExternalURL(_ url: URL) {
+        revealDocument(at: url, importIfNeeded: true) { [weak self] revealedURL, error in
+            let target = revealedURL ?? url
+            let errorMessage = error?.localizedDescription
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let errorMessage, revealedURL == nil {
+                    self.presentAlert(title: "Unable to Open Document", message: errorMessage)
+                    return
+                }
+                await self.presentDocument(at: target)
+            }
+        }
     }
 
     nonisolated func documentBrowser(
@@ -66,15 +96,31 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController, U
     ) {
         let message = error?.localizedDescription ?? "An unknown file error occurred."
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            let alert = UIAlertController(
-                title: "Unable to Open Document",
-                message: message,
-                preferredStyle: .alert
-            )
-            alert.addAction(UIAlertAction(title: "OK", style: .default))
-            self.present(alert, animated: true)
+            self?.presentAlert(title: "Unable to Open Document", message: message)
         }
+    }
+
+    nonisolated func documentPicker(
+        _ controller: UIDocumentPickerViewController,
+        didPickDocumentsAt urls: [URL]
+    ) {
+        Task { @MainActor [weak self] in
+            self?.cleanupExportTempFile()
+            let onDone = self?.pendingConflictClose
+            self?.pendingConflictClose = nil
+            onDone?()
+        }
+    }
+
+    nonisolated func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        Task { @MainActor [weak self] in
+            self?.cleanupExportTempFile()
+            self?.pendingConflictClose = nil
+        }
+    }
+
+    private struct DocumentBox: @unchecked Sendable {
+        let value: TesseraBoundDocument
     }
 
     @MainActor
@@ -83,13 +129,10 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController, U
         let opened = await document.open()
         document.syncFromState()
         guard opened else {
-            let alert = UIAlertController(
+            presentAlert(
                 title: "Open Failed",
-                message: document.model.lastError ?? "Could not read \(url.lastPathComponent).",
-                preferredStyle: .alert
+                message: document.model.lastError ?? "Could not read \(url.lastPathComponent)."
             )
-            alert.addAction(UIAlertAction(title: "OK", style: .default))
-            present(alert, animated: true)
             return
         }
 
@@ -108,19 +151,17 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController, U
         present(nav, animated: true)
     }
 
-    private struct DocumentBox: @unchecked Sendable {
-        let value: TesseraBoundDocument
-    }
-
     @MainActor
     private func closeDocument(_ box: DocumentBox) async {
         let document = box.value
         if document.hasUnsavedChanges && document.model.lossless {
             let saved = await box.value.save(to: document.fileURL, for: .forOverwriting)
             document.syncFromState()
-            guard saved else {
-                if document.model.lastError == nil {
-                    document.model.lastError = "Save refused because the file changed on disk."
+            if !saved {
+                if document.model.lastErrorWasLossy {
+                    presentLossySaveRecovery(for: box)
+                } else {
+                    presentConflictRecovery(for: box)
                 }
                 return
             }
@@ -129,11 +170,103 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController, U
         let closed = await box.value.close()
         document.syncFromState()
         guard closed else {
-            if document.model.lastError == nil {
-                document.model.lastError = "Could not close document cleanly."
-            }
+            presentConflictRecovery(for: box)
             return
         }
         dismiss(animated: true)
+    }
+
+    @MainActor
+    private func presentLossySaveRecovery(for box: DocumentBox) {
+        let document = box.value
+        let presenter = presentedViewController ?? self
+        let alert = UIAlertController(
+            title: "Characters Not Supported in \(document.model.encoding)",
+            message: document.model.lastError ?? "Some characters cannot be saved losslessly in \(document.model.encoding).",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Convert to UTF-8 & Save", style: .default) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                document.convertToUtf8()
+                await self?.closeDocument(box)
+            }
+        })
+        alert.addAction(UIAlertAction(title: "Save Anyway (Lossy)", style: .destructive) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                document.allowLossySaveOnce()
+                await self?.closeDocument(box)
+            }
+        })
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        presenter.present(alert, animated: true)
+    }
+
+    @MainActor
+    private func presentConflictRecovery(for box: DocumentBox) {
+        let document = box.value
+        let presenter = presentedViewController ?? self
+        let alert = UIAlertController(
+            title: "Unable to Overwrite Original File",
+            message: document.model.lastError ?? "The file changed on disk since it was opened.",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Save a Copy…", style: .default) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.exportCopyAndClose(box: box)
+            }
+        })
+        alert.addAction(UIAlertAction(title: "Discard Changes & Close", style: .destructive) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                document.discardChangesForClose()
+                _ = await box.value.close()
+                self?.dismiss(animated: true)
+            }
+        })
+        alert.addAction(UIAlertAction(title: "Keep Editing", style: .cancel))
+        presenter.present(alert, animated: true)
+    }
+
+    @MainActor
+    private func exportCopyAndClose(box: DocumentBox) {
+        let document = box.value
+        let baseName = document.fileURL.deletingPathExtension().lastPathComponent
+        let ext = document.fileURL.pathExtension.isEmpty ? "txt" : document.fileURL.pathExtension
+        let copyURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(baseName)-copy-\(UUID().uuidString)")
+            .appendingPathExtension(ext)
+        do {
+            try document.exportUnsavedCopy(to: copyURL, allowLossy: true)
+        } catch {
+            presentAlert(title: "Export Failed", message: error.localizedDescription)
+            return
+        }
+
+        pendingExportTempURL = copyURL
+        pendingConflictClose = { [weak self] in
+            Task { @MainActor [weak self] in
+                document.discardChangesForClose()
+                _ = await box.value.close()
+                self?.dismiss(animated: true)
+            }
+        }
+        let picker = UIDocumentPickerViewController(forExporting: [copyURL], asCopy: true)
+        picker.delegate = self
+        (presentedViewController ?? self).present(picker, animated: true)
+    }
+
+    @MainActor
+    private func cleanupExportTempFile() {
+        if let pendingExportTempURL {
+            try? FileManager.default.removeItem(at: pendingExportTempURL)
+            self.pendingExportTempURL = nil
+        }
+    }
+
+    @MainActor
+    private func presentAlert(title: String, message: String) {
+        let presenter = presentedViewController ?? self
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        presenter.present(alert, animated: true)
     }
 }

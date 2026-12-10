@@ -606,21 +606,44 @@ impl Searcher {
         options: &Options,
         selection: Range<usize>,
     ) -> Result<Vec<Range<usize>>, Error> {
+        let (hits, _) = self.find_up_to_impl(query, options, selection, None)?;
+        Ok(hits)
+    }
+
+    /// Bounded variant of [`Self::find_all`] stopping once a match past `limit` is seen,
+    /// returning `(hits, truncated)`.
+    pub fn find_up_to(
+        &mut self,
+        query: &str,
+        options: &Options,
+        selection: Range<usize>,
+        limit: usize,
+    ) -> Result<(Vec<Range<usize>>, bool), Error> {
+        self.find_up_to_impl(query, options, selection, Some(limit))
+    }
+
+    fn find_up_to_impl(
+        &mut self,
+        query: &str,
+        options: &Options,
+        selection: Range<usize>,
+        limit: Option<usize>,
+    ) -> Result<(Vec<Range<usize>>, bool), Error> {
         let range = if options.in_selection {
             selection
         } else {
             0..self.len()
         };
         let Some(query) = Query::new(query, options.mode) else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         };
         let mut hits = Vec::new();
-        match self.process_range(&query, options, range, |_, found| {
+        match self.process_range_limited(&query, options, range, limit, |_, found| {
             hits.push(found);
             Ok(0)
         }) {
-            (_, Some(error)) => Err(error),
-            (_, None) => Ok(hits),
+            (_, Some(error), _) => Err(error),
+            (_, None, truncated) => Ok((hits, truncated)),
         }
     }
 
@@ -777,8 +800,21 @@ impl Searcher {
         query: &Query,
         options: &Options,
         range: Range<usize>,
-        mut process: impl FnMut(&mut Self, Range<usize>) -> Result<isize, Error>,
+        process: impl FnMut(&mut Self, Range<usize>) -> Result<isize, Error>,
     ) -> (usize, Option<Error>) {
+        let (processed, error, _) =
+            self.process_range_limited(query, options, range, None, process);
+        (processed, error)
+    }
+
+    fn process_range_limited(
+        &mut self,
+        query: &Query,
+        options: &Options,
+        range: Range<usize>,
+        limit: Option<usize>,
+        mut process: impl FnMut(&mut Self, Range<usize>) -> Result<isize, Error>,
+    ) -> (usize, Option<Error>, bool) {
         let flags = flags(options, Operation::All);
         let (mut start, mut end) = (range.start as isize, range.end as isize);
         let mut processed = 0;
@@ -791,17 +827,20 @@ impl Searcher {
         let mut stall: Option<Stall> = None;
         let bases = Stall::draw_bases();
         if start == end {
-            return (0, None);
+            return (0, None, false);
         }
         loop {
             let found = match self.search_in_target(query, start, end, options, flags) {
                 Ok(Some(found)) => found,
                 Ok(None) => break,
-                Err(error) => return (processed, Some(error)),
+                Err(error) => return (processed, Some(error), false),
             };
             let found_end = found.end as isize;
             if found_end > end {
                 break;
+            }
+            if limit.is_some_and(|cap| processed >= cap) {
+                return (processed, None, true);
             }
             debug_assert!(found_end >= start, "a match ends before the search start");
             let stalled = found_end == start;
@@ -830,7 +869,7 @@ impl Searcher {
             let at = found.start;
             let delta = match process(self, found) {
                 Ok(delta) => delta,
-                Err(error) => return (processed, Some(error)),
+                Err(error) => return (processed, Some(error), false),
             };
             if let Some(run) = stall.as_mut().filter(|_| stalled) {
                 let next = (found_end + delta) as usize;
@@ -839,7 +878,7 @@ impl Searcher {
                     run.growing += 1;
                     if run.growing >= GROWING_STALLS {
                         processed += 1;
-                        return (processed, Some(Error::GrowthLimit(processed)));
+                        return (processed, Some(Error::GrowthLimit(processed)), false);
                     }
                 }
             }
@@ -850,7 +889,7 @@ impl Searcher {
             start = found_end + delta;
             end += delta;
         }
-        (processed, None)
+        (processed, None, false)
     }
 
     fn view(&self) -> Find<'_> {

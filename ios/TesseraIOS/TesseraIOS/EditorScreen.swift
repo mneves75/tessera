@@ -38,6 +38,7 @@ struct EditorScreen: View {
             if let errorMessage = model.lastError {
                 ErrorBanner(message: errorMessage) {
                     model.lastError = nil
+                    model.lastErrorWasLossy = false
                 }
             }
 
@@ -94,11 +95,12 @@ struct EditorScreen: View {
         }
         .sheet(isPresented: $showFindSheet) {
             FindReplaceSheet(
-                text: Binding(
-                    get: { model.text },
-                    set: { _ = document.updateText($0) }
-                ),
+                text: model.text,
+                exceptions: model.exceptions,
                 isReadOnly: isReadOnly,
+                onApplyReplace: { updatedText, updatedExceptions in
+                    _ = document.applyReplaceAll(text: updatedText, exceptions: updatedExceptions)
+                },
                 onComplete: { message in
                     statusBanner = message
                 }
@@ -114,7 +116,12 @@ struct EditorScreen: View {
                     get: { model.eol },
                     set: { _ = document.updateEol($0) }
                 ),
+                hasMixedEols: !model.exceptions.isEmpty,
                 isReadOnly: isReadOnly,
+                onNormalizeEols: {
+                    _ = document.normalizeLineEndings()
+                    statusBanner = "Normalized all line breaks to \(model.eol)."
+                },
                 onConvertToUtf8: {
                     document.convertToUtf8()
                     statusBanner = "Converted document format to lossless UTF-8."
@@ -350,8 +357,10 @@ private struct EditorGlassBar: View {
 }
 
 private struct FindReplaceSheet: View {
-    @Binding var text: String
+    let text: String
+    let exceptions: [EolException]
     let isReadOnly: Bool
+    let onApplyReplace: (String, [EolException]) -> Void
     let onComplete: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -361,6 +370,7 @@ private struct FindReplaceSheet: View {
     @State private var dotMatchesNewline = false
     @State private var matches: [RegexMatch] = []
     @State private var truncated = false
+    @State private var isRunning = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -402,10 +412,12 @@ private struct FindReplaceSheet: View {
                     Button("Count Matches") {
                         runSearch()
                     }
+                    .disabled(isRunning)
+
                     Button("Replace All Matches") {
                         runReplace()
                     }
-                    .disabled(isReadOnly)
+                    .disabled(isReadOnly || isRunning)
                 }
 
                 if !matches.isEmpty {
@@ -434,41 +446,64 @@ private struct FindReplaceSheet: View {
     }
 
     private func runSearch() {
-        do {
-            let result = try TesseraCoreBridge.regexSearch(
-                text: text,
-                pattern: pattern,
-                matchCase: matchCase,
-                dotMatchesNewline: dotMatchesNewline
-            )
-            matches = result.matches
-            truncated = result.truncated
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
+        let source = text
+        let pat = pattern
+        let mc = matchCase
+        let dot = dotMatchesNewline
+        isRunning = true
+        Task {
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try TesseraCoreBridge.regexSearch(
+                        text: source,
+                        pattern: pat,
+                        matchCase: mc,
+                        dotMatchesNewline: dot
+                    )
+                }.value
+                matches = result.matches
+                truncated = result.truncated
+                errorMessage = nil
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            isRunning = false
         }
     }
 
     private func runReplace() {
         guard !isReadOnly else { return }
-        do {
-            let result = try TesseraCoreBridge.regexReplaceAll(
-                text: text,
-                pattern: pattern,
-                replacement: replacement,
-                matchCase: matchCase,
-                dotMatchesNewline: dotMatchesNewline
-            )
-            text = result.text
-            errorMessage = nil
-            if result.truncated {
-                onComplete("Replaced \(result.count) match(es); stopped at limit.")
-            } else {
-                onComplete("Replaced \(result.count) match(es).")
+        let source = text
+        let pat = pattern
+        let rep = replacement
+        let mc = matchCase
+        let dot = dotMatchesNewline
+        let currentExceptions = exceptions
+        isRunning = true
+        Task {
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try TesseraCoreBridge.regexReplaceAll(
+                        text: source,
+                        pattern: pat,
+                        replacement: rep,
+                        matchCase: mc,
+                        dotMatchesNewline: dot,
+                        exceptions: currentExceptions
+                    )
+                }.value
+                onApplyReplace(result.text, result.exceptions)
+                errorMessage = nil
+                if result.truncated {
+                    onComplete("Replaced \(result.count) match(es); stopped at limit.")
+                } else {
+                    onComplete("Replaced \(result.count) match(es).")
+                }
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
             }
-            dismiss()
-        } catch {
-            errorMessage = error.localizedDescription
+            isRunning = false
         }
     }
 }
@@ -476,7 +511,9 @@ private struct FindReplaceSheet: View {
 private struct FormatSheet: View {
     @Binding var encoding: String
     @Binding var eol: String
+    let hasMixedEols: Bool
     let isReadOnly: Bool
+    let onNormalizeEols: () -> Void
     let onConvertToUtf8: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -518,6 +555,13 @@ private struct FormatSheet: View {
                     }
                     .pickerStyle(.segmented)
                     .disabled(isReadOnly)
+
+                    if !isReadOnly && hasMixedEols {
+                        Button("Normalize All Line Breaks to \(eol)") {
+                            onNormalizeEols()
+                            dismiss()
+                        }
+                    }
                 }
             }
             .navigationTitle("Encoding & EOL")

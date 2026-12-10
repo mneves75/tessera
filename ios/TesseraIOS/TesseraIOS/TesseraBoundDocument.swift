@@ -46,7 +46,9 @@ private final class LockedDocumentState: @unchecked Sendable {
     private let lock = NSLock()
     private var boundFile: SafeSaveBinding?
     private var snapshot = DocumentSnapshot()
+    private var allowLossyOnce = false
     private var lastError: String?
+    private var lastErrorWasLossy = false
 
     func readSnapshot() -> DocumentSnapshot {
         lock.withLock { snapshot }
@@ -55,6 +57,7 @@ private final class LockedDocumentState: @unchecked Sendable {
     func setSnapshot(_ next: DocumentSnapshot) {
         lock.withLock {
             snapshot = next
+            allowLossyOnce = false
         }
     }
 
@@ -63,7 +66,9 @@ private final class LockedDocumentState: @unchecked Sendable {
         lock.withLock {
             boundFile = result.binding
             snapshot = loaded
+            allowLossyOnce = false
             lastError = nil
+            lastErrorWasLossy = false
         }
     }
 
@@ -77,17 +82,41 @@ private final class LockedDocumentState: @unchecked Sendable {
         }
     }
 
-    func recordError(_ message: String) {
+    func requestLossySaveOnce() {
         lock.withLock {
-            lastError = message
+            allowLossyOnce = true
         }
     }
 
-    func drainError() -> String? {
+    func consumeAllowLossyOnce() -> Bool {
         lock.withLock {
-            let current = lastError
+            let value = allowLossyOnce
+            allowLossyOnce = false
+            return value
+        }
+    }
+
+    func recordError(_ error: Error) {
+        let message = error.localizedDescription
+        let isLossy: Bool
+        if case .lossyEncoding = (error as? TesseraCoreError) {
+            isLossy = true
+        } else {
+            isLossy = false
+        }
+        lock.withLock {
+            lastError = message
+            lastErrorWasLossy = isLossy
+        }
+    }
+
+    func drainError() -> (String, Bool)? {
+        lock.withLock {
+            guard let current = lastError else { return nil }
+            let wasLossy = lastErrorWasLossy
             lastError = nil
-            return current
+            lastErrorWasLossy = false
+            return (current, wasLossy)
         }
     }
 }
@@ -101,6 +130,7 @@ final class TesseraDocumentModel {
     private(set) var exceptions: [EolException]
     private(set) var lossless: Bool
     var lastError: String?
+    var lastErrorWasLossy = false
 
     init(snapshot: DocumentSnapshot = DocumentSnapshot()) {
         self.text = snapshot.text
@@ -122,7 +152,7 @@ final class TesseraDocumentModel {
 
     @discardableResult
     func applyTextEdit(_ newText: String) -> Bool {
-        guard lossless, newText != text else {
+        guard lossless, !newText.utf8.elementsEqual(text.utf8) else {
             return false
         }
         if !exceptions.isEmpty {
@@ -137,6 +167,17 @@ final class TesseraDocumentModel {
     }
 
     @discardableResult
+    func applyReplaceAll(text updatedText: String, exceptions updatedExceptions: [EolException]) -> Bool {
+        guard lossless,
+              (!updatedText.utf8.elementsEqual(text.utf8) || updatedExceptions != exceptions) else {
+            return false
+        }
+        text = updatedText
+        exceptions = updatedExceptions
+        return true
+    }
+
+    @discardableResult
     func setEncoding(_ newEncoding: String) -> Bool {
         guard lossless, newEncoding != encoding else {
             return false
@@ -147,7 +188,7 @@ final class TesseraDocumentModel {
 
     @discardableResult
     func setEol(_ newEol: String) -> Bool {
-        guard lossless, newEol != eol else {
+        guard lossless, (newEol != eol || !exceptions.isEmpty) else {
             return false
         }
         exceptions = []
@@ -159,6 +200,8 @@ final class TesseraDocumentModel {
         encoding = "UTF-8"
         exceptions = []
         lossless = true
+        lastError = nil
+        lastErrorWasLossy = false
     }
 
     func applyLoaded(_ decoded: DecodedDocument) {
@@ -168,6 +211,7 @@ final class TesseraDocumentModel {
         exceptions = decoded.exceptions
         lossless = decoded.lossless
         lastError = nil
+        lastErrorWasLossy = false
     }
 }
 
@@ -189,8 +233,9 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     @MainActor
     func syncFromState() {
         model.applyLoaded(state.readSnapshot().asDecoded)
-        if let error = state.drainError() {
+        if let (error, wasLossy) = state.drainError() {
             model.lastError = error
+            model.lastErrorWasLossy = wasLossy
         }
     }
 
@@ -204,6 +249,17 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     @discardableResult
     func updateText(_ newText: String) -> Bool {
         guard model.applyTextEdit(newText) else {
+            return false
+        }
+        state.setSnapshot(model.snapshot)
+        updateChangeCount(.done)
+        return true
+    }
+
+    @MainActor
+    @discardableResult
+    func applyReplaceAll(text: String, exceptions: [EolException]) -> Bool {
+        guard model.applyReplaceAll(text: text, exceptions: exceptions) else {
             return false
         }
         state.setSnapshot(model.snapshot)
@@ -234,10 +290,44 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     }
 
     @MainActor
+    @discardableResult
+    func normalizeLineEndings() -> Bool {
+        updateEol(model.eol)
+    }
+
+    @MainActor
     func convertToUtf8() {
         model.convertToUtf8()
         state.setSnapshot(model.snapshot)
         updateChangeCount(.done)
+    }
+
+    @MainActor
+    func allowLossySaveOnce() {
+        state.requestLossySaveOnce()
+        model.lastError = nil
+        model.lastErrorWasLossy = false
+    }
+
+    @MainActor
+    func discardChangesForClose() {
+        updateChangeCount(.cleared)
+        model.lastError = nil
+        model.lastErrorWasLossy = false
+    }
+
+    @MainActor
+    func exportUnsavedCopy(to url: URL, allowLossy: Bool) throws {
+        let current = model.snapshot
+        _ = try TesseraCoreBridge.writeBound(
+            url: url,
+            binding: nil,
+            text: current.text,
+            encoding: current.encoding,
+            eol: current.eol,
+            exceptions: current.exceptions,
+            allowLossy: allowLossy
+        )
     }
 
     nonisolated override func read(from url: URL) throws {
@@ -282,19 +372,21 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
         }
 
         let existing = state.currentBinding()
+        let allowLossy = state.consumeAllowLossyOnce()
         let updated = try TesseraCoreBridge.writeBound(
             url: url,
             binding: existing,
             text: payload.text,
             encoding: payload.encoding,
             eol: payload.eol,
-            exceptions: payload.exceptions
+            exceptions: payload.exceptions,
+            allowLossy: allowLossy
         )
         state.setBinding(updated)
     }
 
     nonisolated override func handleError(_ error: Error, userInteractionPermitted: Bool) {
-        state.recordError(error.localizedDescription)
+        state.recordError(error)
         super.handleError(error, userInteractionPermitted: userInteractionPermitted)
     }
 }

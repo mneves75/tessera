@@ -300,7 +300,17 @@ impl EgressProxy {
                         }
                         let mut client = match listener.accept() {
                             Ok((stream, _)) => stream,
-                            Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
+                            Err(err)
+                                if matches!(
+                                    err.kind(),
+                                    io::ErrorKind::WouldBlock
+                                        | io::ErrorKind::Interrupted
+                                        | io::ErrorKind::ConnectionAborted
+                                        | io::ErrorKind::ConnectionReset
+                                ) =>
+                            {
+                                continue;
+                            }
                             Err(_) => break,
                         };
                         let _ = client.set_nonblocking(false);

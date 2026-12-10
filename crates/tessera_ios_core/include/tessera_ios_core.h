@@ -51,7 +51,9 @@ uint8_t *tessera_ios_encode(
 /// Encodes and writes UTF-8 LF text atomically through `safe_save` (`write_atomically_checking_revision`
 /// when `*binding_inout != NULL`, updating `*binding_inout` in place; or `FileBinding::destination` +
 /// `write_atomically` for a new file when `*binding_inout == NULL`, storing the new binding on success).
-/// Returns JSON `{ "ok": true }` or `{ "ok": false, "error": ... }`. Caller must free with `tessera_ios_string_free`.
+/// When `allow_lossy` is false, refuses to write characters unrepresentable in `encoding` and returns
+/// `{ "ok": false, "lossyEncoding": true, "error": ... }` before touching disk.
+/// Caller must free with `tessera_ios_string_free`.
 char *tessera_ios_write_bound_json(
     const uint8_t *path_bytes,
     size_t path_len,
@@ -60,7 +62,8 @@ char *tessera_ios_write_bound_json(
     size_t text_len,
     const char *encoding,
     const char *eol,
-    const char *exceptions_json
+    const char *exceptions_json,
+    bool allow_lossy
 );
 
 /// Reconciles mixed-EOL `exceptions_json` after an ordinary edit from `old_text_bytes` to `new_text_bytes`
@@ -86,9 +89,10 @@ char *tessera_ios_regex_search_json(
     bool dot_matches_newline
 );
 
-/// Replaces Boost regex matches of `pattern_bytes` in `text_bytes` using `npp_core::search::Searcher`.
-/// Returns JSON `{ "ok": true, "text": ..., "count": N, "truncated": bool }` or `{ "ok": false, "error": ... }`.
-/// Caller must free with `tessera_ios_string_free`.
+/// Replaces Boost regex matches of `pattern_bytes` in `text_bytes` using `npp_core::search::Searcher`,
+/// reconciling `exceptions_json` over exact edit spans so untouched mixed line endings survive.
+/// Returns JSON `{ "ok": true, "text": ..., "exceptions": [[off, eol], ...], "count": N, "truncated": bool }`
+/// or `{ "ok": false, "error": ... }`. Caller must free with `tessera_ios_string_free`.
 char *tessera_ios_regex_replace_json(
     const uint8_t *text_bytes,
     size_t text_len,
@@ -96,6 +100,7 @@ char *tessera_ios_regex_replace_json(
     size_t pattern_len,
     const uint8_t *replacement_bytes,
     size_t replacement_len,
+    const char *exceptions_json,
     bool match_case,
     bool dot_matches_newline
 );
