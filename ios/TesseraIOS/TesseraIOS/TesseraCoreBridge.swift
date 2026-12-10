@@ -73,6 +73,13 @@ struct TransformResult: Sendable, Equatable {
     let exceptions: [EolException]
 }
 
+struct RangeEditResult: Sendable, Equatable {
+    let widenBefore: Int
+    let widenAfter: Int
+    let text: String
+    let exceptions: [EolException]
+}
+
 struct TextStats: Sendable, Equatable {
     let lines: Int
     let words: Int
@@ -182,6 +189,24 @@ private struct TransformEnvelope: Decodable {
     let text: String?
     let exceptions: [DecodeEnvelope.RawException]?
     let error: String?
+}
+
+private struct RangeEditEnvelope: Decodable {
+    let ok: Bool
+    let widenBefore: Int
+    let widenAfter: Int
+    let text: String?
+    let exceptions: [DecodeEnvelope.RawException]?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case widenBefore = "widen_before"
+        case widenAfter = "widen_after"
+        case text
+        case exceptions
+        case error
+    }
 }
 
 private struct StatsEnvelope: Decodable {
@@ -483,8 +508,10 @@ enum TesseraCoreBridge {
         replacement: String,
         eol: String = "LF",
         exceptions: [EolException] = [],
-        preserveBreaks: Bool = false
-    ) throws -> TransformResult {
+        preserveBreaks: Bool = false,
+        hasBreakBefore: Bool = false,
+        hasBreakAfter: Bool = false
+    ) throws -> RangeEditResult {
         guard byteStart >= 0, byteEnd >= byteStart else {
             throw TesseraCoreError.coreFailure("Invalid UTF-8 byte edit range.")
         }
@@ -499,13 +526,27 @@ enum TesseraCoreBridge {
                         repLen,
                         cEol,
                         cExc,
-                        preserveBreaks
+                        preserveBreaks,
+                        hasBreakBefore,
+                        hasBreakAfter
                     )
                     return try takeOwnedJsonData(cJson)
                 }
             }
         }
-        return try decodeTransformResult(jsonData, fallbackError: "Edit reconciliation failed.")
+        let response = try JSONDecoder().decode(RangeEditEnvelope.self, from: jsonData)
+        guard response.ok, let updated = response.text else {
+            throw TesseraCoreError.coreFailure(response.error ?? "Edit reconciliation failed.")
+        }
+        let updatedExceptions = (response.exceptions ?? []).map {
+            EolException(offset: $0.offset, eol: $0.eol)
+        }
+        return RangeEditResult(
+            widenBefore: response.widenBefore,
+            widenAfter: response.widenAfter,
+            text: updated,
+            exceptions: updatedExceptions
+        )
     }
 
     private static func decodeTransformResult(

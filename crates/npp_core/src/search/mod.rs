@@ -962,10 +962,6 @@ impl Searcher {
             if found_end > end {
                 break;
             }
-            if limit.is_some_and(|cap| processed >= cap) {
-                return (processed, None, true);
-            }
-            debug_assert!(found_end >= start, "a match ends before the search start");
             let stalled = found_end == start;
             if stalled {
                 let text = self.doc.parts();
@@ -989,6 +985,10 @@ impl Searcher {
             } else {
                 stall = None;
             }
+            if limit.is_some_and(|cap| processed >= cap) {
+                return (processed, None, true);
+            }
+            debug_assert!(found_end >= start, "a match ends before the search start");
             let at = found.start;
             let delta = match process(self, found) {
                 Ok(delta) => delta,
@@ -1224,5 +1224,31 @@ mod tests {
                 super::ReplaceBudgetError::OutputSizeLimit(3_500)
             ));
         }
+    }
+
+    #[test]
+    fn replace_up_to_breaks_cleanly_at_exact_cap_on_stall_cycle() {
+        // `a_rewrite_cycle_ends_the_loop` performs 3 replacements and then repeats state `b`
+        // via `Stall::seen_before`. Setting `max_matches = 3` must break cleanly at `seen_before`
+        // with `stopped = None` rather than eagerly flagging truncation.
+        let doc = "ab";
+        let options = super::Options {
+            mode: super::Mode::Regex,
+            wrap: true,
+            ..super::Options::default()
+        };
+        let mut searcher = super::Searcher::new(doc);
+        let outcome = searcher
+            .replace_up_to(
+                r"(?<=\K(?:(a)|b))",
+                "(?1b:a)",
+                &options,
+                0..0,
+                3,
+                usize::MAX,
+            )
+            .expect("replace succeeds");
+        assert_eq!(outcome.count, 3);
+        assert_eq!(outcome.stopped, None);
     }
 }

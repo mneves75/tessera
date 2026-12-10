@@ -34,8 +34,14 @@ targets:
         INFOPLIST_FILE: TesseraIOS/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         SWIFT_OBJC_BRIDGING_HEADER: TesseraIOS/TesseraBridgingHeader.h
-        LIBRARY_SEARCH_PATHS:
-          - $(TESSERA_IOS_LIB_DIR)
+        TESSERA_IOS_SIM_LIB_DIR: $(HOME)/Library/Developer/Tessera/cargo-target/aarch64-apple-ios-sim/release
+        TESSERA_IOS_DEVICE_LIB_DIR: $(HOME)/Library/Developer/Tessera/cargo-target/aarch64-apple-ios/release
+        LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]:
+          - $(inherited)
+          - $(TESSERA_IOS_SIM_LIB_DIR)
+        LIBRARY_SEARCH_PATHS[sdk=iphoneos*]:
+          - $(inherited)
+          - $(TESSERA_IOS_DEVICE_LIB_DIR)
         OTHER_LDFLAGS:
           - -ltessera_ios_core
           - -lc++

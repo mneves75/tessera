@@ -693,4 +693,164 @@ final class TesseraIOSTests: XCTestCase {
             .applied
         )
     }
+
+    @MainActor
+    func testReconcileCoalescesCrAndLfAcrossDelete() throws {
+        // Case 1: `"a\rb\nc\n"` infers document base EOL "CR" from the first break, with LF exceptions at 3 and 5.
+        let crFileURL = FileManager.default.temporaryDirectory.appendingPathComponent("coalesce-cr.txt")
+        let crDoc = TesseraBoundDocument(fileURL: crFileURL)
+        crDoc.applyDecoded(try TesseraCoreBridge.decode(data: Data("a\rb\nc\n".utf8)))
+        XCTAssertEqual(crDoc.model.eol, "CR")
+        XCTAssertEqual(crDoc.model.text, "a\nb\nc\n")
+        XCTAssertEqual(crDoc.model.exceptions, [EolException(offset: 3, eol: "LF"), EolException(offset: 5, eol: "LF")])
+
+        let crEdit = crDoc.applyCanvasEdit(location: 2, length: 1, replacement: "")
+        XCTAssertTrue(crEdit.accepted)
+        XCTAssertTrue(crEdit.changed)
+        XCTAssertEqual(crEdit.widenedLocation, 1)
+        XCTAssertEqual(crEdit.widenedLength, 3)
+        XCTAssertEqual(crEdit.normalizedReplacement, "\n")
+        XCTAssertTrue(crEdit.requiresExplicitTextStorageSync)
+        XCTAssertEqual(crDoc.model.text, "a\nc\n")
+        XCTAssertEqual(crDoc.model.exceptions, [EolException(offset: 1, eol: "CRLF"), EolException(offset: 3, eol: "LF")])
+        let encodedCr = try TesseraCoreBridge.encode(
+            text: crDoc.model.text,
+            encoding: crDoc.model.encoding,
+            eol: crDoc.model.eol,
+            exceptions: crDoc.model.exceptions
+        )
+        XCTAssertEqual(String(decoding: encodedCr, as: UTF8.self), "a\r\nc\n")
+
+        // Case 2: `"x\na\rb\nc\n"` infers document base EOL "LF", with a single CR exception at offset 3.
+        let lfFileURL = FileManager.default.temporaryDirectory.appendingPathComponent("coalesce-lf.txt")
+        let lfDoc = TesseraBoundDocument(fileURL: lfFileURL)
+        lfDoc.applyDecoded(try TesseraCoreBridge.decode(data: Data("x\na\rb\nc\n".utf8)))
+        XCTAssertEqual(lfDoc.model.eol, "LF")
+        XCTAssertEqual(lfDoc.model.exceptions, [EolException(offset: 3, eol: "CR")])
+
+        let lfEdit = lfDoc.applyCanvasEdit(location: 4, length: 1, replacement: "")
+        XCTAssertTrue(lfEdit.accepted)
+        XCTAssertEqual(lfEdit.widenedLocation, 3)
+        XCTAssertEqual(lfEdit.widenedLength, 3)
+        XCTAssertEqual(lfEdit.normalizedReplacement, "\n")
+        XCTAssertEqual(lfDoc.model.text, "x\na\nc\n")
+        XCTAssertEqual(lfDoc.model.exceptions, [EolException(offset: 3, eol: "CRLF")])
+        let encodedLf = try TesseraCoreBridge.encode(
+            text: lfDoc.model.text,
+            encoding: lfDoc.model.encoding,
+            eol: lfDoc.model.eol,
+            exceptions: lfDoc.model.exceptions
+        )
+        XCTAssertEqual(String(decoding: encodedLf, as: UTF8.self), "x\na\r\nc\n")
+    }
+
+    @MainActor
+    func testOrdinaryMixedEolEditRegistersExceptionRestoringUndo() throws {
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("mixed-undo.txt")
+        let doc = TesseraBoundDocument(fileURL: fileURL)
+        doc.applyDecoded(try TesseraCoreBridge.decode(data: Data("a\rb\nc\n".utf8)))
+        let gen = doc.model.syncedLoadGeneration
+
+        let representable = TesseraTextView(
+            text: doc.model.text,
+            exceptions: doc.model.exceptions,
+            revision: doc.model.revision,
+            loadGeneration: gen,
+            wrapLines: true,
+            isEditable: true,
+            onApplyCanvasEdit: { loc, len, rep, preserveBreaks, expectedGen in
+                doc.applyCanvasEdit(
+                    location: loc,
+                    length: len,
+                    replacement: rep,
+                    preserveBreaks: preserveBreaks,
+                    expectedLoadGeneration: expectedGen
+                )
+            },
+            onRestoreSnapshot: { text, exceptions, expectedGen in
+                doc.restoreSnapshot(
+                    text: text,
+                    exceptions: exceptions,
+                    expectedLoadGeneration: expectedGen
+                ) ? doc.model.revision : nil
+            },
+            onFallbackTextChange: { updated, expectedGen in
+                _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
+            }
+        )
+        let coordinator = representable.makeCoordinator()
+        let textView = UITextView()
+        textView.text = doc.model.text
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        coordinator.syncedLoadGeneration = gen
+        coordinator.syncedRevision = doc.model.revision
+        let undoManager = try XCTUnwrap(textView.undoManager)
+        undoManager.groupsByEvent = false
+        undoManager.removeAllActions()
+
+        // Edit 1: ordinary non-CR delete of "b" coalesces \r and \n into \r\n.
+        undoManager.beginUndoGrouping()
+        XCTAssertFalse(coordinator.textView(
+            textView,
+            shouldChangeTextIn: NSRange(location: 2, length: 1),
+            replacementText: ""
+        ))
+        undoManager.endUndoGrouping()
+        XCTAssertEqual(textView.text, "a\nc\n")
+        XCTAssertEqual(doc.model.text, "a\nc\n")
+        XCTAssertEqual(doc.model.exceptions, [EolException(offset: 1, eol: "CRLF"), EolException(offset: 3, eol: "LF")])
+
+        // Edit 2 before SwiftUI re-renders `parent`: inserting "z" shifts mixed-EOL exceptions without losing Edit 1's state.
+        undoManager.beginUndoGrouping()
+        XCTAssertFalse(coordinator.textView(
+            textView,
+            shouldChangeTextIn: NSRange(location: 0, length: 0),
+            replacementText: "z"
+        ))
+        undoManager.endUndoGrouping()
+        XCTAssertEqual(textView.text, "za\nc\n")
+        XCTAssertEqual(doc.model.text, "za\nc\n")
+        XCTAssertEqual(doc.model.exceptions, [EolException(offset: 2, eol: "CRLF"), EolException(offset: 4, eol: "LF")])
+
+        undoManager.undo()
+        XCTAssertEqual(textView.text, "a\nc\n")
+        XCTAssertEqual(doc.model.text, "a\nc\n")
+        XCTAssertEqual(doc.model.exceptions, [EolException(offset: 1, eol: "CRLF"), EolException(offset: 3, eol: "LF")])
+
+        undoManager.undo()
+        XCTAssertEqual(textView.text, "a\nb\nc\n")
+        XCTAssertEqual(doc.model.text, "a\nb\nc\n")
+        XCTAssertEqual(doc.model.exceptions, [EolException(offset: 3, eol: "LF"), EolException(offset: 5, eol: "LF")])
+
+        undoManager.redo()
+        XCTAssertEqual(textView.text, "a\nc\n")
+        XCTAssertEqual(doc.model.text, "a\nc\n")
+        XCTAssertEqual(doc.model.exceptions, [EolException(offset: 1, eol: "CRLF"), EolException(offset: 3, eol: "LF")])
+
+        undoManager.redo()
+        XCTAssertEqual(textView.text, "za\nc\n")
+        XCTAssertEqual(doc.model.text, "za\nc\n")
+        XCTAssertEqual(doc.model.exceptions, [EolException(offset: 2, eol: "CRLF"), EolException(offset: 4, eol: "LF")])
+    }
+
+    @MainActor
+    func testCombiningMarkScalarEditAcceptedWhileSurrogatePairRejected() {
+        let doc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("scalars.txt")
+        )
+        doc.applyDecoded(DecodedDocument(
+            text: "e\u{0301} 😀",
+            encoding: "UTF-8",
+            eol: "LF",
+            exceptions: [],
+            lossless: true
+        ))
+        // Deleting the combining acute accent (UTF-16 index 1, length 1) succeeds via unicodeScalars.
+        XCTAssertTrue(doc.applyUtf16Edit(location: 1, length: 1, replacement: ""))
+        XCTAssertEqual(doc.model.text, "e 😀")
+        // Splitting the 2-unit UTF-16 surrogate pair "😀" (index 3 inside "e 😀") must be rejected.
+        XCTAssertFalse(doc.applyUtf16Edit(location: 3, length: 1, replacement: "x"))
+        XCTAssertEqual(doc.model.text, "e 😀")
+    }
 }

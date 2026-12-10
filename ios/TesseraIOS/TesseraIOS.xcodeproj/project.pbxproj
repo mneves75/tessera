@@ -261,8 +261,13 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				LIBRARY_SEARCH_PATHS = (
-					"$(TESSERA_IOS_LIB_DIR)",
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"$(TESSERA_IOS_DEVICE_LIB_DIR)",
+				);
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = (
+					"$(inherited)",
+					"$(TESSERA_IOS_SIM_LIB_DIR)",
 				);
 				OTHER_LDFLAGS = (
 					"-ltessera_ios_core",
@@ -274,6 +279,8 @@
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = TesseraIOS/TesseraBridgingHeader.h;
 				TARGETED_DEVICE_FAMILY = "1,2";
+				TESSERA_IOS_DEVICE_LIB_DIR = "$(HOME)/Library/Developer/Tessera/cargo-target/aarch64-apple-ios/release";
+				TESSERA_IOS_SIM_LIB_DIR = "$(HOME)/Library/Developer/Tessera/cargo-target/aarch64-apple-ios-sim/release";
 			};
 			name = Release;
 		};
@@ -289,8 +296,13 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				LIBRARY_SEARCH_PATHS = (
-					"$(TESSERA_IOS_LIB_DIR)",
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"$(TESSERA_IOS_DEVICE_LIB_DIR)",
+				);
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = (
+					"$(inherited)",
+					"$(TESSERA_IOS_SIM_LIB_DIR)",
 				);
 				OTHER_LDFLAGS = (
 					"-ltessera_ios_core",
@@ -302,6 +314,8 @@
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = TesseraIOS/TesseraBridgingHeader.h;
 				TARGETED_DEVICE_FAMILY = "1,2";
+				TESSERA_IOS_DEVICE_LIB_DIR = "$(HOME)/Library/Developer/Tessera/cargo-target/aarch64-apple-ios/release";
+				TESSERA_IOS_SIM_LIB_DIR = "$(HOME)/Library/Developer/Tessera/cargo-target/aarch64-apple-ios-sim/release";
 			};
 			name = Debug;
 		};

@@ -103,6 +103,18 @@ struct TransformResponse<'a> {
 }
 
 #[derive(Serialize)]
+struct RangeEditResponse<'a> {
+    ok: bool,
+    widen_before: usize,
+    widen_after: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    exceptions: Vec<(usize, &'a str)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
 struct StatsResponse {
     lines: usize,
     words: usize,
@@ -565,11 +577,36 @@ pub struct LineTransformOutcome {
     pub exceptions: Vec<(usize, Eol)>,
 }
 
-/// Reconciles an incremental byte-range edit (`byte_start..byte_end` in LF bytes) returning only
-/// the normalized `replacement` slice and updated mixed-EOL `exceptions` (never allocating or
-/// copying the whole document across FFI). When `preserve_breaks` is `false` (keyboard typing /
-/// Return), newlines follow the document's configured `eol` mode; when `true` (paste), inserted
-/// `\r\n`/`\r`/`\n` breaks that differ from `eol` become exceptions via [`Applied::replacing`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RangeEditOutcome {
+    pub widen_before: usize,
+    pub widen_after: usize,
+    pub text: String,
+    pub exceptions: Vec<(usize, Eol)>,
+}
+
+fn replace_breaks_with(segment: &str, target: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    let mut chars = segment.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            let _ = chars.next_if_eq(&'\n');
+            out.push_str(target);
+        } else if c == '\n' {
+            out.push_str(target);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Reconciles an incremental byte-range edit (`byte_start..byte_end` in LF bytes), widening across
+/// adjacent lone CR (`before`) and lone LF (`after`) breaks so edits that delete text between or
+/// type around `\r` and `\n` coalesce into `\r\n` like `npp_core::doc::view::View::apply`.
+/// When `preserve_breaks` is `false` (typing / Return), inserted breaks normalize to `eol`; when
+/// `true` (paste), pasted `\r\n`/`\r`/`\n` breaks that differ from `eol` become exceptions.
+#[allow(clippy::too_many_arguments)]
 pub fn reconcile_range_edit(
     byte_start: usize,
     byte_end: usize,
@@ -577,28 +614,66 @@ pub fn reconcile_range_edit(
     eol: &str,
     exceptions: &[(usize, Eol)],
     preserve_breaks: bool,
-) -> Result<LineTransformOutcome, String> {
+    has_break_before: bool,
+    has_break_after: bool,
+) -> Result<RangeEditOutcome, String> {
     if byte_start > byte_end {
         return Err(format!("invalid byte range {byte_start}..{byte_end}"));
     }
+    if has_break_before && byte_start == 0 {
+        return Err("has_break_before cannot be set at byte_start 0".to_owned());
+    }
     let base_eol = parse_eol(eol)?;
-    let applied = if preserve_breaks {
-        Applied::replacing(byte_start..byte_end, replacement, exceptions, base_eol)
-    } else {
-        let lf = if replacement.contains('\r') {
-            replacement.replace("\r\n", "\n").replace('\r', "\n")
-        } else {
-            replacement.to_owned()
-        };
-        Applied::of_edits(vec![(byte_start..byte_end, lf)], exceptions)
+    let exception_at = |offset: usize| -> Option<Eol> {
+        exceptions
+            .iter()
+            .find(|&&(at, _)| at == offset)
+            .map(|&(_, kind)| kind)
     };
+    let before_eol = has_break_before.then(|| exception_at(byte_start - 1).unwrap_or(base_eol));
+    let after_eol = has_break_after.then(|| exception_at(byte_end).unwrap_or(base_eol));
+    let widen_before = usize::from(before_eol == Some(Eol::Mac));
+    let widen_after = usize::from(after_eol == Some(Eol::Unix));
+
+    let effective_replacement = if preserve_breaks {
+        Cow::Borrowed(replacement)
+    } else if replacement.contains(['\r', '\n']) {
+        Cow::Owned(replace_breaks_with(replacement, base_eol.as_str()))
+    } else {
+        Cow::Borrowed(replacement)
+    };
+
+    let widened_start = byte_start - widen_before;
+    let widened_end = byte_end + widen_after;
+    let applied = if widen_before == 0 && widen_after == 0 {
+        Applied::replacing(
+            widened_start..widened_end,
+            &effective_replacement,
+            exceptions,
+            base_eol,
+        )
+    } else {
+        let mut widened =
+            String::with_capacity(widen_before + effective_replacement.len() + widen_after);
+        if widen_before == 1 {
+            widened.push('\r');
+        }
+        widened.push_str(&effective_replacement);
+        if widen_after == 1 {
+            widened.push('\n');
+        }
+        Applied::replacing(widened_start..widened_end, &widened, exceptions, base_eol)
+    };
+
     let normalized = applied
         .edits
         .into_iter()
         .next()
         .map(|(_, rep)| rep)
         .unwrap_or_default();
-    Ok(LineTransformOutcome {
+    Ok(RangeEditOutcome {
+        widen_before,
+        widen_after,
         text: normalized,
         exceptions: applied.exceptions,
     })
@@ -741,7 +816,7 @@ fn stream_line_op<'a>(
             (raw_line, brk)
         }
         "remove_empty" => {
-            if raw_line.trim().is_empty() {
+            if raw_line.bytes().all(|b| b == b' ' || b == b'\t') {
                 return;
             }
             (raw_line, brk)
@@ -1395,7 +1470,7 @@ pub unsafe extern "C" fn tessera_ios_transform_lines_json(
     }
 }
 
-/// Reconciles an incremental byte-range edit returning only `{ "ok": true, "text": normalized_replacement, "exceptions": [...] }`.
+/// Reconciles an incremental byte-range edit returning `{ "ok": true, "widen_before": N, "widen_after": N, "text": normalized_replacement, "exceptions": [...] }`.
 ///
 /// # Safety
 /// When `replacement_len > 0`, `replacement_bytes` must reference readable UTF-8 bytes;
@@ -1409,12 +1484,16 @@ pub unsafe extern "C" fn tessera_ios_reconcile_range_edit_json(
     eol: *const c_char,
     exceptions_json: *const c_char,
     preserve_breaks: bool,
+    has_break_before: bool,
+    has_break_after: bool,
 ) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: Caller guarantees `replacement_bytes` covers `replacement_len` bytes for this call.
         let Ok(replacement) = (unsafe { bytes_to_str(replacement_bytes, replacement_len) }) else {
-            return TransformResponse {
+            return RangeEditResponse {
                 ok: false,
+                widen_before: 0,
+                widen_after: 0,
                 text: None,
                 exceptions: Vec::new(),
                 error: Some("invalid UTF-8 replacement buffer".to_owned()),
@@ -1423,8 +1502,10 @@ pub unsafe extern "C" fn tessera_ios_reconcile_range_edit_json(
         let (eol_str, exceptions) = match parse_eol_and_exceptions(eol, exceptions_json) {
             Ok(pair) => pair,
             Err(error) => {
-                return TransformResponse {
+                return RangeEditResponse {
                     ok: false,
+                    widen_before: 0,
+                    widen_after: 0,
                     text: None,
                     exceptions: Vec::new(),
                     error: Some(error),
@@ -1438,15 +1519,21 @@ pub unsafe extern "C" fn tessera_ios_reconcile_range_edit_json(
             &eol_str,
             &exceptions,
             preserve_breaks,
+            has_break_before,
+            has_break_after,
         ) {
-            Ok(outcome) => TransformResponse {
+            Ok(outcome) => RangeEditResponse {
                 ok: true,
+                widen_before: outcome.widen_before,
+                widen_after: outcome.widen_after,
                 text: Some(outcome.text),
                 exceptions: format_exceptions(outcome.exceptions),
                 error: None,
             },
-            Err(error) => TransformResponse {
+            Err(error) => RangeEditResponse {
                 ok: false,
+                widen_before: 0,
+                widen_after: 0,
                 text: None,
                 exceptions: Vec::new(),
                 error: Some(error),
@@ -1456,8 +1543,10 @@ pub unsafe extern "C" fn tessera_ios_reconcile_range_edit_json(
 
     match result {
         Ok(resp) => to_c_json(&resp),
-        Err(_) => to_c_json(&TransformResponse {
+        Err(_) => to_c_json(&RangeEditResponse {
             ok: false,
+            widen_before: 0,
+            widen_after: 0,
             text: None,
             exceptions: Vec::new(),
             error: Some("internal edit panic".to_owned()),
@@ -1872,6 +1961,13 @@ mod tests {
                 .text,
             "a\nb\n"
         );
+        // Desktop predicate trims only ASCII space/tab, preserving non-breaking spaces (U+00A0).
+        assert_eq!(
+            transform_lines("a\n\u{00A0}\n \t \nb\n", "remove_empty", "UTF-8", "LF", &[])
+                .expect("preserve nbsp")
+                .text,
+            "a\n\u{00A0}\nb\n"
+        );
 
         let mixed = transform_lines(
             "a \nb\nc ",
@@ -1950,19 +2046,35 @@ mod tests {
         // Text `"a\n\nb"` with LF default and second break marked Mac (`\r`): deleting first break
         // keeps the Mac exception shifted onto offset 1 (`"a\rb"`).
         let deleted_first =
-            reconcile_range_edit(1, 2, "", "LF", &[(2, Eol::Mac)], false).expect("delete first");
+            reconcile_range_edit(1, 2, "", "LF", &[(2, Eol::Mac)], false, false, true)
+                .expect("delete first");
+        assert_eq!(deleted_first.widen_before, 0);
+        assert_eq!(deleted_first.widen_after, 0);
         assert_eq!(deleted_first.text, "");
         assert_eq!(deleted_first.exceptions, vec![(1, Eol::Mac)]);
 
+        // Text `"a\rb\nc\n"` (LF default, `(1, Mac)`): deleting `"b"` (`2..3`) sits between a
+        // lone CR (`1`) and a lone LF (`3`) and must coalesce into a single `\r\n` break.
+        let coalesced = reconcile_range_edit(2, 3, "", "LF", &[(1, Eol::Mac)], false, true, true)
+            .expect("coalesce cr + lf");
+        assert_eq!(coalesced.widen_before, 1);
+        assert_eq!(coalesced.widen_after, 1);
+        assert_eq!(coalesced.text, "\n");
+        assert_eq!(coalesced.exceptions, vec![(1, Eol::Windows)]);
+        let encoded =
+            encode_document_text("a\nc\n", "UTF-8", "LF", coalesced.exceptions).expect("encode");
+        assert_eq!(encoded, b"a\r\nc\n");
+
         // Keyboard Return (`preserve_breaks = false`) in a CRLF document inserts configured EOL
         // without creating a stray LF exception.
-        let typed_return =
-            reconcile_range_edit(1, 1, "\n", "CRLF", &[], false).expect("return in CRLF");
+        let typed_return = reconcile_range_edit(1, 1, "\n", "CRLF", &[], false, false, false)
+            .expect("return in CRLF");
         assert_eq!(typed_return.text, "\n");
         assert!(typed_return.exceptions.is_empty());
 
         // Pasting `"x\r\ny\rz"` (`preserve_breaks = true`) normalizes raw CR and keeps break exceptions.
-        let pasted = reconcile_range_edit(1, 2, "x\r\ny\rz", "LF", &[], true).expect("paste mixed");
+        let pasted = reconcile_range_edit(1, 2, "x\r\ny\rz", "LF", &[], true, false, false)
+            .expect("paste mixed");
         assert_eq!(pasted.text, "x\ny\nz");
         assert!(!pasted.text.contains('\r'));
         assert_eq!(pasted.exceptions, vec![(2, Eol::Windows), (4, Eol::Mac)]);

@@ -53,6 +53,32 @@ enum ReplaceApplyStatus: Sendable, Equatable {
     case staleRevision
 }
 
+struct CanvasEditResult: Sendable, Equatable {
+    let accepted: Bool
+    let changed: Bool
+    let widenedLocation: Int
+    let widenedLength: Int
+    let normalizedReplacement: String
+    let priorExceptions: [EolException]
+    let updatedText: String
+    let updatedExceptions: [EolException]
+    let updatedRevision: UInt64
+    let requiresExplicitTextStorageSync: Bool
+
+    static let rejected = CanvasEditResult(
+        accepted: false,
+        changed: false,
+        widenedLocation: 0,
+        widenedLength: 0,
+        normalizedReplacement: "",
+        priorExceptions: [],
+        updatedText: "",
+        updatedExceptions: [],
+        updatedRevision: 0,
+        requiresExplicitTextStorageSync: false
+    )
+}
+
 private final class WeakDocumentRef: @unchecked Sendable {
     weak var document: TesseraBoundDocument?
 
@@ -242,17 +268,23 @@ final class TesseraDocumentModel {
             ) {
                 suffix -= 1
             }
-            let prefixStr = String(decoding: oldUtf8[..<prefix], as: UTF8.self)
-            let suffixStr = String(decoding: oldUtf8[(oldUtf8.count - suffix)...], as: UTF8.self)
-            let insertedStr = String(decoding: newUtf8[prefix..<(newUtf8.count - suffix)], as: UTF8.self)
+            let endIdx = oldUtf8.count - suffix
+            let newEndIdx = newUtf8.count - suffix
+            let insertedStr = String(decoding: newUtf8[prefix..<newEndIdx], as: UTF8.self)
+            let hasBreakBefore = prefix > 0 && oldUtf8[prefix - 1] == 0x0A
+            let hasBreakAfter = endIdx < oldUtf8.count && oldUtf8[endIdx] == 0x0A
             if let transformed = try? TesseraCoreBridge.reconcileRangeEdit(
                 byteStart: prefix,
-                byteEnd: oldUtf8.count - suffix,
+                byteEnd: endIdx,
                 replacement: insertedStr,
                 eol: eol,
                 exceptions: exceptions,
-                preserveBreaks: true
+                preserveBreaks: true,
+                hasBreakBefore: hasBreakBefore,
+                hasBreakAfter: hasBreakAfter
             ) {
+                let prefixStr = String(decoding: oldUtf8[..<(prefix - transformed.widenBefore)], as: UTF8.self)
+                let suffixStr = String(decoding: oldUtf8[(endIdx + transformed.widenAfter)...], as: UTF8.self)
                 return applyTextAndExceptions(
                     text: prefixStr + transformed.text + suffixStr,
                     exceptions: transformed.exceptions
@@ -280,48 +312,109 @@ final class TesseraDocumentModel {
         length: Int,
         replacement: String,
         preserveBreaks: Bool = false
-    ) -> (accepted: Bool, changed: Bool) {
+    ) -> CanvasEditResult {
         guard lossless, location >= 0, length >= 0 else {
-            return (false, false)
+            return .rejected
         }
+        // Validate against Unicode scalars rather than extended grapheme clusters so decomposed
+        // combining marks remain editable while UTF-16 surrogate pairs are never split.
         guard let u16Start = text.utf16.index(text.utf16.startIndex, offsetBy: location, limitedBy: text.utf16.endIndex),
               let u16End = text.utf16.index(u16Start, offsetBy: length, limitedBy: text.utf16.endIndex),
-              let start = u16Start.samePosition(in: text),
-              let end = u16End.samePosition(in: text) else {
-            return (false, false)
+              let start = u16Start.samePosition(in: text.unicodeScalars),
+              let end = u16End.samePosition(in: text.unicodeScalars) else {
+            return .rejected
         }
         if exceptions.isEmpty && !preserveBreaks && !replacement.containsCarriageReturnCodeUnit {
             guard !text[start..<end].utf8.elementsEqual(replacement.utf8) else {
-                return (true, false)
+                return CanvasEditResult(
+                    accepted: true,
+                    changed: false,
+                    widenedLocation: location,
+                    widenedLength: length,
+                    normalizedReplacement: replacement,
+                    priorExceptions: exceptions,
+                    updatedText: text,
+                    updatedExceptions: exceptions,
+                    updatedRevision: revision,
+                    requiresExplicitTextStorageSync: false
+                )
             }
             text.replaceSubrange(start..<end, with: replacement)
             revision &+= 1
-            return (true, true)
+            return CanvasEditResult(
+                accepted: true,
+                changed: true,
+                widenedLocation: location,
+                widenedLength: length,
+                normalizedReplacement: replacement,
+                priorExceptions: exceptions,
+                updatedText: text,
+                updatedExceptions: exceptions,
+                updatedRevision: revision,
+                requiresExplicitTextStorageSync: false
+            )
         }
         do {
+            let priorExceptionsSnapshot = exceptions
             let byteStart = text.utf8.distance(from: text.startIndex, to: start)
             let byteEnd = text.utf8.distance(from: text.startIndex, to: end)
+            let hasBreakBefore = start > text.startIndex && text.utf8[text.utf8.index(before: start)] == 0x0A
+            let hasBreakAfter = end < text.endIndex && text.utf8[end] == 0x0A
             let outcome = try TesseraCoreBridge.reconcileRangeEdit(
                 byteStart: byteStart,
                 byteEnd: byteEnd,
                 replacement: replacement,
                 eol: eol,
-                exceptions: exceptions,
-                preserveBreaks: preserveBreaks
+                exceptions: priorExceptionsSnapshot,
+                preserveBreaks: preserveBreaks,
+                hasBreakBefore: hasBreakBefore,
+                hasBreakAfter: hasBreakAfter
             )
-            let sliceChanged = !text[start..<end].utf8.elementsEqual(outcome.text.utf8)
-            let exceptionsChanged = outcome.exceptions != exceptions
+            let widenedStart = text.utf8.index(start, offsetBy: -outcome.widenBefore)
+            let widenedEnd = text.utf8.index(end, offsetBy: outcome.widenAfter)
+            let widenedLocation = location - outcome.widenBefore
+            let widenedLength = length + outcome.widenBefore + outcome.widenAfter
+            let sliceChanged = !text[widenedStart..<widenedEnd].utf8.elementsEqual(outcome.text.utf8)
+            let exceptionsChanged = outcome.exceptions != priorExceptionsSnapshot
+            let needsExplicitSync = !priorExceptionsSnapshot.isEmpty
+                || !outcome.exceptions.isEmpty
+                || exceptionsChanged
+                || outcome.widenBefore > 0
+                || outcome.widenAfter > 0
+                || replacement.containsCarriageReturnCodeUnit
             if sliceChanged || exceptionsChanged {
                 if sliceChanged {
-                    text.replaceSubrange(start..<end, with: outcome.text)
+                    text.replaceSubrange(widenedStart..<widenedEnd, with: outcome.text)
                 }
                 exceptions = outcome.exceptions
                 revision &+= 1
-                return (true, true)
+                return CanvasEditResult(
+                    accepted: true,
+                    changed: true,
+                    widenedLocation: widenedLocation,
+                    widenedLength: widenedLength,
+                    normalizedReplacement: outcome.text,
+                    priorExceptions: priorExceptionsSnapshot,
+                    updatedText: text,
+                    updatedExceptions: exceptions,
+                    updatedRevision: revision,
+                    requiresExplicitTextStorageSync: needsExplicitSync
+                )
             }
-            return (true, false)
+            return CanvasEditResult(
+                accepted: true,
+                changed: false,
+                widenedLocation: widenedLocation,
+                widenedLength: widenedLength,
+                normalizedReplacement: outcome.text,
+                priorExceptions: priorExceptionsSnapshot,
+                updatedText: text,
+                updatedExceptions: exceptions,
+                updatedRevision: revision,
+                requiresExplicitTextStorageSync: false
+            )
         } catch {
-            return (false, false)
+            return .rejected
         }
     }
 
@@ -473,19 +566,19 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     }
 
     @MainActor
-    func applyUtf16Edit(
+    func applyCanvasEdit(
         location: Int,
         length: Int,
         replacement: String,
         preserveBreaks: Bool = false,
         expectedLoadGeneration: UInt64? = nil
-    ) -> Bool {
+    ) -> CanvasEditResult {
         if let expectedLoadGeneration, expectedLoadGeneration != state.currentLoadGeneration() {
             syncFromState()
-            return false
+            return .rejected
         }
         guard !model.isClosing, !syncIfReloaded() else {
-            return false
+            return .rejected
         }
         let expectedGen = model.syncedLoadGeneration
         let outcome = model.applyUtf16RangeEdit(
@@ -495,15 +588,32 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
             preserveBreaks: preserveBreaks
         )
         guard outcome.accepted else {
-            return false
+            return .rejected
         }
         if outcome.changed {
             guard commitSnapshotIfCurrent(expectedGen) else {
-                return false
+                return .rejected
             }
             updateChangeCount(.done)
         }
-        return true
+        return outcome
+    }
+
+    @MainActor
+    func applyUtf16Edit(
+        location: Int,
+        length: Int,
+        replacement: String,
+        preserveBreaks: Bool = false,
+        expectedLoadGeneration: UInt64? = nil
+    ) -> Bool {
+        applyCanvasEdit(
+            location: location,
+            length: length,
+            replacement: replacement,
+            preserveBreaks: preserveBreaks,
+            expectedLoadGeneration: expectedLoadGeneration
+        ).accepted
     }
 
     @MainActor

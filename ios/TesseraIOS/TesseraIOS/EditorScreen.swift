@@ -61,8 +61,8 @@ struct EditorScreen: View {
                 loadGeneration: model.syncedLoadGeneration,
                 wrapLines: wrapLines,
                 isReadOnly: isEditingDisabled,
-                onApplyUtf16Edit: { location, length, replacement, preserveBreaks, canvasGeneration in
-                    document.applyUtf16Edit(
+                onApplyCanvasEdit: { location, length, replacement, preserveBreaks, canvasGeneration in
+                    document.applyCanvasEdit(
                         location: location,
                         length: length,
                         replacement: replacement,
@@ -75,7 +75,7 @@ struct EditorScreen: View {
                         text: restoredText,
                         exceptions: restoredExceptions,
                         expectedLoadGeneration: canvasGeneration
-                    )
+                    ) ? document.model.revision : nil
                 },
                 onFallbackTextChange: { updatedText, canvasGeneration in
                     _ = document.updateText(updatedText, expectedLoadGeneration: canvasGeneration)
@@ -280,8 +280,8 @@ private struct EditorCanvas: View {
     let loadGeneration: UInt64
     let wrapLines: Bool
     let isReadOnly: Bool
-    let onApplyUtf16Edit: (Int, Int, String, Bool, UInt64) -> Bool
-    let onRestoreSnapshot: (String, [EolException], UInt64) -> Bool
+    let onApplyCanvasEdit: (Int, Int, String, Bool, UInt64) -> CanvasEditResult
+    let onRestoreSnapshot: (String, [EolException], UInt64) -> UInt64?
     let onFallbackTextChange: (String, UInt64) -> Void
 
     var body: some View {
@@ -296,7 +296,7 @@ private struct EditorCanvas: View {
                     loadGeneration: loadGeneration,
                     wrapLines: wrapLines,
                     isEditable: !isReadOnly,
-                    onApplyUtf16Edit: onApplyUtf16Edit,
+                    onApplyCanvasEdit: onApplyCanvasEdit,
                     onRestoreSnapshot: onRestoreSnapshot,
                     onFallbackTextChange: onFallbackTextChange
                 )
@@ -336,15 +336,15 @@ private final class PasteAwareTextView: UITextView {
     }
 }
 
-private struct TesseraTextView: UIViewRepresentable {
+struct TesseraTextView: UIViewRepresentable {
     let text: String
     let exceptions: [EolException]
     let revision: UInt64
     let loadGeneration: UInt64
     let wrapLines: Bool
     let isEditable: Bool
-    let onApplyUtf16Edit: (Int, Int, String, Bool, UInt64) -> Bool
-    let onRestoreSnapshot: (String, [EolException], UInt64) -> Bool
+    let onApplyCanvasEdit: (Int, Int, String, Bool, UInt64) -> CanvasEditResult
+    let onRestoreSnapshot: (String, [EolException], UInt64) -> UInt64?
     let onFallbackTextChange: (String, UInt64) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -450,40 +450,52 @@ private struct TesseraTextView: UIViewRepresentable {
             let preserveBreaks = isPaste || text.containsCarriageReturnCodeUnit
             let priorText = textView.text ?? ""
             let priorSelection = textView.selectedRange
-            let priorExceptions = parent.exceptions
-            guard parent.onApplyUtf16Edit(
+            let editOutcome = parent.onApplyCanvasEdit(
                 range.location,
                 range.length,
                 text,
                 preserveBreaks,
                 targetGeneration
-            ) else {
+            )
+            guard editOutcome.accepted else {
                 return false
             }
-            if text.containsCarriageReturnCodeUnit {
-                let normalized = text.normalizedToLF
+            if editOutcome.requiresExplicitTextStorageSync {
+                let editRange = NSRange(
+                    location: editOutcome.widenedLocation,
+                    length: editOutcome.widenedLength
+                )
+                let normalized = editOutcome.normalizedReplacement
                 let normalizedLength = (normalized as NSString).length
                 let current = priorText as NSString
-                if range.location + range.length <= textView.textStorage.length,
-                   range.location + range.length <= current.length {
-                    let replacedSubstring = current.substring(with: range)
-                    textView.textStorage.replaceCharacters(in: range, with: normalized)
-                    textView.selectedRange = NSRange(location: range.location + normalizedLength, length: 0)
-                    registerNormalizedPasteUndo(
+                if editOutcome.changed,
+                   editRange.location >= 0,
+                   editRange.location + editRange.length <= textView.textStorage.length,
+                   editRange.location + editRange.length <= current.length {
+                    let replacedSubstring = current.substring(with: editRange)
+                    let updatedSelection = NSRange(
+                        location: editRange.location + normalizedLength,
+                        length: 0
+                    )
+                    textView.textStorage.replaceCharacters(in: editRange, with: normalized)
+                    textView.selectedRange = updatedSelection
+                    let actionName = isPaste ? "Paste" : (text.isEmpty ? "Delete" : "Typing")
+                    registerSnapshotTransition(
                         on: textView,
+                        actionName: actionName,
                         targetGeneration: targetGeneration,
-                        replacedSubstring: replacedSubstring,
-                        normalizedLength: normalizedLength,
-                        restoreText: priorText,
-                        restoreExceptions: priorExceptions,
-                        restoreSelLoc: priorSelection.location,
-                        restoreSelLen: priorSelection.length,
-                        forwardRangeLoc: range.location,
-                        forwardRangeLen: range.length,
-                        forwardRawText: text
+                        editLocation: editRange.location,
+                        fromText: priorText,
+                        fromExceptions: editOutcome.priorExceptions,
+                        fromSelection: priorSelection,
+                        fromFragment: replacedSubstring,
+                        toText: editOutcome.updatedText,
+                        toExceptions: editOutcome.updatedExceptions,
+                        toSelection: updatedSelection,
+                        toFragment: normalized
                     )
                 }
-                syncedRevision = parent.revision
+                syncedRevision = editOutcome.updatedRevision
                 pendingDelegateSync = false
                 return false
             }
@@ -503,114 +515,65 @@ private struct TesseraTextView: UIViewRepresentable {
             parent.onFallbackTextChange(textView.text ?? "", syncedLoadGeneration)
         }
 
-        private func registerNormalizedPasteUndo(
+        private func registerSnapshotTransition(
             on textView: UITextView,
+            actionName: String,
             targetGeneration: UInt64,
-            replacedSubstring: String,
-            normalizedLength: Int,
-            restoreText: String,
-            restoreExceptions: [EolException],
-            restoreSelLoc: Int,
-            restoreSelLen: Int,
-            forwardRangeLoc: Int,
-            forwardRangeLen: Int,
-            forwardRawText: String
+            editLocation: Int,
+            fromText: String,
+            fromExceptions: [EolException],
+            fromSelection: NSRange,
+            fromFragment: String,
+            toText: String,
+            toExceptions: [EolException],
+            toSelection: NSRange,
+            toFragment: String
         ) {
+            let toFragLength = (toFragment as NSString).length
             textView.undoManager?.registerUndo(withTarget: self) { target in
                 MainActor.assumeIsolated {
                     guard target.syncedLoadGeneration == targetGeneration,
                           let view = target.textView,
-                          target.parent.onRestoreSnapshot(restoreText, restoreExceptions, targetGeneration) else {
-                        return
-                    }
-                    if forwardRangeLoc + normalizedLength <= view.textStorage.length {
-                        view.textStorage.replaceCharacters(
-                            in: NSRange(location: forwardRangeLoc, length: normalizedLength),
-                            with: replacedSubstring
-                        )
-                    } else {
-                        view.textStorage.replaceCharacters(
-                            in: NSRange(location: 0, length: view.textStorage.length),
-                            with: restoreText
-                        )
-                    }
-                    let maxLoc = (restoreText as NSString).length
-                    let safeLoc = min(restoreSelLoc, maxLoc)
-                    let safeLen = min(restoreSelLen, maxLoc - safeLoc)
-                    view.selectedRange = NSRange(location: safeLoc, length: safeLen)
-                    target.syncedRevision = target.parent.revision
-                    target.registerNormalizedPasteRedo(
-                        on: view,
-                        targetGeneration: targetGeneration,
-                        replacedSubstring: replacedSubstring,
-                        normalizedLength: normalizedLength,
-                        restoreText: restoreText,
-                        restoreExceptions: restoreExceptions,
-                        restoreSelLoc: restoreSelLoc,
-                        restoreSelLen: restoreSelLen,
-                        forwardRangeLoc: forwardRangeLoc,
-                        forwardRangeLen: forwardRangeLen,
-                        forwardRawText: forwardRawText
-                    )
-                }
-            }
-            textView.undoManager?.setActionName("Paste")
-        }
-
-        private func registerNormalizedPasteRedo(
-            on textView: UITextView,
-            targetGeneration: UInt64,
-            replacedSubstring: String,
-            normalizedLength: Int,
-            restoreText: String,
-            restoreExceptions: [EolException],
-            restoreSelLoc: Int,
-            restoreSelLen: Int,
-            forwardRangeLoc: Int,
-            forwardRangeLen: Int,
-            forwardRawText: String
-        ) {
-            textView.undoManager?.registerUndo(withTarget: self) { target in
-                MainActor.assumeIsolated {
-                    guard target.syncedLoadGeneration == targetGeneration,
-                          let view = target.textView,
-                          target.parent.onApplyUtf16Edit(
-                              forwardRangeLoc,
-                              forwardRangeLen,
-                              forwardRawText,
-                              true,
+                          let restoredRevision = target.parent.onRestoreSnapshot(
+                              fromText,
+                              fromExceptions,
                               targetGeneration
                           ) else {
                         return
                     }
-                    let normalized = forwardRawText.normalizedToLF
-                    if forwardRangeLoc + forwardRangeLen <= view.textStorage.length {
+                    if editLocation >= 0 && editLocation + toFragLength <= view.textStorage.length {
                         view.textStorage.replaceCharacters(
-                            in: NSRange(location: forwardRangeLoc, length: forwardRangeLen),
-                            with: normalized
+                            in: NSRange(location: editLocation, length: toFragLength),
+                            with: fromFragment
                         )
-                        view.selectedRange = NSRange(
-                            location: forwardRangeLoc + normalizedLength,
-                            length: 0
+                    } else {
+                        view.textStorage.replaceCharacters(
+                            in: NSRange(location: 0, length: view.textStorage.length),
+                            with: fromText
                         )
                     }
-                    target.syncedRevision = target.parent.revision
-                    target.registerNormalizedPasteUndo(
+                    let maxLoc = (fromText as NSString).length
+                    let safeLoc = max(0, min(fromSelection.location, maxLoc))
+                    let safeLen = max(0, min(fromSelection.length, maxLoc - safeLoc))
+                    view.selectedRange = NSRange(location: safeLoc, length: safeLen)
+                    target.syncedRevision = restoredRevision
+                    target.registerSnapshotTransition(
                         on: view,
+                        actionName: actionName,
                         targetGeneration: targetGeneration,
-                        replacedSubstring: replacedSubstring,
-                        normalizedLength: normalizedLength,
-                        restoreText: restoreText,
-                        restoreExceptions: restoreExceptions,
-                        restoreSelLoc: restoreSelLoc,
-                        restoreSelLen: restoreSelLen,
-                        forwardRangeLoc: forwardRangeLoc,
-                        forwardRangeLen: forwardRangeLen,
-                        forwardRawText: forwardRawText
+                        editLocation: editLocation,
+                        fromText: toText,
+                        fromExceptions: toExceptions,
+                        fromSelection: toSelection,
+                        fromFragment: toFragment,
+                        toText: fromText,
+                        toExceptions: fromExceptions,
+                        toSelection: fromSelection,
+                        toFragment: fromFragment
                     )
                 }
             }
-            textView.undoManager?.setActionName("Paste")
+            textView.undoManager?.setActionName(actionName)
         }
     }
 }

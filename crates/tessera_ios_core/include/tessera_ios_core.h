@@ -123,7 +123,7 @@ char *tessera_ios_transform_lines_json(
     const char *exceptions_json
 );
 
-/// Reconciles an incremental byte-range edit returning `{ "ok": true, "text": normalized_replacement, "exceptions": [[off, eol], ...] }`.
+/// Reconciles an incremental byte-range edit returning `{ "ok": true, "widen_before": N, "widen_after": N, "text": normalized_replacement, "exceptions": [[off, eol], ...] }`.
 char *tessera_ios_reconcile_range_edit_json(
     size_t byte_start,
     size_t byte_end,
@@ -131,7 +131,9 @@ char *tessera_ios_reconcile_range_edit_json(
     size_t replacement_len,
     const char *eol,
     const char *exceptions_json,
-    bool preserve_breaks
+    bool preserve_breaks,
+    bool has_break_before,
+    bool has_break_after
 );
 
 /// Computes text statistics `{ "lines": N, "words": N, "chars": N, "bytes": N }` on UTF-8 bytes.
