@@ -82,7 +82,7 @@ impl NodeIdentity {
     /// 32 bits are the identity, whether the caller widened it with its sign or without. Linux's
     /// is an unsigned 64-bit number, kept whole.
     pub(crate) fn from_raw(dev: u64, ino: u64) -> NodeIdentity {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         let dev = u64::from(dev as u32);
         NodeIdentity { dev, ino }
     }
@@ -2420,7 +2420,7 @@ fn open_trash(folder: &Fd, seams: &Seams<'_>) -> Result<OpenedTrash, &'static st
 
 /// Linux has no Trash this writer moves into: the freedesktop one wants an info file beside each
 /// entry. A caller names its own folder ([`trash_bound_into`]).
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 fn system_trash(
     _folder: &Fd,
     _uid: uid_t,
@@ -2432,7 +2432,7 @@ fn system_trash(
 
 /// `~/.Trash` when it is on the file's volume, else `<mount point>/.Trashes/<uid>`; `open` and
 /// `owned` are [`open_trash`]'s checks.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn system_trash(
     folder: &Fd,
     uid: uid_t,
@@ -2703,7 +2703,7 @@ pub fn rename_bound(
 /// when the name was taken by then, left in the Trash and named (`NotPutBack`). A crash at any
 /// point leaves the entry at its name or in the Trash. macOS only; elsewhere a caller names its
 /// Trash folder ([`trash_bound_into`]).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn trash_bound(path: &Path, binding: &FileBinding) -> Result<Trashed, SaveError> {
     trash_bound_with(path, binding, &mut Seams::default())
 }

@@ -14,6 +14,9 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 npp_core.workspace = true
-npp_regex = { path = "../npp_regex" }
+safe_save = { path = "../safe_save" }
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

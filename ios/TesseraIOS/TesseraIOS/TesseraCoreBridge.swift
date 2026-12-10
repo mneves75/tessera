@@ -13,6 +13,11 @@ struct DecodedDocument: Sendable, Equatable {
     let lossless: Bool
 }
 
+struct BoundReadResult: Sendable {
+    let decoded: DecodedDocument
+    let binding: SafeSaveBinding
+}
+
 struct RegexMatch: Sendable, Equatable, Identifiable {
     let utf16Start: Int
     let utf16End: Int
@@ -38,6 +43,32 @@ struct TextStats: Sendable, Equatable {
     let words: Int
     let chars: Int
     let bytes: Int
+}
+
+/// Owns an opaque `safe_save::FileBinding` (`TesseraBoundFile *`) across read and write calls.
+final class SafeSaveBinding: @unchecked Sendable {
+    private let lock = NSLock()
+    private var raw: OpaquePointer?
+
+    init(raw: OpaquePointer?) {
+        self.raw = raw
+    }
+
+    deinit {
+        lock.lock()
+        let ptr = raw
+        raw = nil
+        lock.unlock()
+        if let ptr {
+            tessera_ios_binding_free(ptr)
+        }
+    }
+
+    func withRawPointer<R>(_ body: (inout OpaquePointer?) throws -> R) rethrows -> R {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body(&raw)
+    }
 }
 
 enum TesseraCoreError: LocalizedError, Sendable {
@@ -73,6 +104,17 @@ private struct DecodeEnvelope: Decodable {
             eol = try container.decode(String.self)
         }
     }
+}
+
+private struct WriteEnvelope: Decodable {
+    let ok: Bool
+    let error: String?
+}
+
+private struct ReconcileEnvelope: Decodable {
+    let ok: Bool
+    let exceptions: [DecodeEnvelope.RawException]?
+    let error: String?
 }
 
 private struct SearchEnvelope: Decodable {
@@ -116,10 +158,19 @@ enum TesseraCoreBridge {
         "UTF-8 BOM",
         "UTF-16 LE",
         "UTF-16 BE",
+        "UTF-16 LE No BOM",
+        "UTF-16 BE No BOM",
         "Windows-1252",
     ]
 
     static let supportedEols: [String] = ["LF", "CRLF", "CR"]
+
+    static func formatPickerEncodings(including current: String) -> [String] {
+        guard !current.isEmpty, !supportedEncodings.contains(current) else {
+            return supportedEncodings
+        }
+        return supportedEncodings + [current]
+    }
 
     static func decode(data: Data) throws -> DecodedDocument {
         let jsonData: Data = try data.withUnsafeBytes { rawBuffer in
@@ -127,24 +178,131 @@ enum TesseraCoreBridge {
             let cJson = tessera_ios_decode_json(ptr, rawBuffer.count)
             return try takeOwnedJsonData(cJson)
         }
-        let response = try JSONDecoder().decode(DecodeEnvelope.self, from: jsonData)
-        guard response.ok,
-              let text = response.text,
-              let encoding = response.encoding,
-              let eol = response.eol,
-              let lossless = response.lossless else {
-            throw TesseraCoreError.coreFailure(response.error ?? "Failed to decode document.")
+        return try parseDecodedEnvelope(jsonData)
+    }
+
+    static func readBound(url: URL) throws -> BoundReadResult {
+        let path = url.path(percentEncoded: false)
+        var rawPtr: OpaquePointer?
+        let jsonData: Data = try withUtf8Bytes(path) { pathPtr, pathLen in
+            let cJson = tessera_ios_read_bound_json(pathPtr, pathLen, &rawPtr)
+            return try takeOwnedJsonData(cJson)
         }
-        let exceptions = (response.exceptions ?? []).map {
-            EolException(offset: $0.offset, eol: $0.eol)
+        let binding = SafeSaveBinding(raw: rawPtr)
+        let decoded = try parseDecodedEnvelope(jsonData)
+        return BoundReadResult(decoded: decoded, binding: binding)
+    }
+
+    static func writeBound(
+        url: URL,
+        binding: SafeSaveBinding?,
+        text: String,
+        encoding: String,
+        eol: String,
+        exceptions: [EolException] = []
+    ) throws -> SafeSaveBinding {
+        let path = url.path(percentEncoded: false)
+        let exceptionsJson = try encodeExceptionsJson(exceptions)
+
+        func invokeWrite(_ rawSlot: inout OpaquePointer?) throws -> Data {
+            try withUtf8Bytes(path) { pathPtr, pathLen in
+                try withUtf8Bytes(text) { textPtr, textLen in
+                    try encoding.withCString { cEncoding in
+                        try eol.withCString { cEol in
+                            if let exceptionsJson {
+                                return try exceptionsJson.withCString { cExc in
+                                    let cJson = tessera_ios_write_bound_json(
+                                        pathPtr,
+                                        pathLen,
+                                        &rawSlot,
+                                        textPtr,
+                                        textLen,
+                                        cEncoding,
+                                        cEol,
+                                        cExc
+                                    )
+                                    return try takeOwnedJsonData(cJson)
+                                }
+                            }
+                            let cJson = tessera_ios_write_bound_json(
+                                pathPtr,
+                                pathLen,
+                                &rawSlot,
+                                textPtr,
+                                textLen,
+                                cEncoding,
+                                cEol,
+                                nil
+                            )
+                            return try takeOwnedJsonData(cJson)
+                        }
+                    }
+                }
+            }
         }
-        return DecodedDocument(
-            text: text,
-            encoding: encoding,
-            eol: eol,
-            exceptions: exceptions,
-            lossless: lossless
-        )
+
+        let targetBinding: SafeSaveBinding
+        let jsonData: Data
+        if let binding {
+            targetBinding = binding
+            jsonData = try binding.withRawPointer { rawSlot in
+                try invokeWrite(&rawSlot)
+            }
+        } else {
+            var newRaw: OpaquePointer?
+            jsonData = try invokeWrite(&newRaw)
+            targetBinding = SafeSaveBinding(raw: newRaw)
+        }
+
+        let response = try JSONDecoder().decode(WriteEnvelope.self, from: jsonData)
+        guard response.ok else {
+            throw TesseraCoreError.coreFailure(
+                response.error ?? "Failed to write bound document."
+            )
+        }
+        return targetBinding
+    }
+
+    static func reconcileExceptions(
+        from oldText: String,
+        to newText: String,
+        exceptions: [EolException]
+    ) throws -> [EolException] {
+        guard !exceptions.isEmpty, oldText != newText else {
+            return exceptions
+        }
+        let exceptionsJson = try encodeExceptionsJson(exceptions)
+        let jsonData: Data = try withUtf8Bytes(oldText) { oldPtr, oldLen in
+            try withUtf8Bytes(newText) { newPtr, newLen in
+                if let exceptionsJson {
+                    return try exceptionsJson.withCString { cExc in
+                        let cJson = tessera_ios_reconcile_exceptions_json(
+                            oldPtr,
+                            oldLen,
+                            newPtr,
+                            newLen,
+                            cExc
+                        )
+                        return try takeOwnedJsonData(cJson)
+                    }
+                }
+                let cJson = tessera_ios_reconcile_exceptions_json(
+                    oldPtr,
+                    oldLen,
+                    newPtr,
+                    newLen,
+                    nil
+                )
+                return try takeOwnedJsonData(cJson)
+            }
+        }
+        let response = try JSONDecoder().decode(ReconcileEnvelope.self, from: jsonData)
+        guard response.ok else {
+            throw TesseraCoreError.coreFailure(
+                response.error ?? "Failed to reconcile line endings."
+            )
+        }
+        return (response.exceptions ?? []).map { EolException(offset: $0.offset, eol: $0.eol) }
     }
 
     static func encode(
@@ -153,14 +311,7 @@ enum TesseraCoreBridge {
         eol: String,
         exceptions: [EolException] = []
     ) throws -> Data {
-        let exceptionsJson: String?
-        if exceptions.isEmpty {
-            exceptionsJson = nil
-        } else {
-            let payload: [[Any]] = exceptions.map { [$0.offset, $0.eol] }
-            let data = try JSONSerialization.data(withJSONObject: payload)
-            exceptionsJson = String(data: data, encoding: .utf8)
-        }
+        let exceptionsJson = try encodeExceptionsJson(exceptions)
 
         var outLen: Int = 0
         let ptr: UnsafeMutablePointer<UInt8>? = withUtf8Bytes(text) { textPtr, textLen in
@@ -278,6 +429,36 @@ enum TesseraCoreBridge {
             chars: parsed.chars,
             bytes: parsed.bytes
         )
+    }
+
+    private static func parseDecodedEnvelope(_ jsonData: Data) throws -> DecodedDocument {
+        let response = try JSONDecoder().decode(DecodeEnvelope.self, from: jsonData)
+        guard response.ok,
+              let text = response.text,
+              let encoding = response.encoding,
+              let eol = response.eol,
+              let lossless = response.lossless else {
+            throw TesseraCoreError.coreFailure(response.error ?? "Failed to decode document.")
+        }
+        let exceptions = (response.exceptions ?? []).map {
+            EolException(offset: $0.offset, eol: $0.eol)
+        }
+        return DecodedDocument(
+            text: text,
+            encoding: encoding,
+            eol: eol,
+            exceptions: exceptions,
+            lossless: lossless
+        )
+    }
+
+    private static func encodeExceptionsJson(_ exceptions: [EolException]) throws -> String? {
+        guard !exceptions.isEmpty else {
+            return nil
+        }
+        let payload: [[Any]] = exceptions.map { [$0.offset, $0.eol] }
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        return String(data: data, encoding: .utf8)
     }
 
     private static func withUtf8Bytes<R>(

@@ -3189,15 +3189,6 @@ impl Documents {
         self.read_only(buffer, cx).is_some()
     }
 
-    /// Whether `buffer` carries a document-level read-only lock (lossy load or OS read-only
-    /// mode) as opposed to manual Edit › Read-Only (`Capability::Read` alone).
-    pub(crate) fn has_document_read_only(&self, buffer_id: gpui::EntityId) -> bool {
-        self.lock()
-            .documents
-            .get(&buffer_id)
-            .is_some_and(|document| document.read_only.is_some())
-    }
-
     fn current(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<(Option<Format>, bool)> {
         let snapshot = buffer.read(cx).text_snapshot();
         let state = self.lock();

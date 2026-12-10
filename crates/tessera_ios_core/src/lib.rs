@@ -1,19 +1,27 @@
 //! Panic-safe, length-delimited C ABI exposing Notepad++-compatible encoding detection/conversion
-//! (`npp_core`), Boost regular-expression search & replace (`npp_regex`), and line operations for
-//! the native SwiftUI `TesseraIOS` iOS/iPadOS application. Never depends on Zed or GPUI.
+//! (`npp_core`), Boost regular-expression search & replace (`npp_core::search::Searcher`), line
+//! operations, mixed-EOL reconciliation, and bound atomic file I/O (`safe_save`) for the native
+//! SwiftUI `TesseraIOS` iOS/iPadOS application. Never depends on Zed or GPUI.
 
 use std::borrow::Cow;
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::slice;
 
 use npp_core::codepage::CodePage;
-use npp_core::doc::{Encoding, Eol, Format, LoadOptions, UniMode, encode, load};
+use npp_core::doc::{Applied, Encoding, Eol, Format, LoadOptions, UniMode, encode, load};
+use npp_core::search::{
+    Error as SearchError, Mode as SearchMode, Options as SearchOptions, Searcher,
+};
 use npp_core::sort::{Columns, SortKind, sort_order};
-use npp_regex::{EditSource, EmptyMatch, FindFlags, SearchDocument};
+use safe_save::{FileBinding, read_bound, write_atomically, write_atomically_checking_revision};
 use serde::{Deserialize, Serialize};
 
 const MAX_REGEX_MATCHES: usize = 10_000;
+
+/// Opaque handle holding `safe_save::FileBinding` for a document opened or saved from iOS.
+pub struct TesseraBoundFile(FileBinding);
 
 #[derive(Serialize)]
 struct DecodeResponse<'a> {
@@ -27,6 +35,21 @@ struct DecodeResponse<'a> {
     exceptions: Vec<(usize, &'a str)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     lossless: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct WriteResponse {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ReconcileResponse<'a> {
+    ok: bool,
+    exceptions: Vec<(usize, &'a str)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -115,7 +138,11 @@ unsafe fn bytes_to_str<'a>(ptr: *const u8, len: usize) -> Result<&'a str, &'stat
 
 fn encoding_label(mode: UniMode, code_page: Option<CodePage>) -> String {
     if let Some(cp) = code_page {
-        return format!("cp{}", cp.number());
+        return if cp.number() == 1252 {
+            "Windows-1252".to_owned()
+        } else {
+            format!("cp{}", cp.number())
+        };
     }
     match mode {
         UniMode::Utf8 => "UTF-8 BOM".to_owned(),
@@ -247,6 +274,47 @@ fn parse_exceptions_json(raw: Option<&str>) -> Result<Vec<(usize, Eol)>, String>
     Ok(out)
 }
 
+/// Updates mixed-EOL `exceptions` across an ordinary text edit from `old_text` to `new_text` so
+/// untouched line breaks retain their original `\r\n`/`\n`/`\r` endings on save.
+pub fn reconcile_eol_exceptions(
+    old_text: &str,
+    new_text: &str,
+    exceptions: &[(usize, Eol)],
+) -> Vec<(usize, Eol)> {
+    if exceptions.is_empty() || old_text == new_text {
+        return exceptions.to_vec();
+    }
+    let old_bytes = old_text.as_bytes();
+    let new_bytes = new_text.as_bytes();
+    let mut prefix = old_bytes
+        .iter()
+        .zip(new_bytes.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while prefix > 0 && (!old_text.is_char_boundary(prefix) || !new_text.is_char_boundary(prefix)) {
+        prefix -= 1;
+    }
+
+    let max_suffix = (old_bytes.len() - prefix).min(new_bytes.len() - prefix);
+    let mut suffix = old_bytes[prefix..]
+        .iter()
+        .rev()
+        .zip(new_bytes[prefix..].iter().rev())
+        .take(max_suffix)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while suffix > 0
+        && (!old_text.is_char_boundary(old_text.len() - suffix)
+            || !new_text.is_char_boundary(new_text.len() - suffix))
+    {
+        suffix -= 1;
+    }
+
+    let edit_range = prefix..(old_text.len() - suffix);
+    let replacement = new_text[prefix..(new_text.len() - suffix)].to_owned();
+    Applied::of_edits(vec![(edit_range, replacement)], exceptions).exceptions
+}
+
 fn byte_to_utf16_offset_table(text: &str) -> Vec<usize> {
     let mut table = vec![0usize; text.len() + 1];
     let mut utf16 = 0usize;
@@ -275,6 +343,15 @@ pub struct RegexSearchOutcome {
     pub truncated: bool,
 }
 
+fn search_options(match_case: bool, dot_matches_newline: bool) -> SearchOptions {
+    SearchOptions {
+        mode: SearchMode::Regex,
+        match_case,
+        dot_matches_newline,
+        ..SearchOptions::default()
+    }
+}
+
 pub fn regex_search(
     text: &str,
     pattern: &str,
@@ -287,53 +364,27 @@ pub fn regex_search(
             truncated: false,
         });
     }
-    let mut doc = SearchDocument::new(text);
-    let flags = FindFlags {
-        match_case,
-        dot_matches_newline,
-        empty_match: EmptyMatch::NotAfterMatch,
-        allow_empty_at_start: true,
-        ..FindFlags::default()
-    };
+    let mut searcher = Searcher::new(text);
+    let ranges = searcher
+        .find_all(
+            pattern,
+            &search_options(match_case, dot_matches_newline),
+            0..0,
+        )
+        .map_err(|err| err.to_string())?;
+    let truncated = ranges.len() > MAX_REGEX_MATCHES;
     let utf16_table = byte_to_utf16_offset_table(text);
-    let total = text.len() as isize;
-    let mut cursor = 0isize;
-    let mut out = Vec::new();
-    let mut truncated = false;
-    while cursor <= total {
-        let Some(range) = doc
-            .find(pattern, cursor, total, flags)
-            .map_err(|err| format!("{err:?}"))?
-        else {
-            break;
-        };
-        if out.len() >= MAX_REGEX_MATCHES {
-            truncated = true;
-            break;
-        }
-        out.push(RegexMatchSpan {
+    let matches = ranges
+        .into_iter()
+        .take(MAX_REGEX_MATCHES)
+        .map(|range| RegexMatchSpan {
             utf16_start: utf16_table[range.start],
             utf16_end: utf16_table[range.end],
             byte_start: range.start,
             byte_end: range.end,
-        });
-        if range.start == range.end {
-            let next = text[range.end..]
-                .chars()
-                .next()
-                .map(|c| range.end + c.len_utf8());
-            match next {
-                Some(n) => cursor = n as isize,
-                None => break,
-            }
-        } else {
-            cursor = range.end as isize;
-        }
-    }
-    Ok(RegexSearchOutcome {
-        matches: out,
-        truncated,
-    })
+        })
+        .collect();
+    Ok(RegexSearchOutcome { matches, truncated })
 }
 
 pub fn regex_replace_all(
@@ -346,57 +397,21 @@ pub fn regex_replace_all(
     if pattern.is_empty() {
         return Ok((text.to_owned(), 0, false));
     }
-    let mut doc = SearchDocument::new(text);
-    let flags = FindFlags {
-        match_case,
-        dot_matches_newline,
-        empty_match: EmptyMatch::NotAfterMatch,
-        allow_empty_at_start: true,
-        ..FindFlags::default()
+    let mut searcher = Searcher::new(text);
+    let outcome = searcher
+        .replace_all(
+            pattern,
+            replacement,
+            &search_options(match_case, dot_matches_newline),
+            0..0,
+        )
+        .map_err(|err| err.to_string())?;
+    let truncated = match outcome.stopped {
+        Some(SearchError::GrowthLimit(_)) => true,
+        Some(err) => return Err(err.to_string()),
+        None => false,
     };
-    let mut cursor = 0isize;
-    let mut count = 0usize;
-    let mut truncated = false;
-    loop {
-        let total = doc.parts().len() as isize;
-        if cursor > total {
-            break;
-        }
-        let Some(range) = doc
-            .find(pattern, cursor, total, flags)
-            .map_err(|err| format!("{err:?}"))?
-        else {
-            break;
-        };
-        if count >= MAX_REGEX_MATCHES {
-            truncated = true;
-            break;
-        }
-        let formatted = doc
-            .format_all(replacement)
-            .map_err(|err| format!("{err:?}"))?;
-        let inserted_len = formatted.len();
-        doc.replace(range.clone(), &formatted, EditSource::User)
-            .map_err(|err| format!("{err:?}"))?;
-        count += 1;
-        let next_pos = range.start + inserted_len;
-        if range.is_empty() && inserted_len == 0 {
-            let after = doc.parts().slices(next_pos..doc.parts().len());
-            let advance = after
-                .0
-                .chars()
-                .next()
-                .or_else(|| after.1.chars().next())
-                .map(|c| c.len_utf8());
-            match advance {
-                Some(step) => cursor = (next_pos + step) as isize,
-                None => break,
-            }
-        } else {
-            cursor = next_pos as isize;
-        }
-    }
-    Ok((doc.text().to_owned(), count, truncated))
+    Ok((searcher.text().to_owned(), outcome.count, truncated))
 }
 
 pub fn transform_lines(text: &str, op: &str) -> Result<String, String> {
@@ -472,6 +487,19 @@ pub unsafe extern "C" fn tessera_ios_bytes_free(ptr: *mut u8, len: usize) {
 }
 
 /// # Safety
+/// `binding` must be null or a pointer produced by `tessera_ios_read_bound_json` /
+/// `tessera_ios_write_bound_json` and not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tessera_ios_binding_free(binding: *mut TesseraBoundFile) {
+    if !binding.is_null() {
+        // SAFETY: `binding` was allocated via `Box::into_raw(Box::new(...))` and is freed once.
+        unsafe {
+            drop(Box::from_raw(binding));
+        }
+    }
+}
+
+/// # Safety
 /// When `len > 0`, `bytes` must point to `len` readable bytes for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tessera_ios_decode_json(bytes: *const u8, len: usize) -> *mut c_char {
@@ -530,6 +558,101 @@ pub unsafe extern "C" fn tessera_ios_decode_json(bytes: *const u8, len: usize) -
 }
 
 /// # Safety
+/// When `path_len > 0`, `path_bytes` must point to `path_len` readable UTF-8 bytes;
+/// `out_binding` must be non-null writable storage for `TesseraBoundFile *`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tessera_ios_read_bound_json(
+    path_bytes: *const u8,
+    path_len: usize,
+    out_binding: *mut *mut TesseraBoundFile,
+) -> *mut c_char {
+    if !out_binding.is_null() {
+        // SAFETY: Caller passes writable storage for `out_binding`; initialized to null before work.
+        unsafe {
+            *out_binding = std::ptr::null_mut();
+        }
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if out_binding.is_null() {
+            return DecodeResponse {
+                ok: false,
+                text: None,
+                encoding: None,
+                eol: None,
+                exceptions: Vec::new(),
+                lossless: None,
+                error: Some("null out_binding pointer".to_owned()),
+            };
+        }
+        // SAFETY: Caller guarantees `path_bytes` covers `path_len` readable bytes for this call.
+        let Ok(path_str) = (unsafe { bytes_to_str(path_bytes, path_len) }) else {
+            return DecodeResponse {
+                ok: false,
+                text: None,
+                encoding: None,
+                eol: None,
+                exceptions: Vec::new(),
+                lossless: None,
+                error: Some("invalid UTF-8 file path".to_owned()),
+            };
+        };
+        let (bytes, binding) = match read_bound(Path::new(path_str)) {
+            Ok(pair) => pair,
+            Err(err) => {
+                return DecodeResponse {
+                    ok: false,
+                    text: None,
+                    encoding: None,
+                    eol: None,
+                    exceptions: Vec::new(),
+                    lossless: None,
+                    error: Some(err.to_string()),
+                };
+            }
+        };
+        match decode_document_bytes(&bytes) {
+            Ok(doc) => {
+                // SAFETY: `out_binding` was checked non-null; Box transfers ownership cleanly to caller.
+                unsafe {
+                    *out_binding = Box::into_raw(Box::new(TesseraBoundFile(binding)));
+                }
+                DecodeResponse {
+                    ok: true,
+                    text: Some(doc.text),
+                    encoding: Some(doc.encoding),
+                    eol: Some(doc.eol),
+                    exceptions: doc.exceptions,
+                    lossless: Some(doc.lossless),
+                    error: None,
+                }
+            }
+            Err(error) => DecodeResponse {
+                ok: false,
+                text: None,
+                encoding: None,
+                eol: None,
+                exceptions: Vec::new(),
+                lossless: None,
+                error: Some(error),
+            },
+        }
+    }));
+
+    match result {
+        Ok(resp) => to_c_json(&resp),
+        Err(_) => to_c_json(&DecodeResponse {
+            ok: false,
+            text: None,
+            encoding: None,
+            eol: None,
+            exceptions: Vec::new(),
+            lossless: None,
+            error: Some("internal bound read panic".to_owned()),
+        }),
+    }
+}
+
+/// # Safety
 /// When `text_len > 0`, `text_bytes` must point to `text_len` readable UTF-8 bytes;
 /// `encoding` and `eol` must be valid NUL-terminated UTF-8 strings; `exceptions_json` must be
 /// null or a valid NUL-terminated JSON string; `out_len` must be null or writable `usize` storage.
@@ -578,6 +701,131 @@ pub unsafe extern "C" fn tessera_ios_encode(
         }
     }
     std::ptr::null_mut()
+}
+
+/// # Safety
+/// `path_bytes`/`path_len` and `text_bytes`/`text_len` must point to readable UTF-8 bytes when non-empty;
+/// `binding_inout` must be null or writable `TesseraBoundFile *` storage whose pointee (if non-null)
+/// is exclusively borrowed for the duration of this call; `encoding`, `eol`, and optional `exceptions_json`
+/// must be valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tessera_ios_write_bound_json(
+    path_bytes: *const u8,
+    path_len: usize,
+    binding_inout: *mut *mut TesseraBoundFile,
+    text_bytes: *const u8,
+    text_len: usize,
+    encoding: *const c_char,
+    eol: *const c_char,
+    exceptions_json: *const c_char,
+) -> *mut c_char {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Caller guarantees `path_bytes` and `text_bytes` are valid for this call.
+        let path_str = unsafe { bytes_to_str(path_bytes, path_len) }.map_err(str::to_owned)?;
+        // SAFETY: Checked above.
+        let text = unsafe { bytes_to_str(text_bytes, text_len) }.map_err(str::to_owned)?;
+        let encoding = cstr_to_str(encoding).map_err(str::to_owned)?;
+        let eol = cstr_to_str(eol).map_err(str::to_owned)?;
+        let exceptions_raw = if exceptions_json.is_null() {
+            None
+        } else {
+            Some(cstr_to_str(exceptions_json).map_err(str::to_owned)?)
+        };
+        let exceptions = parse_exceptions_json(exceptions_raw)?;
+        let encoded = encode_document_text(text, encoding, eol, exceptions)?;
+        let path = Path::new(path_str);
+
+        let existing = if binding_inout.is_null() {
+            std::ptr::null_mut()
+        } else {
+            // SAFETY: Caller passes valid writable pointer storage when non-null.
+            unsafe { *binding_inout }
+        };
+
+        if !existing.is_null() {
+            // SAFETY: `*binding_inout` is valid and uniquely accessed during this FFI call.
+            let holder = unsafe { &mut *existing };
+            let saved =
+                write_atomically_checking_revision(path, &encoded, &holder.0, holder.0.revision())
+                    .map_err(|err| err.to_string())?;
+            holder.0 = saved.binding;
+        } else {
+            let dest = FileBinding::destination(path).map_err(|err| err.to_string())?;
+            let saved = write_atomically(path, &encoded, &dest).map_err(|err| err.to_string())?;
+            if !binding_inout.is_null() {
+                // SAFETY: Caller owns writable `*binding_inout` and frees via `tessera_ios_binding_free`.
+                unsafe {
+                    *binding_inout = Box::into_raw(Box::new(TesseraBoundFile(saved.binding)));
+                }
+            }
+        }
+        Ok::<(), String>(())
+    }));
+
+    match result {
+        Ok(Ok(())) => to_c_json(&WriteResponse {
+            ok: true,
+            error: None,
+        }),
+        Ok(Err(error)) => to_c_json(&WriteResponse {
+            ok: false,
+            error: Some(error),
+        }),
+        Err(_) => to_c_json(&WriteResponse {
+            ok: false,
+            error: Some("internal bound write panic".to_owned()),
+        }),
+    }
+}
+
+/// # Safety
+/// `old_text_bytes`/`old_text_len` and `new_text_bytes`/`new_text_len` must point to readable UTF-8 bytes
+/// when non-empty; `exceptions_json` must be null or a valid NUL-terminated JSON string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tessera_ios_reconcile_exceptions_json(
+    old_text_bytes: *const u8,
+    old_text_len: usize,
+    new_text_bytes: *const u8,
+    new_text_len: usize,
+    exceptions_json: *const c_char,
+) -> *mut c_char {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Caller guarantees both UTF-8 slices are valid for this call.
+        let old_text =
+            unsafe { bytes_to_str(old_text_bytes, old_text_len) }.map_err(str::to_owned)?;
+        // SAFETY: Checked above.
+        let new_text =
+            unsafe { bytes_to_str(new_text_bytes, new_text_len) }.map_err(str::to_owned)?;
+        let exceptions_raw = if exceptions_json.is_null() {
+            None
+        } else {
+            Some(cstr_to_str(exceptions_json).map_err(str::to_owned)?)
+        };
+        let exceptions = parse_exceptions_json(exceptions_raw)?;
+        let updated = reconcile_eol_exceptions(old_text, new_text, &exceptions)
+            .into_iter()
+            .map(|(offset, kind)| (offset, eol_label(Some(kind))))
+            .collect::<Vec<_>>();
+        Ok::<_, String>(updated)
+    }));
+
+    match result {
+        Ok(Ok(exceptions)) => to_c_json(&ReconcileResponse {
+            ok: true,
+            exceptions,
+            error: None,
+        }),
+        Ok(Err(error)) => to_c_json(&ReconcileResponse {
+            ok: false,
+            exceptions: Vec::new(),
+            error: Some(error),
+        }),
+        Err(_) => to_c_json(&ReconcileResponse {
+            ok: false,
+            exceptions: Vec::new(),
+            error: Some("internal exception reconcile panic".to_owned()),
+        }),
+    }
 }
 
 /// # Safety
@@ -785,6 +1033,10 @@ pub unsafe extern "C" fn tessera_ios_text_stats_json(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use tempfile::tempdir;
+
     use super::*;
 
     #[test]
@@ -808,6 +1060,15 @@ mod tests {
         assert!(!truncated_replace);
         assert_eq!(count, 2);
         assert_eq!(replaced, "a:1\0b:2");
+    }
+
+    #[test]
+    fn replace_all_stops_revisiting_zero_width_lookahead() {
+        let (replaced, count, truncated) =
+            regex_replace_all("a", "(?=a)", "x", true, false).expect("replace");
+        assert!(!truncated);
+        assert_eq!(count, 1);
+        assert_eq!(replaced, "xa");
     }
 
     #[test]
@@ -850,6 +1111,121 @@ mod tests {
         // SAFETY: `out_ptr`/`out_len` freed once here.
         unsafe { tessera_ios_bytes_free(out_ptr, out_len) };
         assert_eq!(round_tripped, raw);
+    }
+
+    #[test]
+    fn reconcile_preserves_untouched_mixed_line_endings_across_edits() {
+        let raw = b"alpha\r\nbeta\ngamma\rdelta";
+        let decoded = decode_document_bytes(raw).expect("decode");
+        assert_eq!(decoded.eol, "CRLF");
+        let initial: Vec<(usize, Eol)> = decoded
+            .exceptions
+            .iter()
+            .map(|(off, label)| (*off, parse_eol(label).expect("eol")))
+            .collect();
+        let edited = "alphaXYZ\nbeta\ngamma\ndelta";
+        let updated = reconcile_eol_exceptions(&decoded.text, edited, &initial);
+        let reencoded =
+            encode_document_text(edited, &decoded.encoding, decoded.eol, updated).expect("encode");
+        assert_eq!(reencoded, b"alphaXYZ\r\nbeta\ngamma\rdelta");
+    }
+
+    #[test]
+    fn windows_1252_uses_canonical_label() {
+        let cp1252 = CodePage::new(1252).expect("cp1252");
+        assert_eq!(
+            encoding_label(UniMode::Utf8NoBom, Some(cp1252)),
+            "Windows-1252"
+        );
+    }
+
+    #[test]
+    fn bound_read_and_write_refuse_external_replacement() {
+        let dir = tempdir().expect("tempdir");
+        let file_path = dir.path().join("doc.txt");
+        fs::write(&file_path, b"one\r\ntwo\nthree\r").expect("seed");
+        let path_str = file_path.to_str().expect("utf8 path");
+
+        let mut binding: *mut TesseraBoundFile = std::ptr::null_mut();
+        // SAFETY: `path_str` and `&mut binding` are valid for the call duration.
+        let read_ptr =
+            unsafe { tessera_ios_read_bound_json(path_str.as_ptr(), path_str.len(), &mut binding) };
+        assert!(!binding.is_null());
+        // SAFETY: `read_ptr` came from `tessera_ios_read_bound_json`.
+        let read_json: serde_json::Value = serde_json::from_str(
+            unsafe { CStr::from_ptr(read_ptr) }
+                .to_str()
+                .expect("utf8 json"),
+        )
+        .expect("json");
+        // SAFETY: Freed once.
+        unsafe { tessera_ios_string_free(read_ptr) };
+        assert_eq!(read_json["ok"], true);
+        assert_eq!(read_json["eol"], "CRLF");
+
+        let encoding = CString::new("UTF-8").expect("cstr");
+        let eol = CString::new("LF").expect("cstr");
+        let body = "updated\n";
+        // SAFETY: Valid buffers, binding, and NUL-terminated C identifiers.
+        let write_ok_ptr = unsafe {
+            tessera_ios_write_bound_json(
+                path_str.as_ptr(),
+                path_str.len(),
+                &mut binding,
+                body.as_ptr(),
+                body.len(),
+                encoding.as_ptr(),
+                eol.as_ptr(),
+                std::ptr::null(),
+            )
+        };
+        // SAFETY: Valid C string from `tessera_ios_write_bound_json`.
+        let write_ok: serde_json::Value = serde_json::from_str(
+            unsafe { CStr::from_ptr(write_ok_ptr) }
+                .to_str()
+                .expect("utf8"),
+        )
+        .expect("json");
+        // SAFETY: Freed once.
+        unsafe { tessera_ios_string_free(write_ok_ptr) };
+        assert_eq!(write_ok["ok"], true);
+        assert_eq!(fs::read(&file_path).expect("read"), b"updated\n");
+
+        // External swap replaces inode with a new file; stale binding must refuse.
+        let swap_path = dir.path().join("replacement.txt");
+        fs::write(&swap_path, b"external").expect("swap");
+        fs::rename(&swap_path, &file_path).expect("rename");
+
+        let next_body = "clobber\n";
+        // SAFETY: Valid buffers and stale `binding`.
+        let write_err_ptr = unsafe {
+            tessera_ios_write_bound_json(
+                path_str.as_ptr(),
+                path_str.len(),
+                &mut binding,
+                next_body.as_ptr(),
+                next_body.len(),
+                encoding.as_ptr(),
+                eol.as_ptr(),
+                std::ptr::null(),
+            )
+        };
+        // SAFETY: Valid C string.
+        let write_err: serde_json::Value = serde_json::from_str(
+            unsafe { CStr::from_ptr(write_err_ptr) }
+                .to_str()
+                .expect("utf8"),
+        )
+        .expect("json");
+        // SAFETY: Freed once.
+        unsafe { tessera_ios_string_free(write_err_ptr) };
+        // SAFETY: Freed once.
+        unsafe { tessera_ios_binding_free(binding) };
+        assert_eq!(write_err["ok"], false);
+        assert_eq!(
+            fs::read(&file_path).expect("external preserved"),
+            b"external"
+        );
     }
 
     #[test]

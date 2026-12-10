@@ -39,6 +39,8 @@ targets:
         OTHER_LDFLAGS:
           - -ltessera_ios_core
           - -lc++
+          - -framework
+          - CoreFoundation
         ENABLE_TESTABILITY: YES
   TesseraIOSTests:
     type: bundle.unit-test

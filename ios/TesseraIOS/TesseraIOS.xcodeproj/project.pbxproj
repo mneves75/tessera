@@ -8,9 +8,10 @@
 
 /* Begin PBXBuildFile section */
 		11C3ED8D97898AA70BD3BE60 /* TesseraCoreBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A79F4689D1F2E0789D52F1FA /* TesseraCoreBridge.swift */; };
-		13FBAF710C2160247F2C0275 /* TesseraTextDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D0243733617D3DD6EAD9622 /* TesseraTextDocument.swift */; };
 		24785604329507B961CE8AA5 /* TesseraIOSTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 833E8DB62E72141CFE9B1974 /* TesseraIOSTests.swift */; };
+		740E1DB616A185068673D7C2 /* DocumentBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6452FC3E2A6809EE16A1BB4 /* DocumentBrowserView.swift */; };
 		91789DDEBD48B70E0F245E5E /* TesseraIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64B5771F3D153DC05AF18CD1 /* TesseraIOSApp.swift */; };
+		9F1B8C50E9A1A08077FC5099 /* TesseraBoundDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A8870B059B7A9D3ED45582A /* TesseraBoundDocument.swift */; };
 		D2501A4694E1DBBBBF1603CB /* EditorScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D16E8EBDC50BF7219636B7A /* EditorScreen.swift */; };
 /* End PBXBuildFile section */
 
@@ -26,26 +27,28 @@
 
 /* Begin PBXFileReference section */
 		08FE812DAE23879190B97D0B /* TesseraIOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = TesseraIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		0D0243733617D3DD6EAD9622 /* TesseraTextDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TesseraTextDocument.swift; sourceTree = "<group>"; };
 		0D16E8EBDC50BF7219636B7A /* EditorScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorScreen.swift; sourceTree = "<group>"; };
 		448ABDBDFB5BFB4E7F3296BD /* TesseraIOSTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = TesseraIOSTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		4F43D040448479EF1D85DDB8 /* TesseraBridgingHeader.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TesseraBridgingHeader.h; sourceTree = "<group>"; };
 		57A48E3610FBF7905F4A70E5 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		64B5771F3D153DC05AF18CD1 /* TesseraIOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TesseraIOSApp.swift; sourceTree = "<group>"; };
 		833E8DB62E72141CFE9B1974 /* TesseraIOSTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TesseraIOSTests.swift; sourceTree = "<group>"; };
+		8A8870B059B7A9D3ED45582A /* TesseraBoundDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TesseraBoundDocument.swift; sourceTree = "<group>"; };
 		A79F4689D1F2E0789D52F1FA /* TesseraCoreBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TesseraCoreBridge.swift; sourceTree = "<group>"; };
+		C6452FC3E2A6809EE16A1BB4 /* DocumentBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentBrowserView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
 		523505B791A4257201035EC3 /* TesseraIOS */ = {
 			isa = PBXGroup;
 			children = (
+				C6452FC3E2A6809EE16A1BB4 /* DocumentBrowserView.swift */,
 				0D16E8EBDC50BF7219636B7A /* EditorScreen.swift */,
 				57A48E3610FBF7905F4A70E5 /* Info.plist */,
+				8A8870B059B7A9D3ED45582A /* TesseraBoundDocument.swift */,
 				4F43D040448479EF1D85DDB8 /* TesseraBridgingHeader.h */,
 				A79F4689D1F2E0789D52F1FA /* TesseraCoreBridge.swift */,
 				64B5771F3D153DC05AF18CD1 /* TesseraIOSApp.swift */,
-				0D0243733617D3DD6EAD9622 /* TesseraTextDocument.swift */,
 			);
 			path = TesseraIOS;
 			sourceTree = "<group>";
@@ -150,10 +153,11 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				740E1DB616A185068673D7C2 /* DocumentBrowserView.swift in Sources */,
 				D2501A4694E1DBBBBF1603CB /* EditorScreen.swift in Sources */,
+				9F1B8C50E9A1A08077FC5099 /* TesseraBoundDocument.swift in Sources */,
 				11C3ED8D97898AA70BD3BE60 /* TesseraCoreBridge.swift in Sources */,
 				91789DDEBD48B70E0F245E5E /* TesseraIOSApp.swift in Sources */,
-				13FBAF710C2160247F2C0275 /* TesseraTextDocument.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -263,6 +267,8 @@
 				OTHER_LDFLAGS = (
 					"-ltessera_ios_core",
 					"-lc++",
+					"-framework",
+					CoreFoundation,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.tessera.ios;
 				SDKROOT = iphoneos;
@@ -289,6 +295,8 @@
 				OTHER_LDFLAGS = (
 					"-ltessera_ios_core",
 					"-lc++",
+					"-framework",
+					CoreFoundation,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.tessera.ios;
 				SDKROOT = iphoneos;

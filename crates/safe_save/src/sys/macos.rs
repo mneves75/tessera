@@ -5,7 +5,9 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::{Fd, c_bytes, check, errno, fstat};
+#[cfg(target_os = "macos")]
+use super::{Fd, c_bytes, fstat};
+use super::{check, errno};
 
 /// A folder opened to look names up in, not to list.
 pub(crate) const O_SEARCH: c_int = libc::O_SEARCH;
@@ -173,6 +175,7 @@ const ACL_EXTENDED_DENY: u32 = 2;
 const ACL_FIRST_ENTRY: c_int = 0;
 const ACL_NEXT_ENTRY: c_int = -1;
 /// `MNT_LOCAL` / `MNT_IGNORE_OWNERSHIP` (`sys/mount.h`).
+#[cfg(target_os = "macos")]
 const MNT_LOCAL: u32 = 0x0000_1000;
 const MNT_IGNORE_OWNERSHIP: u32 = 0x0020_0000;
 
@@ -222,6 +225,7 @@ pub(crate) fn has_allow_acl(descriptor: c_int) -> Result<bool, c_int> {
 }
 
 /// macOS per-user temp directory via `confstr(_CS_DARWIN_USER_TEMP_DIR)`, ignoring `TMPDIR`.
+#[cfg(target_os = "macos")]
 pub(crate) fn darwin_user_temp_dir() -> Result<std::path::PathBuf, c_int> {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
@@ -250,6 +254,7 @@ pub(crate) fn darwin_user_temp_dir() -> Result<std::path::PathBuf, c_int> {
 /// `MNT_IGNORE_OWNERSHIP` / `noowners` and non-local mounts), is owned by the effective user (or
 /// root when `allow_root` is set), has no group/other write bits (or exact mode `0700` when
 /// `require_owner_only` is set), and carries no allow-granting extended ACL entries.
+#[cfg(target_os = "macos")]
 pub(crate) fn fd_owned_no_other_write(
     descriptor: c_int,
     require_owner_only: bool,
@@ -283,6 +288,7 @@ pub(crate) fn fd_owned_no_other_write(
 /// ancestor is owned by root or the effective user with no group/world write bits and no extended
 /// ACL, and that the leaf directory is owned by the effective user (and `0700` when
 /// `require_leaf_0700` is true) with no extended ACL.
+#[cfg(target_os = "macos")]
 pub(crate) fn verify_locked_dir_chain(
     canonical: &Path,
     require_leaf_0700: bool,

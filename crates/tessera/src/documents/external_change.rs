@@ -483,17 +483,10 @@ async fn reload(
     workspace: &gpui::WeakEntity<Workspace>,
     cx: &mut gpui::AsyncWindowContext,
 ) -> bool {
-    let Ok((reloading, version, was_manual_read_only)) = cx.update(|_, cx| {
+    let Ok((reloading, version)) = cx.update(|_, cx| {
         documents.arm_reload(buffer.entity_id());
-        let read = buffer.read(cx);
-        let version = read.version();
-        let was_manual_read_only = read.capability() == Capability::Read
-            && !documents.has_document_read_only(buffer.entity_id());
-        (
-            buffer.update(cx, |buffer, cx| buffer.reload(cx)),
-            version,
-            was_manual_read_only,
-        )
+        let version = buffer.read(cx).version();
+        (buffer.update(cx, |buffer, cx| buffer.reload(cx)), version)
     }) else {
         return false;
     };
@@ -502,13 +495,6 @@ async fn reload(
         return cx
             .update(|_, cx| buffer.read(cx).version() != version)
             .unwrap_or(false);
-    }
-    if was_manual_read_only {
-        let _ = cx.update(|_, cx| {
-            if buffer.read(cx).capability() == Capability::ReadWrite {
-                buffer.update(cx, |buffer, cx| buffer.set_capability(Capability::Read, cx));
-            }
-        });
     }
     if !to_end {
         return false;
@@ -1368,6 +1354,24 @@ mod tests {
             buffer.read_with(cx, |buffer, _| buffer.capability()),
             Capability::ReadWrite,
             "a file read-only on disk must become writable after chmod +w and reload"
+        );
+    }
+
+    #[gpui::test]
+    async fn cleared_manual_read_only_stays_writable_on_external_reload(cx: &mut TestAppContext) {
+        let open = open(&[("a.txt", "one\n")], "auto", cx).await;
+        let buffer = buffer_of(&open, &open.paths[0], cx).expect("open");
+        buffer.update(cx, |buffer, cx| buffer.set_capability(Capability::Read, cx));
+        change(&open.paths[0], "two\n");
+        buffer.update(cx, |buffer, cx| {
+            buffer.set_capability(Capability::ReadWrite, cx);
+        });
+        reactivate(&open, cx);
+        until(cx, |cx| text(&open, 0, cx) == "two\n");
+        assert_eq!(
+            buffer.read_with(cx, |buffer, _| buffer.capability()),
+            Capability::ReadWrite,
+            "clearing manual Edit > Read-Only must stay ReadWrite across external reload"
         );
     }
 }

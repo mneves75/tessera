@@ -9,16 +9,31 @@
 extern "C" {
 #endif
 
+/// Opaque `safe_save::FileBinding` captured on read or write so subsequent saves verify file identity.
+typedef struct TesseraBoundFile TesseraBoundFile;
+
 /// Frees a NUL-terminated UTF-8 JSON string returned by any `tessera_ios_*_json` function.
 void tessera_ios_string_free(char *ptr);
 
 /// Frees a byte buffer returned by `tessera_ios_encode`.
 void tessera_ios_bytes_free(uint8_t *ptr, size_t len);
 
+/// Frees an opaque `TesseraBoundFile` returned by `tessera_ios_read_bound_json` or `tessera_ios_write_bound_json`.
+void tessera_ios_binding_free(TesseraBoundFile *binding);
+
 /// Decodes raw document bytes via `npp_core::doc::load` (detecting BOM/encoding/EOL/exceptions).
 /// Returns JSON `{ "ok": true, "text": ..., "encoding": ..., "eol": ..., "exceptions": [[off, eol], ...], "lossless": ... }`
 /// or `{ "ok": false, "error": ... }`. Caller must free with `tessera_ios_string_free`.
 char *tessera_ios_decode_json(const uint8_t *bytes, size_t len);
+
+/// Reads a bound file at `path_bytes` through `safe_save::read_bound` and decodes it via `npp_core::doc::load`.
+/// On success sets `*out_binding` to a newly allocated `TesseraBoundFile *` (caller frees with
+/// `tessera_ios_binding_free`). Returns the same JSON shape as `tessera_ios_decode_json`.
+char *tessera_ios_read_bound_json(
+    const uint8_t *path_bytes,
+    size_t path_len,
+    TesseraBoundFile **out_binding
+);
 
 /// Encodes length-delimited UTF-8 LF text according to `encoding`, `eol`, and optional JSON `exceptions_json`
 /// (`NULL` or `[[offset, "LF"|"CRLF"|"CR"], ...]`). Preserves embedded U+0000 bytes cleanly.
@@ -33,6 +48,32 @@ uint8_t *tessera_ios_encode(
     size_t *out_len
 );
 
+/// Encodes and writes UTF-8 LF text atomically through `safe_save` (`write_atomically_checking_revision`
+/// when `*binding_inout != NULL`, updating `*binding_inout` in place; or `FileBinding::destination` +
+/// `write_atomically` for a new file when `*binding_inout == NULL`, storing the new binding on success).
+/// Returns JSON `{ "ok": true }` or `{ "ok": false, "error": ... }`. Caller must free with `tessera_ios_string_free`.
+char *tessera_ios_write_bound_json(
+    const uint8_t *path_bytes,
+    size_t path_len,
+    TesseraBoundFile **binding_inout,
+    const uint8_t *text_bytes,
+    size_t text_len,
+    const char *encoding,
+    const char *eol,
+    const char *exceptions_json
+);
+
+/// Reconciles mixed-EOL `exceptions_json` after an ordinary edit from `old_text_bytes` to `new_text_bytes`
+/// so untouched line breaks keep their original EOL exceptions while breaks overwritten by the edit drop.
+/// Returns JSON `{ "ok": true, "exceptions": [[off, eol], ...] }` or `{ "ok": false, "error": ... }`.
+char *tessera_ios_reconcile_exceptions_json(
+    const uint8_t *old_text_bytes,
+    size_t old_text_len,
+    const uint8_t *new_text_bytes,
+    size_t new_text_len,
+    const char *exceptions_json
+);
+
 /// Searches length-delimited UTF-8 `text_bytes` with Notepad++'s Boost regex engine (`npp_regex`).
 /// Returns JSON `{ "ok": true, "matches": [...], "truncated": bool }`
 /// or `{ "ok": false, "error": ... }`. Caller must free with `tessera_ios_string_free`.
@@ -45,7 +86,7 @@ char *tessera_ios_regex_search_json(
     bool dot_matches_newline
 );
 
-/// Replaces Boost regex matches of `pattern_bytes` in `text_bytes` using `replacement_bytes`.
+/// Replaces Boost regex matches of `pattern_bytes` in `text_bytes` using `npp_core::search::Searcher`.
 /// Returns JSON `{ "ok": true, "text": ..., "count": N, "truncated": bool }` or `{ "ok": false, "error": ... }`.
 /// Caller must free with `tessera_ios_string_free`.
 char *tessera_ios_regex_replace_json(
