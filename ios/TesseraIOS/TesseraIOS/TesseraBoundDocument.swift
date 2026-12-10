@@ -120,25 +120,27 @@ struct CanvasEditResult: Sendable, Equatable {
     )
 }
 
-struct MultiRangeSubEdit: Sendable, Equatable {
-    let editLocation: Int
-    let editLength: Int
-    let normalizedReplacement: String
-    let exceptionDelta: EolExceptionDelta
-    let updatedSelectionLocation: Int
+struct BatchUndoSegment: Sendable, Equatable {
+    let utf16Location: Int
+    let utf16Length: Int
+    let replacement: String
+    let byteStart: Int
+    let byteEnd: Int
+    let removedLocalExceptions: [EolException]
+    let addedLocalExceptions: [EolException]
 }
 
 struct MultiRangeEditResult: Sendable, Equatable {
     let accepted: Bool
     let changed: Bool
-    let steps: [MultiRangeSubEdit]
+    let forwardSegments: [BatchUndoSegment]
     let selectionLocation: Int
     let updatedRevision: UInt64
 
     static let rejected = MultiRangeEditResult(
         accepted: false,
         changed: false,
-        steps: [],
+        forwardSegments: [],
         selectionLocation: 0,
         updatedRevision: 0
     )
@@ -641,7 +643,7 @@ final class TesseraDocumentModel {
             return MultiRangeEditResult(
                 accepted: true,
                 changed: false,
-                steps: [],
+                forwardSegments: [],
                 selectionLocation: sorted[0].location,
                 updatedRevision: revision
             )
@@ -660,7 +662,7 @@ final class TesseraDocumentModel {
             return MultiRangeEditResult(
                 accepted: true,
                 changed: false,
-                steps: [],
+                forwardSegments: [],
                 selectionLocation: sorted[0].location,
                 updatedRevision: revision
             )
@@ -717,32 +719,30 @@ final class TesseraDocumentModel {
             return .rejected
         }
 
-        var workingExceptions = exceptions
-        var steps: [MultiRangeSubEdit] = []
-        steps.reserveCapacity(resolvedSegments.count)
-        for item in resolvedSegments.reversed() {
+        var forwardSegments: [BatchUndoSegment] = []
+        forwardSegments.reserveCapacity(resolvedSegments.count)
+        var excCursor = 0
+        for item in resolvedSegments {
             let seg = item.segment
-            let removed = workingExceptions.filter {
-                $0.offset >= seg.byteStart && $0.offset < seg.byteEnd
+            while excCursor < exceptions.count && exceptions[excCursor].offset < seg.byteStart {
+                excCursor += 1
             }
-            let added = seg.localExceptions.map {
-                EolException(offset: seg.byteStart + $0.offset, eol: $0.eol)
+            var removedLocal: [EolException] = []
+            while excCursor < exceptions.count && exceptions[excCursor].offset < seg.byteEnd {
+                let entry = exceptions[excCursor]
+                removedLocal.append(
+                    EolException(offset: entry.offset - seg.byteStart, eol: entry.eol)
+                )
+                excCursor += 1
             }
-            let delta = EolExceptionDelta(
+            forwardSegments.append(BatchUndoSegment(
+                utf16Location: item.utf16Start,
+                utf16Length: item.utf16Length,
+                replacement: seg.text,
                 byteStart: seg.byteStart,
-                oldByteEnd: seg.byteEnd,
-                newByteEnd: seg.byteStart + seg.text.utf8.count,
-                removed: removed,
-                added: added
-            )
-            workingExceptions = delta.applying(to: workingExceptions)
-            let repLen = (seg.text as NSString).length
-            steps.append(MultiRangeSubEdit(
-                editLocation: item.utf16Start,
-                editLength: item.utf16Length,
-                normalizedReplacement: seg.text,
-                exceptionDelta: delta,
-                updatedSelectionLocation: item.utf16Start + repLen
+                byteEnd: seg.byteEnd,
+                removedLocalExceptions: removedLocal,
+                addedLocalExceptions: seg.localExceptions.sorted { $0.offset < $1.offset }
             ))
         }
 
@@ -764,10 +764,128 @@ final class TesseraDocumentModel {
         return MultiRangeEditResult(
             accepted: true,
             changed: true,
-            steps: steps,
+            forwardSegments: forwardSegments,
             selectionLocation: finalSelectionLocation,
             updatedRevision: revision
         )
+    }
+
+    func applyBatchDeltaEdits(_ segments: [BatchUndoSegment]) -> Bool {
+        guard lossless, !segments.isEmpty else {
+            return false
+        }
+
+        var utf16Cursor = 0
+        var byteCursor = 0
+        var scalarIdx = text.unicodeScalars.startIndex
+
+        func advanceToUtf16Offset(_ targetUtf16: Int) -> (index: String.Index, byteOffset: Int)? {
+            while utf16Cursor < targetUtf16 && scalarIdx < text.unicodeScalars.endIndex {
+                let scalar = text.unicodeScalars[scalarIdx]
+                utf16Cursor += scalar.utf16.count
+                byteCursor += scalar.utf8.count
+                scalarIdx = text.unicodeScalars.index(after: scalarIdx)
+            }
+            guard utf16Cursor == targetUtf16 else {
+                return nil
+            }
+            return (scalarIdx, byteCursor)
+        }
+
+        var resolved: [(
+            segment: BatchUndoSegment,
+            startIndex: String.Index,
+            endIndex: String.Index
+        )] = []
+        resolved.reserveCapacity(segments.count)
+
+        var previousUtf16End = 0
+        var previousByteEnd = 0
+        for seg in segments {
+            guard seg.utf16Location >= previousUtf16End,
+                  seg.utf16Length >= 0,
+                  seg.byteStart >= previousByteEnd,
+                  seg.byteEnd >= seg.byteStart,
+                  let startPos = advanceToUtf16Offset(seg.utf16Location),
+                  let endPos = advanceToUtf16Offset(seg.utf16Location + seg.utf16Length),
+                  startPos.byteOffset == seg.byteStart,
+                  endPos.byteOffset == seg.byteEnd else {
+                return false
+            }
+            previousUtf16End = seg.utf16Location + seg.utf16Length
+            previousByteEnd = seg.byteEnd
+            resolved.append((segment: seg, startIndex: startPos.index, endIndex: endPos.index))
+        }
+
+        var workingText = String()
+        workingText.reserveCapacity(text.utf8.count)
+        var prevIndex = text.startIndex
+        for item in resolved {
+            workingText.append(contentsOf: text[prevIndex..<item.startIndex])
+            workingText.append(contentsOf: item.segment.replacement)
+            prevIndex = item.endIndex
+        }
+        workingText.append(contentsOf: text[prevIndex...])
+
+        var workingExceptions: [EolException] = []
+        workingExceptions.reserveCapacity(exceptions.count)
+        var excIdx = 0
+        var cumulativeByteDelta = 0
+        for seg in segments {
+            while excIdx < exceptions.count && exceptions[excIdx].offset < seg.byteStart {
+                let entry = exceptions[excIdx]
+                workingExceptions.append(EolException(
+                    offset: entry.offset + cumulativeByteDelta,
+                    eol: entry.eol
+                ))
+                excIdx += 1
+            }
+            var observedRemoved: [EolException] = []
+            while excIdx < exceptions.count && exceptions[excIdx].offset < seg.byteEnd {
+                let entry = exceptions[excIdx]
+                observedRemoved.append(EolException(
+                    offset: entry.offset - seg.byteStart,
+                    eol: entry.eol
+                ))
+                excIdx += 1
+            }
+            guard observedRemoved == seg.removedLocalExceptions else {
+                return false
+            }
+            let addedBase = seg.byteStart + cumulativeByteDelta
+            for local in seg.addedLocalExceptions {
+                workingExceptions.append(EolException(
+                    offset: addedBase + local.offset,
+                    eol: local.eol
+                ))
+            }
+            cumulativeByteDelta += seg.replacement.utf8.count - (seg.byteEnd - seg.byteStart)
+        }
+        while excIdx < exceptions.count {
+            let entry = exceptions[excIdx]
+            workingExceptions.append(EolException(
+                offset: entry.offset + cumulativeByteDelta,
+                eol: entry.eol
+            ))
+            excIdx += 1
+        }
+        workingExceptions.sort { $0.offset < $1.offset }
+
+        guard !exceedsSaveLimit(
+            candidateText: workingText,
+            encoding: encoding,
+            eol: eol,
+            exceptions: workingExceptions
+        ) else {
+            return false
+        }
+
+        text = workingText
+        cachedNewlineCount = Self.countNewlines(in: workingText.utf8)
+        exceptions = workingExceptions
+        latestBulkEdit = nil
+        revision &+= 1
+        return true
     }
 
     func applyDeltaEdit(
@@ -1468,6 +1586,27 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
             fragment: fragment,
             exceptionDelta: exceptionDelta
         ), commitSnapshotIfCurrent(expectedLoadGeneration) else {
+            return nil
+        }
+        updateChangeCount(.done)
+        return model.revision
+    }
+
+    @MainActor
+    @discardableResult
+    func applyBatchUndoDelta(
+        segments: [BatchUndoSegment],
+        expectedLoadGeneration: UInt64,
+        expectedEolEpoch: UInt64
+    ) -> UInt64? {
+        guard !isMutationBlocked,
+              expectedLoadGeneration == state.currentLoadGeneration(),
+              !syncIfReloaded(),
+              model.eolEpoch == expectedEolEpoch else {
+            return nil
+        }
+        guard model.applyBatchDeltaEdits(segments),
+              commitSnapshotIfCurrent(expectedLoadGeneration) else {
             return nil
         }
         updateChangeCount(.done)

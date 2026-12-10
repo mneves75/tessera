@@ -93,6 +93,13 @@ struct EditorScreen: View {
                         expectedEolEpoch: canvasEolEpoch
                     )
                 },
+                onApplyBatchUndoDelta: { segments, canvasGeneration, canvasEolEpoch in
+                    document.applyBatchUndoDelta(
+                        segments: segments,
+                        expectedLoadGeneration: canvasGeneration,
+                        expectedEolEpoch: canvasEolEpoch
+                    )
+                },
                 onConsumeBulkEdit: { id in
                     document.clearBulkEditIfMatching(id)
                 },
@@ -173,6 +180,9 @@ struct EditorScreen: View {
                 eol: model.eol,
                 exceptions: model.exceptions,
                 documentRevision: model.revision,
+                loadGeneration: model.syncedLoadGeneration,
+                currentDocumentRevision: { model.revision },
+                currentLoadGeneration: { model.syncedLoadGeneration },
                 isReadOnly: isEditingDisabled,
                 isBackgroundBusy: model.isBackgroundOperationRunning,
                 runSearch: { source, pat, matchCase, dotMatchesNewline, currentEol, currentExceptions in
@@ -368,51 +378,26 @@ private struct EditorCanvas: View {
     let onApplyMultiRangeEdit: ([(Int, Int)], String, Bool, UInt64) -> MultiRangeEditResult
     let onApplyCanvasEdit: (Int, Int, String, Bool, UInt64) -> CanvasEditResult
     let onApplyUndoDelta: (Int, Int, String, EolExceptionDelta, UInt64, UInt64) -> UInt64?
+    let onApplyBatchUndoDelta: ([BatchUndoSegment], UInt64, UInt64) -> UInt64?
     let onConsumeBulkEdit: (UInt64) -> Void
     let onFallbackTextChange: (String, UInt64) -> Void
 
     var body: some View {
-        Group {
-            if isReadOnly {
-                readOnlyCanvas
-            } else {
-                TesseraTextView(
-                    text: text,
-                    revision: revision,
-                    loadGeneration: loadGeneration,
-                    eolEpoch: eolEpoch,
-                    latestBulkEdit: latestBulkEdit,
-                    wrapLines: wrapLines,
-                    isEditable: !isReadOnly,
-                    onApplyMultiRangeEdit: onApplyMultiRangeEdit,
-                    onApplyCanvasEdit: onApplyCanvasEdit,
-                    onApplyUndoDelta: onApplyUndoDelta,
-                    onConsumeBulkEdit: onConsumeBulkEdit,
-                    onFallbackTextChange: onFallbackTextChange
-                )
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var readOnlyCanvas: some View {
-        if wrapLines {
-            ScrollView {
-                Text(text)
-                    .font(.system(.body, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-                    .padding(12)
-            }
-        } else {
-            ScrollView([.horizontal, .vertical]) {
-                Text(text)
-                    .font(.system(.body, design: .monospaced))
-                    .frame(minWidth: 960, alignment: .leading)
-                    .textSelection(.enabled)
-                    .padding(12)
-            }
-        }
+        TesseraTextView(
+            text: text,
+            revision: revision,
+            loadGeneration: loadGeneration,
+            eolEpoch: eolEpoch,
+            latestBulkEdit: latestBulkEdit,
+            wrapLines: wrapLines,
+            isEditable: !isReadOnly,
+            onApplyMultiRangeEdit: onApplyMultiRangeEdit,
+            onApplyCanvasEdit: onApplyCanvasEdit,
+            onApplyUndoDelta: onApplyUndoDelta,
+            onApplyBatchUndoDelta: onApplyBatchUndoDelta,
+            onConsumeBulkEdit: onConsumeBulkEdit,
+            onFallbackTextChange: onFallbackTextChange
+        )
     }
 }
 
@@ -437,6 +422,7 @@ struct TesseraTextView: UIViewRepresentable {
     let onApplyMultiRangeEdit: ([(Int, Int)], String, Bool, UInt64) -> MultiRangeEditResult
     let onApplyCanvasEdit: (Int, Int, String, Bool, UInt64) -> CanvasEditResult
     let onApplyUndoDelta: (Int, Int, String, EolExceptionDelta, UInt64, UInt64) -> UInt64?
+    let onApplyBatchUndoDelta: ([BatchUndoSegment], UInt64, UInt64) -> UInt64?
     let onConsumeBulkEdit: (UInt64) -> Void
     let onFallbackTextChange: (String, UInt64) -> Void
 
@@ -456,6 +442,8 @@ struct TesseraTextView: UIViewRepresentable {
         view.alwaysBounceVertical = true
         view.backgroundColor = .clear
         view.textContainerInset = UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8)
+        view.isEditable = isEditable
+        view.isSelectable = true
         view.delegate = context.coordinator
         applyWrapConfiguration(to: view, wrapLines: wrapLines)
         view.text = text
@@ -720,48 +708,178 @@ struct TesseraTextView: UIViewRepresentable {
             guard result.accepted else {
                 return false
             }
-            guard result.changed else {
+            guard result.changed, !result.forwardSegments.isEmpty else {
                 syncedRevision = result.updatedRevision
                 pendingDelegateSync = false
                 return false
             }
 
             let priorSelection = textView.selectedRange
-            let actionName = isPaste ? "Paste" : (text.isEmpty ? "Delete" : "Typing")
-            let undoManager = textView.undoManager
-            undoManager?.beginUndoGrouping()
-            defer { undoManager?.endUndoGrouping() }
+            let priorStorage = textView.textStorage as NSAttributedString
+            let storageLength = priorStorage.length
+            guard result.forwardSegments.allSatisfy({
+                $0.utf16Location >= 0 && $0.utf16Location + $0.utf16Length <= storageLength
+            }) else {
+                return false
+            }
 
-            for (stepIndex, step) in result.steps.enumerated() {
-                let editRange = NSRange(location: step.editLocation, length: step.editLength)
-                guard editRange.location >= 0,
-                      editRange.location + editRange.length <= textView.textStorage.length else {
-                    continue
-                }
-                let replacedSubstring = (textView.textStorage as NSAttributedString)
-                    .attributedSubstring(from: editRange).string
-                textView.textStorage.replaceCharacters(in: editRange, with: step.normalizedReplacement)
-                let stepSelection = NSRange(location: step.updatedSelectionLocation, length: 0)
-                let isPrimaryStep = stepIndex == result.steps.count - 1
-                registerDeltaTransition(
-                    on: textView,
-                    actionName: actionName,
-                    targetGeneration: targetGeneration,
-                    targetEolEpoch: targetEolEpoch,
-                    editLocation: step.editLocation,
-                    fromFragment: replacedSubstring,
-                    toFragment: step.normalizedReplacement,
-                    fromSelection: isPrimaryStep ? priorSelection : stepSelection,
-                    toSelection: stepSelection,
-                    delta: step.exceptionDelta.inverted
+            var replacedFragments: [String] = []
+            replacedFragments.reserveCapacity(result.forwardSegments.count)
+            for seg in result.forwardSegments {
+                replacedFragments.append(
+                    priorStorage.attributedSubstring(
+                        from: NSRange(location: seg.utf16Location, length: seg.utf16Length)
+                    ).string
                 )
             }
 
+            textView.textStorage.beginEditing()
+            for seg in result.forwardSegments.reversed() {
+                textView.textStorage.replaceCharacters(
+                    in: NSRange(location: seg.utf16Location, length: seg.utf16Length),
+                    with: seg.replacement
+                )
+            }
+            textView.textStorage.endEditing()
+
             let clampedCaret = max(0, min(result.selectionLocation, textView.textStorage.length))
-            textView.selectedRange = NSRange(location: clampedCaret, length: 0)
+            let updatedSelection = NSRange(location: clampedCaret, length: 0)
+            textView.selectedRange = updatedSelection
+
+            let actionName = isPaste ? "Paste" : (text.isEmpty ? "Delete" : "Typing")
+            let inverseSegments = Self.invertBatchSegments(
+                result.forwardSegments,
+                replacedFragments: replacedFragments
+            )
+            registerBatchDeltaTransition(
+                on: textView,
+                actionName: actionName,
+                targetGeneration: targetGeneration,
+                targetEolEpoch: targetEolEpoch,
+                segments: inverseSegments,
+                fromSelection: priorSelection,
+                toSelection: updatedSelection
+            )
+
             syncedRevision = result.updatedRevision
             pendingDelegateSync = false
             return false
+        }
+
+        private static func invertBatchSegments(
+            _ segments: [BatchUndoSegment],
+            replacedFragments: [String]
+        ) -> [BatchUndoSegment] {
+            var inverted: [BatchUndoSegment] = []
+            inverted.reserveCapacity(segments.count)
+            var cumulativeUtf16Delta = 0
+            var cumulativeByteDelta = 0
+            for (index, seg) in segments.enumerated() {
+                let replacementUtf16 = (seg.replacement as NSString).length
+                let replacementUtf8 = seg.replacement.utf8.count
+                let invLocation = seg.utf16Location + cumulativeUtf16Delta
+                let invByteStart = seg.byteStart + cumulativeByteDelta
+                inverted.append(BatchUndoSegment(
+                    utf16Location: invLocation,
+                    utf16Length: replacementUtf16,
+                    replacement: replacedFragments[index],
+                    byteStart: invByteStart,
+                    byteEnd: invByteStart + replacementUtf8,
+                    removedLocalExceptions: seg.addedLocalExceptions,
+                    addedLocalExceptions: seg.removedLocalExceptions
+                ))
+                cumulativeUtf16Delta += replacementUtf16 - seg.utf16Length
+                cumulativeByteDelta += replacementUtf8 - (seg.byteEnd - seg.byteStart)
+            }
+            return inverted
+        }
+
+        private func registerBatchDeltaTransition(
+            on textView: UITextView,
+            actionName: String,
+            targetGeneration: UInt64,
+            targetEolEpoch: UInt64,
+            segments: [BatchUndoSegment],
+            fromSelection: NSRange,
+            toSelection: NSRange
+        ) {
+            let expectedUndoToken = undoInvalidationToken
+            textView.undoManager?.registerUndo(withTarget: self) { target in
+                MainActor.assumeIsolated {
+                    guard target.undoInvalidationToken == expectedUndoToken,
+                          target.syncedLoadGeneration == targetGeneration,
+                          target.syncedEolEpoch == targetEolEpoch,
+                          !segments.isEmpty,
+                          let view = target.textView else {
+                        target.undoInvalidationToken &+= 1
+                        let liveView = target.textView
+                        Task { @MainActor in
+                            liveView?.undoManager?.removeAllActions()
+                        }
+                        return
+                    }
+                    let storage = view.textStorage as NSAttributedString
+                    let storageLength = storage.length
+                    guard segments.allSatisfy({
+                        $0.utf16Location >= 0 && $0.utf16Location + $0.utf16Length <= storageLength
+                    }) else {
+                        target.undoInvalidationToken &+= 1
+                        let liveView = target.textView
+                        Task { @MainActor in
+                            liveView?.undoManager?.removeAllActions()
+                        }
+                        return
+                    }
+                    var replacedFragments: [String] = []
+                    replacedFragments.reserveCapacity(segments.count)
+                    for seg in segments {
+                        replacedFragments.append(
+                            storage.attributedSubstring(
+                                from: NSRange(location: seg.utf16Location, length: seg.utf16Length)
+                            ).string
+                        )
+                    }
+                    guard let restoredRevision = target.parent.onApplyBatchUndoDelta(
+                        segments,
+                        targetGeneration,
+                        targetEolEpoch
+                    ) else {
+                        target.undoInvalidationToken &+= 1
+                        let liveView = target.textView
+                        Task { @MainActor in
+                            liveView?.undoManager?.removeAllActions()
+                        }
+                        return
+                    }
+                    view.textStorage.beginEditing()
+                    for seg in segments.reversed() {
+                        view.textStorage.replaceCharacters(
+                            in: NSRange(location: seg.utf16Location, length: seg.utf16Length),
+                            with: seg.replacement
+                        )
+                    }
+                    view.textStorage.endEditing()
+                    let maxLoc = view.textStorage.length
+                    let safeLoc = max(0, min(fromSelection.location, maxLoc))
+                    let safeLen = max(0, min(fromSelection.length, maxLoc - safeLoc))
+                    view.selectedRange = NSRange(location: safeLoc, length: safeLen)
+                    target.syncedRevision = restoredRevision
+                    let redoSegments = Self.invertBatchSegments(
+                        segments,
+                        replacedFragments: replacedFragments
+                    )
+                    target.registerBatchDeltaTransition(
+                        on: view,
+                        actionName: actionName,
+                        targetGeneration: targetGeneration,
+                        targetEolEpoch: targetEolEpoch,
+                        segments: redoSegments,
+                        fromSelection: toSelection,
+                        toSelection: fromSelection
+                    )
+                }
+            }
+            textView.undoManager?.setActionName(actionName)
         }
 
         func textViewDidChange(_ textView: UITextView) {
@@ -946,6 +1064,9 @@ private struct FindReplaceSheet: View {
     let eol: String
     let exceptions: [EolException]
     let documentRevision: UInt64
+    let loadGeneration: UInt64
+    let currentDocumentRevision: @MainActor () -> UInt64
+    let currentLoadGeneration: @MainActor () -> UInt64
     let isReadOnly: Bool
     let isBackgroundBusy: Bool
     let runSearch: @MainActor (String, String, Bool, Bool, String, [EolException]) async throws -> SearchResult?
@@ -1077,6 +1198,16 @@ private struct FindReplaceSheet: View {
                 errorMessage = nil
             }
             .onChange(of: documentRevision) {
+                activeTask?.cancel()
+                activeTask = nil
+                matches = []
+                truncated = false
+                hasSearched = false
+                errorMessage = nil
+            }
+            .onChange(of: loadGeneration) {
+                activeTask?.cancel()
+                activeTask = nil
                 matches = []
                 truncated = false
                 hasSearched = false
@@ -1097,7 +1228,8 @@ private struct FindReplaceSheet: View {
         let dot = dotMatchesNewline
         let currentEol = eol
         let currentExceptions = exceptions
-        let targetRevision = documentRevision
+        let targetRevision = currentDocumentRevision()
+        let targetGeneration = currentLoadGeneration()
         activeTask?.cancel()
         activeTask = Task {
             defer { activeTask = nil }
@@ -1110,6 +1242,11 @@ private struct FindReplaceSheet: View {
                     currentEol,
                     currentExceptions
                 ) else {
+                    guard !Task.isCancelled,
+                          targetRevision == currentDocumentRevision(),
+                          targetGeneration == currentLoadGeneration() else {
+                        return
+                    }
                     errorMessage = "Previous document operation is still finishing."
                     return
                 }
@@ -1117,7 +1254,8 @@ private struct FindReplaceSheet: View {
                       pat == pattern,
                       mc == matchCase,
                       dot == dotMatchesNewline,
-                      targetRevision == documentRevision else {
+                      targetRevision == currentDocumentRevision(),
+                      targetGeneration == currentLoadGeneration() else {
                     return
                 }
                 matches = result.matches
@@ -1125,7 +1263,11 @@ private struct FindReplaceSheet: View {
                 hasSearched = true
                 errorMessage = nil
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled,
+                      targetRevision == currentDocumentRevision(),
+                      targetGeneration == currentLoadGeneration() else {
+                    return
+                }
                 hasSearched = false
                 errorMessage = error.localizedDescription
             }
@@ -1142,7 +1284,8 @@ private struct FindReplaceSheet: View {
         let currentEncoding = encoding
         let currentEol = eol
         let currentExceptions = exceptions
-        let targetRevision = documentRevision
+        let targetRevision = currentDocumentRevision()
+        let targetGeneration = currentLoadGeneration()
         activeTask?.cancel()
         activeTask = Task {
             defer { activeTask = nil }
@@ -1157,10 +1300,20 @@ private struct FindReplaceSheet: View {
                     currentEol,
                     currentExceptions
                 ) else {
+                    guard !Task.isCancelled,
+                          targetRevision == currentDocumentRevision(),
+                          targetGeneration == currentLoadGeneration() else {
+                        return
+                    }
                     errorMessage = "Previous document operation is still finishing."
                     return
                 }
                 guard !Task.isCancelled else { return }
+                guard targetRevision == currentDocumentRevision(),
+                      targetGeneration == currentLoadGeneration() else {
+                    errorMessage = "Document changed while Replace All was running; results discarded."
+                    return
+                }
                 guard result.count > 0 || result.truncated else {
                     onComplete("Replaced 0 matches.")
                     dismiss()

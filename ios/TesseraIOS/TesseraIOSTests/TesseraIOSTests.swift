@@ -394,7 +394,7 @@ final class TesseraIOSTests: XCTestCase {
 
     func testFormatPickerIncludesDetectedCodePage() {
         XCTAssertTrue(TesseraCoreBridge.supportedEncodings.contains("Windows-1252"))
-        XCTAssertTrue(TesseraCoreBridge.supportedEncodings.contains("UTF-16 LE No BOM"))
+        XCTAssertFalse(TesseraCoreBridge.supportedEncodings.contains("UTF-16 LE No BOM"))
         XCTAssertFalse(TesseraCoreBridge.supportedEncodings.contains("UTF-16 BE No BOM"))
         let custom = TesseraCoreBridge.formatPickerEncodings(including: "cp932")
         XCTAssertTrue(custom.contains("cp932"))
@@ -786,6 +786,13 @@ final class TesseraIOSTests: XCTestCase {
                     expectedEolEpoch: expectedEpoch
                 )
             },
+            onApplyBatchUndoDelta: { segments, expectedGen, expectedEpoch in
+                doc.applyBatchUndoDelta(
+                    segments: segments,
+                    expectedLoadGeneration: expectedGen,
+                    expectedEolEpoch: expectedEpoch
+                )
+            },
             onConsumeBulkEdit: { doc.clearBulkEditIfMatching($0) },
             onFallbackTextChange: { updated, expectedGen in
                 _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
@@ -887,6 +894,13 @@ final class TesseraIOSTests: XCTestCase {
                     replaceLength: repLen,
                     fragment: fragment,
                     exceptionDelta: delta,
+                    expectedLoadGeneration: expectedGen,
+                    expectedEolEpoch: expectedEpoch
+                )
+            },
+            onApplyBatchUndoDelta: { segments, expectedGen, expectedEpoch in
+                doc.applyBatchUndoDelta(
+                    segments: segments,
                     expectedLoadGeneration: expectedGen,
                     expectedEolEpoch: expectedEpoch
                 )
@@ -1064,6 +1078,13 @@ final class TesseraIOSTests: XCTestCase {
                     expectedEolEpoch: expectedEpoch
                 )
             },
+            onApplyBatchUndoDelta: { segments, expectedGen, expectedEpoch in
+                doc.applyBatchUndoDelta(
+                    segments: segments,
+                    expectedLoadGeneration: expectedGen,
+                    expectedEolEpoch: expectedEpoch
+                )
+            },
             onConsumeBulkEdit: { doc.clearBulkEditIfMatching($0) },
             onFallbackTextChange: { updated, expectedGen in
                 _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
@@ -1169,6 +1190,9 @@ final class TesseraIOSTests: XCTestCase {
             },
             onApplyUndoDelta: { loc, repLen, fragment, delta, expectedGen, expectedEpoch in
                 doc.applyUndoDelta(location: loc, replaceLength: repLen, fragment: fragment, exceptionDelta: delta, expectedLoadGeneration: expectedGen, expectedEolEpoch: expectedEpoch)
+            },
+            onApplyBatchUndoDelta: { segments, expectedGen, expectedEpoch in
+                doc.applyBatchUndoDelta(segments: segments, expectedLoadGeneration: expectedGen, expectedEolEpoch: expectedEpoch)
             },
             onConsumeBulkEdit: { doc.clearBulkEditIfMatching($0) },
             onFallbackTextChange: { updated, expectedGen in
@@ -1328,6 +1352,13 @@ final class TesseraIOSTests: XCTestCase {
                         replaceLength: repLen,
                         fragment: fragment,
                         exceptionDelta: delta,
+                        expectedLoadGeneration: expectedGen,
+                        expectedEolEpoch: expectedEpoch
+                    )
+                },
+                onApplyBatchUndoDelta: { segments, expectedGen, expectedEpoch in
+                    doc.applyBatchUndoDelta(
+                        segments: segments,
                         expectedLoadGeneration: expectedGen,
                         expectedEolEpoch: expectedEpoch
                     )
@@ -1602,6 +1633,13 @@ final class TesseraIOSTests: XCTestCase {
                     expectedEolEpoch: expectedEpoch
                 )
             },
+            onApplyBatchUndoDelta: { segments, expectedGen, expectedEpoch in
+                doc.applyBatchUndoDelta(
+                    segments: segments,
+                    expectedLoadGeneration: expectedGen,
+                    expectedEolEpoch: expectedEpoch
+                )
+            },
             onConsumeBulkEdit: { doc.clearBulkEditIfMatching($0) },
             onFallbackTextChange: { updated, expectedGen in
                 _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
@@ -1737,6 +1775,14 @@ final class TesseraIOSTests: XCTestCase {
                         expectedEolEpoch: expectedEpoch
                     )
                 },
+                onApplyBatchUndoDelta: { segments, expectedGen, expectedEpoch in
+                    guard !rejectUndo else { return nil }
+                    return doc.applyBatchUndoDelta(
+                        segments: segments,
+                        expectedLoadGeneration: expectedGen,
+                        expectedEolEpoch: expectedEpoch
+                    )
+                },
                 onConsumeBulkEdit: { doc.clearBulkEditIfMatching($0) },
                 onFallbackTextChange: { updated, expectedGen in
                     _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
@@ -1843,9 +1889,11 @@ final class TesseraIOSTests: XCTestCase {
     }
 
     func testSupportedEncodingsRoundTripThroughAutodetection() throws {
+        XCTAssertFalse(TesseraCoreBridge.supportedEncodings.contains("UTF-16 LE No BOM"))
         XCTAssertFalse(TesseraCoreBridge.supportedEncodings.contains("UTF-16 BE No BOM"))
         let sample = "Hello café 123\r\nSecond line"
         let normalizedSample = "Hello café 123\nSecond line"
+        let unicodeExtendedSample = "Ā Hello café 123\nSecond line"
 
         for encoding in TesseraCoreBridge.supportedEncodings {
             let data = try TesseraCoreBridge.encode(
@@ -1861,6 +1909,17 @@ final class TesseraIOSTests: XCTestCase {
             )
             XCTAssertEqual(expectedEolDecoded.eol, "CRLF")
             _ = sample
+        }
+
+        for unicodeEncoding in ["UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE"] {
+            let data = try TesseraCoreBridge.encode(
+                text: unicodeExtendedSample,
+                encoding: unicodeEncoding,
+                eol: "CRLF"
+            )
+            let decoded = try TesseraCoreBridge.decode(data: data)
+            XCTAssertTrue(decoded.lossless, "Expected lossless decode for \(unicodeEncoding)")
+            XCTAssertEqual(decoded.text, unicodeExtendedSample, "Extended Unicode mismatch for \(unicodeEncoding)")
         }
     }
 
@@ -1955,5 +2014,106 @@ final class TesseraIOSTests: XCTestCase {
         handlers[u1]?(u1, nil)
         try await Task.sleep(for: .milliseconds(30))
         XCTAssertEqual(presented, [u1])
+    }
+
+    @MainActor
+    func testMultiRangeUndoAtExactLineBreakCapValidatesAtomically() throws {
+        let trailingBreaks = TesseraDocumentModel.maxLineBreaks - 2
+        let rawBytes = Data("a\n\rb".utf8) + Data(repeating: 0x0A, count: trailingBreaks)
+        let decoded = try TesseraCoreBridge.decode(data: rawBytes)
+        XCTAssertEqual(decoded.eol, "LF")
+        XCTAssertEqual(decoded.exceptions, [EolException(offset: 2, eol: "CR")])
+
+        let doc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("cap-batch-undo.txt")
+        )
+        doc.applyDecoded(decoded)
+        let gen = doc.model.syncedLoadGeneration
+        let epochBefore = doc.model.eolEpoch
+
+        let representable = TesseraTextView(
+            text: doc.model.text,
+            revision: doc.model.revision,
+            loadGeneration: gen,
+            eolEpoch: epochBefore,
+            latestBulkEdit: doc.model.latestBulkEdit,
+            wrapLines: true,
+            isEditable: true,
+            onApplyMultiRangeEdit: { ranges, rep, preserveBreaks, expectedGen in
+                doc.applyMultiRangeCanvasEdit(
+                    ranges: ranges,
+                    replacement: rep,
+                    preserveBreaks: preserveBreaks,
+                    expectedLoadGeneration: expectedGen
+                )
+            },
+            onApplyCanvasEdit: { loc, len, rep, preserveBreaks, expectedGen in
+                doc.applyCanvasEdit(
+                    location: loc,
+                    length: len,
+                    replacement: rep,
+                    preserveBreaks: preserveBreaks,
+                    expectedLoadGeneration: expectedGen
+                )
+            },
+            onApplyUndoDelta: { loc, repLen, fragment, delta, expectedGen, expectedEpoch in
+                doc.applyUndoDelta(
+                    location: loc,
+                    replaceLength: repLen,
+                    fragment: fragment,
+                    exceptionDelta: delta,
+                    expectedLoadGeneration: expectedGen,
+                    expectedEolEpoch: expectedEpoch
+                )
+            },
+            onApplyBatchUndoDelta: { segments, expectedGen, expectedEpoch in
+                doc.applyBatchUndoDelta(
+                    segments: segments,
+                    expectedLoadGeneration: expectedGen,
+                    expectedEolEpoch: expectedEpoch
+                )
+            },
+            onConsumeBulkEdit: { doc.clearBulkEditIfMatching($0) },
+            onFallbackTextChange: { updated, expectedGen in
+                _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
+            }
+        )
+        let coordinator = representable.makeCoordinator()
+        let textView = UITextView()
+        textView.text = doc.model.text
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        coordinator.syncedLoadGeneration = gen
+        coordinator.syncedEolEpoch = epochBefore
+        coordinator.syncedRevision = doc.model.revision
+        let undoManager = try XCTUnwrap(textView.undoManager)
+        undoManager.groupsByEvent = false
+        undoManager.removeAllActions()
+
+        // Multi-range edit at the exact 500,000-break cap inserts +1 break at 0..<0 and removes 1 CR break at 2..<3.
+        undoManager.beginUndoGrouping()
+        let ranges = [NSValue(range: NSRange(location: 0, length: 0)), NSValue(range: NSRange(location: 2, length: 1))]
+        XCTAssertFalse(coordinator.textView(textView, shouldChangeTextInRanges: ranges, replacementText: "\n"))
+        undoManager.endUndoGrouping()
+
+        let editedText = "\na\nb" + String(repeating: "\n", count: trailingBreaks)
+        XCTAssertTrue(doc.model.text.utf8.elementsEqual(editedText.utf8))
+        XCTAssertTrue((textView.text ?? "").utf8.elementsEqual(editedText.utf8))
+        XCTAssertEqual(doc.model.exceptions, [])
+        XCTAssertTrue(undoManager.canUndo)
+
+        // Undo & Redo must validate all batch segments atomically without hitting an intermediate >500k cap failure.
+        undoManager.undo()
+        let originalText = "a\n\nb" + String(repeating: "\n", count: trailingBreaks)
+        XCTAssertTrue(doc.model.text.utf8.elementsEqual(originalText.utf8))
+        XCTAssertTrue((textView.text ?? "").utf8.elementsEqual(originalText.utf8))
+        XCTAssertEqual(doc.model.exceptions, [EolException(offset: 2, eol: "CR")])
+        XCTAssertTrue(undoManager.canRedo)
+
+        undoManager.redo()
+        XCTAssertTrue(doc.model.text.utf8.elementsEqual(editedText.utf8))
+        XCTAssertTrue((textView.text ?? "").utf8.elementsEqual(editedText.utf8))
+        XCTAssertEqual(doc.model.exceptions, [])
+        XCTAssertTrue(undoManager.canUndo)
     }
 }
