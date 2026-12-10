@@ -6,9 +6,9 @@ index b8a5e27..9641719 100644
  use anyhow::{Context as _, Result, anyhow};
  use client::Client;
  use collections::{HashMap, HashSet, hash_map};
--use futures::{Future, FutureExt as _, StreamExt as _, channel::oneshot, future::Shared};
+-use futures::{FutureExt as _, StreamExt as _, channel::oneshot, future::Shared};
 +use futures::{
-+    Future, FutureExt as _, StreamExt as _,
++    FutureExt as _, StreamExt as _,
 +    channel::oneshot,
 +    future::{Either, Shared},
 +};

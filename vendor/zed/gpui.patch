@@ -1062,7 +1062,7 @@ index 1b0c8e6..bc04873 100644
 +            max_glyph_size = text_system.bounding_box(run.font_id, font_size).size;
  
              for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
-                 glyph_origin.x += glyph.position.x - prev_glyph_position.x;
+                 glyph_origin.x = anchor_x + (glyph.position.x - anchor_position);
 @@ -735,14 +975,14 @@ fn paint_line(
                              glyph_origin + baseline_offset + vertical_offset,
                              run.font_id,
@@ -1088,8 +1088,9 @@ index 1b0c8e6..bc04873 100644
      line_height: Pixels,
      align: TextAlign,
      align_width: Option<Pixels>,
-@@ -826,7 +1067,8 @@ fn paint_line_background(
-         let mut prev_glyph_position = Point::default();
+@@ -826,8 +1067,9 @@ fn paint_line_background(
+         let mut anchor_x = glyph_origin.x;
+         let mut anchor_position = px(0.);
          let mut max_glyph_size = size(px(0.), px(0.));
          for (run_ix, run) in layout.runs.iter().enumerate() {
 -            max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
@@ -1097,7 +1098,7 @@ index 1b0c8e6..bc04873 100644
 +            max_glyph_size = text_system.bounding_box(run.font_id, font_size).size;
  
              for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
-                 glyph_origin.x += glyph.position.x - prev_glyph_position.x;
+                 glyph_origin.x = anchor_x + (glyph.position.x - anchor_position);
 @@ -937,6 +1179,24 @@ fn paint_line_background(
      })
  }
@@ -1168,7 +1169,7 @@ index 1b9ccc4..0086597 100644
 +    DirectionalLineLayout, FixedAdvance, FontId, GlyphId, Pixels, PlatformTextSystem, Point,
 +    SharedString, Size, TextDirection, point, px,
 +};
- use collections::{FxHashMap, FxHashSet};
+ use gpui_util::collections::{FxHashMap, FxHashSet};
  use itertools::Itertools;
  use smallvec::SmallVec;
 @@ -58,6 +61,51 @@ pub struct ShapedGlyph {

@@ -1787,6 +1787,9 @@ impl Fs for TesseraFs {
     async fn metadata(&self, path: &Path) -> Result<Option<Metadata>> {
         self.inner.metadata(path).await
     }
+    async fn is_symlink(&self, path: &Path) -> Result<bool> {
+        self.inner.is_symlink(path).await
+    }
     async fn read_link(&self, path: &Path) -> Result<PathBuf> {
         self.inner.read_link(path).await
     }

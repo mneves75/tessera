@@ -2525,7 +2525,7 @@ index e703822..020b53a 100644
  use gpui::{
      Action, Along, AnyElement, App, AppContext, AvailableSpace, Axis as ScrollbarAxis, BorderStyle,
 -    Bounds, ClipboardItem, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Edges,
--    Element, ElementInputHandler, Entity, Focusable as _, Font, FontId, FontWeight,
+-    Element, ElementInputHandler, Entity, EntityId, Focusable as _, Font, FontId, FontWeight,
 -    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, IsZero,
 -    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
 -    ParentElement, Pixels, ScaledPixels, ScrollHandle, ShapedLine, SharedString, Size,
@@ -2533,7 +2533,7 @@ index e703822..020b53a 100644
 -    TextStyleRefinement, UnderlineStyle, WeakEntity, Window, div, fill, outline, pattern_slash,
 -    point, px, quad, relative, size, solid_background, transparent_black, underline_y_offset,
 +    Bounds, CaretEdge, ClipboardItem, ContentMask, Context, Corners, CursorStyle,
-+    DirectionalLineLayout, DispatchPhase, Edges, Element, ElementInputHandler, Entity,
++    DirectionalLineLayout, DispatchPhase, Edges, Element, ElementInputHandler, Entity, EntityId,
 +    FixedAdvance, Focusable as _, Font, FontId, FontWeight, GlobalElementId, Hitbox,
 +    HitboxBehavior, Hsla, InteractiveElement, IntoElement, IsZero, ModifiersChangedEvent,
 +    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels,
@@ -3801,7 +3801,7 @@ index e703822..020b53a 100644
                          scroll_position,
                          scroll_pixel_position,
                          line_height,
-@@ -9653,11 +10113,15 @@ impl Element for EditorElement {
+@@ -9695,12 +10113,16 @@ impl Element for EditorElement {
                      let effective_editor_width =
                          frozen_scroll_state.map_or(editor_width, |settled| settled.editor_width);
  
@@ -3809,13 +3809,14 @@ index e703822..020b53a 100644
 +                    if rtl {
 +                        thumb_position.x = (scroll_max.x - scroll_position.x).max(0.);
 +                    }
+                     let visible_row_range = start_row..end_row;
                      let scrollbars_layout = self.layout_scrollbars(
                          &snapshot,
                          &effective_scrollbar_layout_information,
                          content_offset,
 -                        scroll_position,
 +                        thumb_position,
-                         non_visible_cursors,
+                         &visible_row_range,
                          right_margin,
                          effective_editor_width,
 @@ -10002,7 +10466,7 @@ impl Element for EditorElement {

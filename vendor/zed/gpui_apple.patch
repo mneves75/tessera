@@ -1,15 +1,14 @@
 diff --git a/src/text_system.rs b/src/text_system.rs
-index 74cd7cc7..fbf08945 100644
+index ba95ea1..02a4a4d 100644
 --- a/src/text_system.rs
 +++ b/src/text_system.rs
-@@ -1,12 +1,14 @@
+@@ -1,11 +1,13 @@
  use anyhow::anyhow;
 +use block2::{DynBlock, StackBlock};
- use collections::{HashMap, HashSet};
  use core_foundation::{
      array::{CFArray, CFArrayRef},
      attributed_string::CFMutableAttributedString,
--    base::{CFRange, TCFType},
+-    base::{CFRange, CFType, TCFType},
 +    base::{CFRange, CFType, CFTypeRef, TCFType},
      number::CFNumber,
      string::CFString,
@@ -18,12 +17,12 @@ index 74cd7cc7..fbf08945 100644
  use core_graphics::{
      base::{CGFloat, CGGlyph, kCGImageAlphaPremultipliedLast},
      color_space::CGColorSpace,
-@@ -20,8 +22,10 @@ use core_text::{
+@@ -19,8 +21,10 @@ use core_text::{
          CTFontDescriptor, kCTFontSlantTrait, kCTFontSymbolicTrait, kCTFontWeightTrait,
          kCTFontWidthTrait,
      },
 -    line::CTLine,
--    string_attributes::kCTFontAttributeName,
+-    string_attributes::{kCTFontAttributeName, kCTParagraphStyleAttributeName},
 +    line::{CTLine, CTLineRef},
 +    string_attributes::{
 +        kCTFontAttributeName, kCTParagraphStyleAttributeName, kCTRunDelegateAttributeName,
@@ -31,7 +30,7 @@ index 74cd7cc7..fbf08945 100644
  };
  use font_kit::{
      font::Font as FontKitFont,
-@@ -33,10 +37,11 @@ use font_kit::{
+@@ -32,10 +36,11 @@ use font_kit::{
      sources::mem::MemSource,
  };
  use gpui::{
@@ -45,22 +44,18 @@ index 74cd7cc7..fbf08945 100644
 +    SharedString, Size, TextDirection, TextRenderingMode, VisualCaret, point, px, size,
 +    swap_rgba_pa_to_bgra,
  };
- use parking_lot::{RwLock, RwLockUpgradableReadGuard};
- use pathfinder_geometry::{
-@@ -45,11 +50,10 @@ use pathfinder_geometry::{
+ use gpui_util::collections::{FxHashMap, FxHashSet};
+ use objc2_core_text::{CTParagraphStyle, CTParagraphStyleSetting, CTParagraphStyleSpecifier};
+@@ -46,7 +51,7 @@ use pathfinder_geometry::{
      vector::Vector2F,
  };
  use smallvec::SmallVec;
--use std::{borrow::Cow, char, convert::TryFrom, sync::Arc};
-+use std::{borrow::Cow, cell::RefCell, char, convert::TryFrom, ffi::c_void, sync::Arc};
+-use std::{borrow::Cow, char, convert::TryFrom, ptr::NonNull, sync::Arc};
++use std::{borrow::Cow, cell::RefCell, char, convert::TryFrom, ffi::c_void, ptr::NonNull, sync::Arc};
  
  #[cfg(target_os = "macos")]
  use {
--    core_foundation::base::CFType,
-     gpui::{Hsla, Rgba},
-     std::sync::OnceLock,
- };
-@@ -210,7 +214,50 @@ impl PlatformTextSystem for AppleTextSystem {
+@@ -219,7 +224,50 @@ impl PlatformTextSystem for AppleTextSystem {
      }
  
      fn layout_line(&self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
@@ -112,7 +107,7 @@ index 74cd7cc7..fbf08945 100644
      }
  
      fn recommended_rendering_mode(
-@@ -537,39 +584,76 @@ impl AppleTextSystemState {
+@@ -542,39 +590,76 @@ impl AppleTextSystemState {
          }
      }
  
@@ -204,13 +199,24 @@ index 74cd7cc7..fbf08945 100644
                      px(f32::from(font_size).next_up())
                  } else {
                      font_size
-@@ -582,17 +666,42 @@ impl AppleTextSystemState {
+@@ -587,11 +672,13 @@ impl AppleTextSystemState {
                      );
                  }
                  if length > 0 {
 -                    break_ligature = !break_ligature;
 +                    previous_font_size = Some(font_size);
                  }
+             }
+         }
+-        if let Some(first_run) = font_runs.first() {
++        if direction.is_none()
++            && let Some(first_run) = font_runs.first()
++        {
+             let paragraph_style = self
+                 .tab_paragraph_styles
+                 .entry((first_run.font_id, font_size))
+@@ -638,13 +725,38 @@ impl AppleTextSystemState {
+                 );
              }
          }
 +        if let Some(direction) = direction
@@ -248,7 +254,7 @@ index 74cd7cc7..fbf08945 100644
              let font = unsafe {
                  attributes
                      .get(kCTFontAttributeName)
-@@ -602,7 +711,8 @@ impl AppleTextSystemState {
+@@ -654,7 +766,8 @@ impl AppleTextSystemState {
              let font_id = self.id_for_native_font(font);
  
              let glyphs = match runs.last_mut() {
@@ -258,7 +264,7 @@ index 74cd7cc7..fbf08945 100644
                  _ => {
                      runs.push(ShapedRun {
                          font_id,
-@@ -618,31 +728,256 @@ impl AppleTextSystemState {
+@@ -670,31 +783,258 @@ impl AppleTextSystemState {
                  .zip(run.string_indices().iter())
              {
                  let glyph_utf16_ix = usize::try_from(glyph_utf16_ix).unwrap();
@@ -407,7 +413,7 @@ index 74cd7cc7..fbf08945 100644
 +                return None;
 +            }
 +            previous_end = bytes.end;
-+        }
+         }
 +
 +        let mut line = Self {
 +            text: String::with_capacity(text.len()),
@@ -448,7 +454,7 @@ index 74cd7cc7..fbf08945 100644
 +                len: line.text.len() - start,
 +                font_id: run.font_id,
 +            });
-         }
++        }
 +        if font_end != text.len() {
 +            return None;
 +        }
@@ -519,12 +525,14 @@ index 74cd7cc7..fbf08945 100644
 +    carets.into_inner()
 +}
 +
++
++
  #[derive(Debug, Clone)]
  struct StringIndexConverter<'a> {
      text: &'a str,
-@@ -783,7 +1118,8 @@ mod lenient_font_attributes {
- mod tests {
+@@ -847,7 +1187,8 @@ mod tests {
      use crate::AppleTextSystem;
+     use core_foundation::base::TCFType;
      use gpui::{
 -        FontFallbacks, FontFeatures, FontId, FontRun, GlyphId, PlatformTextSystem, font, px,
 +        CaretEdge, FixedAdvance, FontFallbacks, FontFeatures, FontId, FontRun, GlyphId,
@@ -532,8 +540,8 @@ index 74cd7cc7..fbf08945 100644
      };
      use std::sync::Arc;
  
-@@ -863,6 +1199,99 @@ mod tests {
-         }
+@@ -895,6 +1236,99 @@ mod tests {
+         assert!(!layout.runs.is_empty());
      }
  
 +    #[test]
@@ -630,5 +638,5 @@ index 74cd7cc7..fbf08945 100644
 +    }
 +
      #[test]
-     fn test_layout_line_breaks_ligatures_between_runs() {
-         let fonts = AppleTextSystem::new();
+     fn test_layout_line_sets_a_lone_run_at_its_exact_size() {
+         use core_foundation::attributed_string::CFMutableAttributedString;
