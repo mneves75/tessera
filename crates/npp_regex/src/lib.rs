@@ -61,6 +61,13 @@ unsafe extern "C" {
         out: *mut *const c_char,
         out_length: *mut usize,
     ) -> bool;
+    fn npp_regex_format_bounded(
+        handle: *mut Handle,
+        format: *const c_char,
+        max_bytes: usize,
+        out: *mut *const c_char,
+        out_length: *mut usize,
+    ) -> c_int;
 }
 
 // Scintilla's SCFIND_* values (ScintillaTypes.h:287-295) and Notepad++'s additions
@@ -177,6 +184,19 @@ impl std::fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// Result of [`SearchDocument::format_all_up_to`] when an output byte cap applies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BoundedFormatError {
+    Limit(usize),
+    Format(Error),
+}
+
+impl From<Error> for BoundedFormatError {
+    fn from(error: Error) -> Self {
+        Self::Format(error)
+    }
+}
 
 /// A document's text as the two sides of Scintilla's gap buffer (`SplitVector.h`), each valid
 /// UTF-8. Offsets are offsets of the whole text.
@@ -430,6 +450,45 @@ impl SearchDocument {
                 })
             } else {
                 Err(Error::Format(self.message()))
+            }
+        }
+    }
+
+    /// Bounded variant of [`Self::format_all`] that aborts inside Boost's output iterator as soon
+    /// as UTF-8 output would exceed `max_bytes`.
+    pub fn format_all_up_to(
+        &mut self,
+        format: &str,
+        max_bytes: usize,
+    ) -> Result<String, BoundedFormatError> {
+        if let Some(escape) = wide_hex_escape(format) {
+            return Err(BoundedFormatError::Format(Error::Format(format!(
+                "{escape} is not a UTF-16 unit (hex digits up to FFFF)"
+            ))));
+        }
+        let format = CString::new(format).map_err(|_| BoundedFormatError::Format(Error::Nul))?;
+        let mut out = std::ptr::null();
+        let mut out_length = 0;
+        // SAFETY: `format` is NUL-terminated and outlives the call; on status == 1 `out` points at
+        // `out_length` bytes owned by the handle, copied before the next call.
+        unsafe {
+            match npp_regex_format_bounded(
+                self.handle,
+                format.as_ptr(),
+                max_bytes,
+                &mut out,
+                &mut out_length,
+            ) {
+                1 => {
+                    let bytes = std::slice::from_raw_parts(out.cast(), out_length).to_vec();
+                    String::from_utf8(bytes).map_err(|_| {
+                        BoundedFormatError::Format(Error::Format(
+                            "the formatter wrote bytes that are not UTF-8".into(),
+                        ))
+                    })
+                }
+                -2 => Err(BoundedFormatError::Limit(max_bytes)),
+                _ => Err(BoundedFormatError::Format(Error::Format(self.message()))),
             }
         }
     }

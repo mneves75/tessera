@@ -477,8 +477,13 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
         location: Int,
         length: Int,
         replacement: String,
-        preserveBreaks: Bool = false
+        preserveBreaks: Bool = false,
+        expectedLoadGeneration: UInt64? = nil
     ) -> Bool {
+        if let expectedLoadGeneration, expectedLoadGeneration != state.currentLoadGeneration() {
+            syncFromState()
+            return false
+        }
         guard !model.isClosing, !syncIfReloaded() else {
             return false
         }
@@ -498,6 +503,29 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
             }
             updateChangeCount(.done)
         }
+        return true
+    }
+
+    @MainActor
+    @discardableResult
+    func restoreSnapshot(
+        text: String,
+        exceptions: [EolException],
+        expectedLoadGeneration: UInt64
+    ) -> Bool {
+        guard !model.isClosing,
+              expectedLoadGeneration == state.currentLoadGeneration(),
+              !syncIfReloaded() else {
+            return false
+        }
+        guard !text.utf8.elementsEqual(model.text.utf8) || exceptions != model.exceptions else {
+            return true
+        }
+        guard model.applyTextAndExceptions(text: text, exceptions: exceptions),
+              commitSnapshotIfCurrent(expectedLoadGeneration) else {
+            return false
+        }
+        updateChangeCount(.done)
         return true
     }
 

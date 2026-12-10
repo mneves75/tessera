@@ -103,6 +103,7 @@ char *tessera_ios_regex_replace_json(
     size_t pattern_len,
     const uint8_t *replacement_bytes,
     size_t replacement_len,
+    const char *encoding,
     const char *eol,
     const char *exceptions_json,
     bool match_case,
@@ -111,12 +112,13 @@ char *tessera_ios_regex_replace_json(
 
 /// Applies a Notepad++-compatible line transformation (`sort_asc`, `sort_desc`, `sort_ci_asc`,
 /// `trim_trailing`, `dedup_consecutive`, `remove_empty`) on length-delimited UTF-8 bytes while
-/// preserving unaffected mixed EOL exceptions (`eol`, `exceptions_json`).
+/// preserving unaffected mixed EOL exceptions (`encoding`, `eol`, `exceptions_json`).
 /// Returns JSON `{ "ok": true, "text": ..., "exceptions": [[off, eol], ...] }` or `{ "ok": false, "error": ... }`.
 char *tessera_ios_transform_lines_json(
     const uint8_t *text_bytes,
     size_t text_len,
     const char *op,
+    const char *encoding,
     const char *eol,
     const char *exceptions_json
 );

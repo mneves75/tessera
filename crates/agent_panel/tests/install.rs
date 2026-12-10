@@ -572,6 +572,9 @@ fn is_global_ip_rejects_loopback_private_link_local_cgnat_and_v4_mapped() {
         "::ffff:192.168.1.10",
         "64:ff9b::127.0.0.1",
         "64:ff9b::10.0.0.1",
+        "64:ff9b:1::1",
+        "64:ff9b:1::127.0.0.1",
+        "64:ff9b:1:ffff::1.1.1.1",
         "2002:7f00:0001::",
         "2002:c0a8:0101::",
         "::127.0.0.1",
@@ -700,5 +703,10 @@ proptest! {
         if blocked_prefix {
             prop_assert!(!is_global_ip(IpAddr::V6(v6)), "{} must be blocked", v6);
         }
+        let local_use_nat64 = Ipv6Addr::new(0x0064, 0xff9b, 0x0001, s0, s1, 0, 0, tail);
+        prop_assert!(
+            !is_global_ip(IpAddr::V6(local_use_nat64)),
+            "RFC 8215 local-use IPv6 {local_use_nat64} must be blocked"
+        );
     }
 }

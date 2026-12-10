@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -274,6 +275,65 @@ RegexSearchBase *CreateRegexSearch(CharClassify* /* charClassTable */)
 // Tessera: one message per thread, so a find on one thread neither waits for nor overwrites
 // another thread's (security audit run 2, g_findLock).
 thread_local std::string g_exceptionMessage;
+thread_local bool g_limitSubstitutionBytes = false;
+thread_local size_t g_maxSubstitutionBytes = 0;
+thread_local bool g_substitutionLimitHit = false;
+
+template <class CharT>
+class BoundedBackInserter {
+public:
+	using iterator_category = std::output_iterator_tag;
+	using value_type = void;
+	using difference_type = std::ptrdiff_t;
+	using pointer = void;
+	using reference = void;
+
+	BoundedBackInserter(std::basic_string<CharT> &out, size_t maxBytes)
+		: _out(&out), _maxBytes(maxBytes) {}
+
+	BoundedBackInserter &operator=(CharT ch) {
+		size_t nextBytes = _emittedBytes;
+		if constexpr (sizeof(CharT) == 1) {
+			nextBytes += 1;
+		} else {
+			const unsigned int code = static_cast<unsigned int>(ch);
+			if (_pendingHighSurrogate) {
+				if (code >= 0xDC00 && code <= 0xDFFF) {
+					nextBytes += 1;
+				} else {
+					nextBytes += (code <= 0x7F ? 1 : (code <= 0x7FF ? 2 : 3));
+				}
+				_pendingHighSurrogate = false;
+			} else {
+				if (code <= 0x7F) {
+					nextBytes += 1;
+				} else if (code <= 0x7FF) {
+					nextBytes += 2;
+				} else {
+					nextBytes += 3;
+					_pendingHighSurrogate = (code >= 0xD800 && code <= 0xDBFF);
+				}
+			}
+		}
+		if (nextBytes > _maxBytes) {
+			g_substitutionLimitHit = true;
+			throw std::runtime_error("substitution output limit exceeded");
+		}
+		_emittedBytes = nextBytes;
+		_out->push_back(ch);
+		return *this;
+	}
+
+	BoundedBackInserter &operator*() { return *this; }
+	BoundedBackInserter &operator++() { return *this; }
+	BoundedBackInserter operator++(int) { return *this; }
+
+private:
+	std::basic_string<CharT> *_out;
+	size_t _maxBytes;
+	size_t _emittedBytes = 0;
+	bool _pendingHighSurrogate = false;
+};
 
 /**
  * Find text in document, supporting both forward and backward
@@ -469,6 +529,7 @@ bool BoostRegexSearch::SearchParameters::isLineEnd(Sci::Position position) const
 
 const char *BoostRegexSearch::SubstituteByPosition(Document* doc, const char *text, Sci::Position *length) {
 	delete[] _substituted;
+	_substituted = nullptr;
 	_substituted = (doc->CodePage() == SC_CP_UTF8)
 		? _utf8.SubstituteByPosition(text, length)
 		: _ansi.SubstituteByPosition(text, length);
@@ -477,6 +538,14 @@ const char *BoostRegexSearch::SubstituteByPosition(Document* doc, const char *te
 
 template <class CharT, class CharacterIterator>
 char *BoostRegexSearch::EncodingDependent<CharT, CharacterIterator>::SubstituteByPosition(const char *text, Sci::Position *length) {
+	if (g_limitSubstitutionBytes) {
+		std::basic_string<CharT> formatted;
+		BoundedBackInserter<CharT> out(formatted, g_maxSubstitutionBytes);
+		_match.format(out, static_cast<const CharT*>(CharTPtr(text)), boost::format_all);
+		char *substituted = stringToCharPtr(formatted);
+		*length = static_cast<Sci::Position>(strlen(substituted));
+		return substituted;
+	}
 	char *substituted = stringToCharPtr(_match.format(static_cast<const CharT*>(CharTPtr(text)), boost::format_all));
 	*length = static_cast<int>(strlen(substituted));
 	return substituted;

@@ -56,16 +56,25 @@ struct EditorScreen: View {
 
             EditorCanvas(
                 text: model.text,
+                exceptions: model.exceptions,
                 revision: model.revision,
                 loadGeneration: model.syncedLoadGeneration,
                 wrapLines: wrapLines,
                 isReadOnly: isEditingDisabled,
-                onApplyUtf16Edit: { location, length, replacement, preserveBreaks in
+                onApplyUtf16Edit: { location, length, replacement, preserveBreaks, canvasGeneration in
                     document.applyUtf16Edit(
                         location: location,
                         length: length,
                         replacement: replacement,
-                        preserveBreaks: preserveBreaks
+                        preserveBreaks: preserveBreaks,
+                        expectedLoadGeneration: canvasGeneration
+                    )
+                },
+                onRestoreSnapshot: { restoredText, restoredExceptions, canvasGeneration in
+                    document.restoreSnapshot(
+                        text: restoredText,
+                        exceptions: restoredExceptions,
+                        expectedLoadGeneration: canvasGeneration
                     )
                 },
                 onFallbackTextChange: { updatedText, canvasGeneration in
@@ -81,7 +90,7 @@ struct EditorScreen: View {
                 eol: model.eol
             )
         }
-        .task(id: model.text) {
+        .task(id: model.revision) {
             let snapshot = model.text
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }
@@ -130,6 +139,7 @@ struct EditorScreen: View {
         .sheet(isPresented: $showFindSheet) {
             FindReplaceSheet(
                 text: model.text,
+                encoding: model.encoding,
                 eol: model.eol,
                 exceptions: model.exceptions,
                 documentRevision: model.revision,
@@ -172,6 +182,7 @@ struct EditorScreen: View {
         .sheet(isPresented: $showLineToolsSheet) {
             LineToolsSheet(
                 text: model.text,
+                encoding: model.encoding,
                 eol: model.eol,
                 exceptions: model.exceptions,
                 documentRevision: model.revision,
@@ -264,11 +275,13 @@ private struct StatusFeedbackBanner: View {
 
 private struct EditorCanvas: View {
     let text: String
+    let exceptions: [EolException]
     let revision: UInt64
     let loadGeneration: UInt64
     let wrapLines: Bool
     let isReadOnly: Bool
-    let onApplyUtf16Edit: (Int, Int, String, Bool) -> Bool
+    let onApplyUtf16Edit: (Int, Int, String, Bool, UInt64) -> Bool
+    let onRestoreSnapshot: (String, [EolException], UInt64) -> Bool
     let onFallbackTextChange: (String, UInt64) -> Void
 
     var body: some View {
@@ -278,11 +291,13 @@ private struct EditorCanvas: View {
             } else {
                 TesseraTextView(
                     text: text,
+                    exceptions: exceptions,
                     revision: revision,
                     loadGeneration: loadGeneration,
                     wrapLines: wrapLines,
                     isEditable: !isReadOnly,
                     onApplyUtf16Edit: onApplyUtf16Edit,
+                    onRestoreSnapshot: onRestoreSnapshot,
                     onFallbackTextChange: onFallbackTextChange
                 )
             }
@@ -323,11 +338,13 @@ private final class PasteAwareTextView: UITextView {
 
 private struct TesseraTextView: UIViewRepresentable {
     let text: String
+    let exceptions: [EolException]
     let revision: UInt64
     let loadGeneration: UInt64
     let wrapLines: Bool
     let isEditable: Bool
-    let onApplyUtf16Edit: (Int, Int, String, Bool) -> Bool
+    let onApplyUtf16Edit: (Int, Int, String, Bool, UInt64) -> Bool
+    let onRestoreSnapshot: (String, [EolException], UInt64) -> Bool
     let onFallbackTextChange: (String, UInt64) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -349,6 +366,7 @@ private struct TesseraTextView: UIViewRepresentable {
         view.delegate = context.coordinator
         applyWrapConfiguration(to: view, wrapLines: wrapLines)
         view.text = text
+        context.coordinator.textView = view
         context.coordinator.syncedRevision = revision
         context.coordinator.syncedLoadGeneration = loadGeneration
         context.coordinator.lastWrapLines = wrapLines
@@ -357,6 +375,7 @@ private struct TesseraTextView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.parent = self
+        context.coordinator.textView = uiView
         if uiView.isEditable != isEditable {
             uiView.isEditable = isEditable
         }
@@ -401,6 +420,7 @@ private struct TesseraTextView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: TesseraTextView
+        weak var textView: UITextView?
         var syncedRevision: UInt64 = 0
         var syncedLoadGeneration: UInt64 = 0
         var lastWrapLines: Bool = true
@@ -415,7 +435,8 @@ private struct TesseraTextView: UIViewRepresentable {
             shouldChangeTextIn range: NSRange,
             replacementText text: String
         ) -> Bool {
-            guard syncedLoadGeneration == parent.loadGeneration else {
+            let targetGeneration = syncedLoadGeneration
+            guard targetGeneration == parent.loadGeneration else {
                 return false
             }
             if textView.markedTextRange != nil {
@@ -427,16 +448,40 @@ private struct TesseraTextView: UIViewRepresentable {
             }
             let isPaste = (textView as? PasteAwareTextView)?.isPasting ?? false
             let preserveBreaks = isPaste || text.containsCarriageReturnCodeUnit
-            guard parent.onApplyUtf16Edit(range.location, range.length, text, preserveBreaks) else {
+            let priorText = textView.text ?? ""
+            let priorSelection = textView.selectedRange
+            let priorExceptions = parent.exceptions
+            guard parent.onApplyUtf16Edit(
+                range.location,
+                range.length,
+                text,
+                preserveBreaks,
+                targetGeneration
+            ) else {
                 return false
             }
             if text.containsCarriageReturnCodeUnit {
                 let normalized = text.normalizedToLF
-                let current = (textView.text ?? "") as NSString
-                if range.location + range.length <= current.length {
-                    textView.text = current.replacingCharacters(in: range, with: normalized)
-                    let caret = range.location + (normalized as NSString).length
-                    textView.selectedRange = NSRange(location: caret, length: 0)
+                let normalizedLength = (normalized as NSString).length
+                let current = priorText as NSString
+                if range.location + range.length <= textView.textStorage.length,
+                   range.location + range.length <= current.length {
+                    let replacedSubstring = current.substring(with: range)
+                    textView.textStorage.replaceCharacters(in: range, with: normalized)
+                    textView.selectedRange = NSRange(location: range.location + normalizedLength, length: 0)
+                    registerNormalizedPasteUndo(
+                        on: textView,
+                        targetGeneration: targetGeneration,
+                        replacedSubstring: replacedSubstring,
+                        normalizedLength: normalizedLength,
+                        restoreText: priorText,
+                        restoreExceptions: priorExceptions,
+                        restoreSelLoc: priorSelection.location,
+                        restoreSelLen: priorSelection.length,
+                        forwardRangeLoc: range.location,
+                        forwardRangeLen: range.length,
+                        forwardRawText: text
+                    )
                 }
                 syncedRevision = parent.revision
                 pendingDelegateSync = false
@@ -456,6 +501,116 @@ private struct TesseraTextView: UIViewRepresentable {
                 return
             }
             parent.onFallbackTextChange(textView.text ?? "", syncedLoadGeneration)
+        }
+
+        private func registerNormalizedPasteUndo(
+            on textView: UITextView,
+            targetGeneration: UInt64,
+            replacedSubstring: String,
+            normalizedLength: Int,
+            restoreText: String,
+            restoreExceptions: [EolException],
+            restoreSelLoc: Int,
+            restoreSelLen: Int,
+            forwardRangeLoc: Int,
+            forwardRangeLen: Int,
+            forwardRawText: String
+        ) {
+            textView.undoManager?.registerUndo(withTarget: self) { target in
+                MainActor.assumeIsolated {
+                    guard target.syncedLoadGeneration == targetGeneration,
+                          let view = target.textView,
+                          target.parent.onRestoreSnapshot(restoreText, restoreExceptions, targetGeneration) else {
+                        return
+                    }
+                    if forwardRangeLoc + normalizedLength <= view.textStorage.length {
+                        view.textStorage.replaceCharacters(
+                            in: NSRange(location: forwardRangeLoc, length: normalizedLength),
+                            with: replacedSubstring
+                        )
+                    } else {
+                        view.textStorage.replaceCharacters(
+                            in: NSRange(location: 0, length: view.textStorage.length),
+                            with: restoreText
+                        )
+                    }
+                    let maxLoc = (restoreText as NSString).length
+                    let safeLoc = min(restoreSelLoc, maxLoc)
+                    let safeLen = min(restoreSelLen, maxLoc - safeLoc)
+                    view.selectedRange = NSRange(location: safeLoc, length: safeLen)
+                    target.syncedRevision = target.parent.revision
+                    target.registerNormalizedPasteRedo(
+                        on: view,
+                        targetGeneration: targetGeneration,
+                        replacedSubstring: replacedSubstring,
+                        normalizedLength: normalizedLength,
+                        restoreText: restoreText,
+                        restoreExceptions: restoreExceptions,
+                        restoreSelLoc: restoreSelLoc,
+                        restoreSelLen: restoreSelLen,
+                        forwardRangeLoc: forwardRangeLoc,
+                        forwardRangeLen: forwardRangeLen,
+                        forwardRawText: forwardRawText
+                    )
+                }
+            }
+            textView.undoManager?.setActionName("Paste")
+        }
+
+        private func registerNormalizedPasteRedo(
+            on textView: UITextView,
+            targetGeneration: UInt64,
+            replacedSubstring: String,
+            normalizedLength: Int,
+            restoreText: String,
+            restoreExceptions: [EolException],
+            restoreSelLoc: Int,
+            restoreSelLen: Int,
+            forwardRangeLoc: Int,
+            forwardRangeLen: Int,
+            forwardRawText: String
+        ) {
+            textView.undoManager?.registerUndo(withTarget: self) { target in
+                MainActor.assumeIsolated {
+                    guard target.syncedLoadGeneration == targetGeneration,
+                          let view = target.textView,
+                          target.parent.onApplyUtf16Edit(
+                              forwardRangeLoc,
+                              forwardRangeLen,
+                              forwardRawText,
+                              true,
+                              targetGeneration
+                          ) else {
+                        return
+                    }
+                    let normalized = forwardRawText.normalizedToLF
+                    if forwardRangeLoc + forwardRangeLen <= view.textStorage.length {
+                        view.textStorage.replaceCharacters(
+                            in: NSRange(location: forwardRangeLoc, length: forwardRangeLen),
+                            with: normalized
+                        )
+                        view.selectedRange = NSRange(
+                            location: forwardRangeLoc + normalizedLength,
+                            length: 0
+                        )
+                    }
+                    target.syncedRevision = target.parent.revision
+                    target.registerNormalizedPasteUndo(
+                        on: view,
+                        targetGeneration: targetGeneration,
+                        replacedSubstring: replacedSubstring,
+                        normalizedLength: normalizedLength,
+                        restoreText: restoreText,
+                        restoreExceptions: restoreExceptions,
+                        restoreSelLoc: restoreSelLoc,
+                        restoreSelLen: restoreSelLen,
+                        forwardRangeLoc: forwardRangeLoc,
+                        forwardRangeLen: forwardRangeLen,
+                        forwardRawText: forwardRawText
+                    )
+                }
+            }
+            textView.undoManager?.setActionName("Paste")
         }
     }
 }
@@ -561,6 +716,7 @@ private struct EditorGlassBar: View {
 
 private struct FindReplaceSheet: View {
     let text: String
+    let encoding: String
     let eol: String
     let exceptions: [EolException]
     let documentRevision: UInt64
@@ -701,6 +857,7 @@ private struct FindReplaceSheet: View {
         let rep = replacement
         let mc = matchCase
         let dot = dotMatchesNewline
+        let currentEncoding = encoding
         let currentEol = eol
         let currentExceptions = exceptions
         let targetRevision = documentRevision
@@ -715,6 +872,7 @@ private struct FindReplaceSheet: View {
                         replacement: rep,
                         matchCase: mc,
                         dotMatchesNewline: dot,
+                        encoding: currentEncoding,
                         eol: currentEol,
                         exceptions: currentExceptions
                     )
@@ -836,6 +994,7 @@ private struct FormatSheet: View {
 
 private struct LineToolsSheet: View {
     let text: String
+    let encoding: String
     let eol: String
     let exceptions: [EolException]
     let documentRevision: UInt64
@@ -844,6 +1003,7 @@ private struct LineToolsSheet: View {
     let onComplete: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var activeTask: Task<Void, Never>?
     @State private var errorMessage: String?
 
     var body: some View {
@@ -874,41 +1034,56 @@ private struct LineToolsSheet: View {
                         .font(.footnote)
                 }
             }
-            .disabled(isReadOnly)
+            .disabled(isReadOnly || activeTask != nil)
             .navigationTitle("Line Operations")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
+                    Button("Close") {
+                        activeTask?.cancel()
+                        dismiss()
+                    }
                 }
+            }
+            .onDisappear {
+                activeTask?.cancel()
             }
         }
     }
 
     private func apply(_ operation: String, label: String) {
         guard !isReadOnly else { return }
-        do {
-            let result = try TesseraCoreBridge.transformLines(
-                text: text,
-                operation: operation,
-                eol: eol,
-                exceptions: exceptions
-            )
-            if result.text == text && result.exceptions == exceptions {
-                onComplete(label)
-                dismiss()
-                return
+        let source = text
+        let currentEncoding = encoding
+        let currentEol = eol
+        let currentExceptions = exceptions
+        let targetRevision = documentRevision
+        activeTask?.cancel()
+        activeTask = Task {
+            defer { activeTask = nil }
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try TesseraCoreBridge.transformLines(
+                        text: source,
+                        operation: operation,
+                        encoding: currentEncoding,
+                        eol: currentEol,
+                        exceptions: currentExceptions
+                    )
+                }.value
+                guard !Task.isCancelled else { return }
+                switch onApplyTransform(result.text, result.exceptions, targetRevision) {
+                case .applied, .unchanged:
+                    errorMessage = nil
+                    onComplete(label)
+                    dismiss()
+                case .staleRevision:
+                    errorMessage = "Document changed; transform cancelled."
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                errorMessage = error.localizedDescription
             }
-            switch onApplyTransform(result.text, result.exceptions, documentRevision) {
-            case .applied, .unchanged:
-                errorMessage = nil
-                onComplete(label)
-                dismiss()
-            case .staleRevision:
-                errorMessage = "Document changed; transform cancelled."
-            }
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 }

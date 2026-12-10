@@ -10,8 +10,13 @@
 #define SCFIND_REGEXP_SKIPCRLFASONE			   0x08000000
 
 #ifdef SCI_OWNREGEX
+#include <cstddef>
+#include <string>
 // Tessera: per thread, as BoostRegExSearch.cxx defines it.
 extern thread_local std::string g_exceptionMessage;
+extern thread_local bool g_limitSubstitutionBytes;
+extern thread_local size_t g_maxSubstitutionBytes;
+extern thread_local bool g_substitutionLimitHit;
 #endif
 
 #endif

@@ -401,6 +401,7 @@ enum TesseraCoreBridge {
         replacement: String,
         matchCase: Bool,
         dotMatchesNewline: Bool,
+        encoding: String = "UTF-8",
         eol: String = "LF",
         exceptions: [EolException] = []
     ) throws -> ReplaceResult {
@@ -408,21 +409,24 @@ enum TesseraCoreBridge {
         let jsonData: Data = try withUtf8Bytes(text) { textPtr, textLen in
             try withUtf8Bytes(pattern) { patPtr, patLen in
                 try withUtf8Bytes(replacement) { repPtr, repLen in
-                    try eol.withCString { cEol in
-                        try withOptionalCString(exceptionsJson) { cExc in
-                            let cJson = tessera_ios_regex_replace_json(
-                                textPtr,
-                                textLen,
-                                patPtr,
-                                patLen,
-                                repPtr,
-                                repLen,
-                                cEol,
-                                cExc,
-                                matchCase,
-                                dotMatchesNewline
-                            )
-                            return try takeOwnedJsonData(cJson)
+                    try encoding.withCString { cEncoding in
+                        try eol.withCString { cEol in
+                            try withOptionalCString(exceptionsJson) { cExc in
+                                let cJson = tessera_ios_regex_replace_json(
+                                    textPtr,
+                                    textLen,
+                                    patPtr,
+                                    patLen,
+                                    repPtr,
+                                    repLen,
+                                    cEncoding,
+                                    cEol,
+                                    cExc,
+                                    matchCase,
+                                    dotMatchesNewline
+                                )
+                                return try takeOwnedJsonData(cJson)
+                            }
                         }
                     }
                 }
@@ -446,22 +450,26 @@ enum TesseraCoreBridge {
     static func transformLines(
         text: String,
         operation: String,
+        encoding: String = "UTF-8",
         eol: String = "LF",
         exceptions: [EolException] = []
     ) throws -> TransformResult {
         let exceptionsJson = try encodeExceptionsJson(exceptions)
         let jsonData: Data = try withUtf8Bytes(text) { textPtr, textLen in
             try operation.withCString { cOp in
-                try eol.withCString { cEol in
-                    try withOptionalCString(exceptionsJson) { cExc in
-                        let cJson = tessera_ios_transform_lines_json(
-                            textPtr,
-                            textLen,
-                            cOp,
-                            cEol,
-                            cExc
-                        )
-                        return try takeOwnedJsonData(cJson)
+                try encoding.withCString { cEncoding in
+                    try eol.withCString { cEol in
+                        try withOptionalCString(exceptionsJson) { cExc in
+                            let cJson = tessera_ios_transform_lines_json(
+                                textPtr,
+                                textLen,
+                                cOp,
+                                cEncoding,
+                                cEol,
+                                cExc
+                            )
+                            return try takeOwnedJsonData(cJson)
+                        }
                     }
                 }
             }

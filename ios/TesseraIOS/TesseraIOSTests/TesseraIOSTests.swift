@@ -591,4 +591,106 @@ final class TesseraIOSTests: XCTestCase {
             )
         )
     }
+
+    @MainActor
+    func testApplyUtf16EditRejectsStaleCanvasGenerationAfterReload() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("canvas-gen.txt")
+        try Data("alpha beta\n".utf8).write(to: fileURL)
+
+        let doc = TesseraBoundDocument(fileURL: fileURL)
+        try doc.read(from: fileURL)
+        doc.syncFromState()
+        let oldGeneration = doc.model.syncedLoadGeneration
+
+        try Data("gamma delta\n".utf8).write(to: fileURL)
+        try doc.read(from: fileURL)
+        doc.syncFromState()
+
+        // Canvas submitting offsets captured before the reload must be refused even after syncFromState.
+        XCTAssertFalse(
+            doc.applyUtf16Edit(
+                location: 0,
+                length: 5,
+                replacement: "stale",
+                preserveBreaks: false,
+                expectedLoadGeneration: oldGeneration
+            )
+        )
+        XCTAssertEqual(doc.model.text, "gamma delta\n")
+    }
+
+    @MainActor
+    func testRestoreSnapshotRestoresPriorTextAndMixedEolExceptions() throws {
+        let doc = TesseraBoundDocument(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("undo.txt"))
+        doc.applyDecoded(DecodedDocument(
+            text: "a\nb\nc",
+            encoding: "UTF-8",
+            eol: "LF",
+            exceptions: [EolException(offset: 1, eol: "CRLF")],
+            lossless: true
+        ))
+        let gen = doc.model.syncedLoadGeneration
+        let priorText = doc.model.text
+        let priorExceptions = doc.model.exceptions
+
+        XCTAssertTrue(doc.applyUtf16Edit(location: 1, length: 1, replacement: "\r\n", preserveBreaks: true))
+        XCTAssertTrue(doc.restoreSnapshot(text: priorText, exceptions: priorExceptions, expectedLoadGeneration: gen))
+        XCTAssertEqual(doc.model.text, priorText)
+        XCTAssertEqual(doc.model.exceptions, priorExceptions)
+        XCTAssertFalse(doc.restoreSnapshot(text: "wrong", exceptions: [], expectedLoadGeneration: gen &+ 1))
+    }
+
+    func testRegexReplaceAllRejectsExpansionExceedingSixteenMiBEncodedSaveLimit() {
+        let line = String(repeating: "a", count: 1_799) + "\n"
+        let nineMiB = String(repeating: line, count: 5_000)
+        XCTAssertThrowsError(
+            try TesseraCoreBridge.regexReplaceAll(
+                text: nineMiB,
+                pattern: "^.+$",
+                replacement: "$0$0",
+                matchCase: true,
+                dotMatchesNewline: false,
+                encoding: "UTF-8",
+                eol: "LF",
+                exceptions: []
+            )
+        ) { error in
+            XCTAssertTrue(
+                error.localizedDescription.contains("save limit"),
+                "Unexpected error: \(error.localizedDescription)"
+            )
+        }
+    }
+
+    @MainActor
+    func testBytewiseSortDistinguishesPrecomposedAndDecomposedLines() throws {
+        let nfc = "é"
+        let nfd = "e\u{0301}"
+        let doc = TesseraBoundDocument(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("sort-norm.txt"))
+        let input = "\(nfc)\n\(nfd)\n"
+        doc.applyDecoded(DecodedDocument(
+            text: input,
+            encoding: "UTF-8",
+            eol: "LF",
+            exceptions: [],
+            lossless: true
+        ))
+        let rev = doc.model.revision
+        let sorted = try TesseraCoreBridge.transformLines(
+            text: input,
+            operation: "sort_asc",
+            encoding: "UTF-8",
+            eol: "LF",
+            exceptions: []
+        )
+        XCTAssertFalse(sorted.text.utf8.elementsEqual(input.utf8))
+        XCTAssertEqual(
+            doc.applyLineTransform(text: sorted.text, exceptions: sorted.exceptions, expectedRevision: rev),
+            .applied
+        )
+    }
 }

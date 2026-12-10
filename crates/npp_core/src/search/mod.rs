@@ -756,25 +756,32 @@ impl Searcher {
             range.clone(),
             max_matches,
             |searcher, found| {
-                if let Some(limit) = max_bytes {
-                    let upper = if regex {
-                        estimate_format_upper_bound(&replacement, &found, searcher.len())
+                let text = if let Some(limit) = max_bytes {
+                    let remaining =
+                        limit.saturating_sub(searcher.len().saturating_sub(found.len()));
+                    if regex {
+                        match searcher.doc.format_all_up_to(&replacement, remaining) {
+                            Ok(formatted) => formatted,
+                            Err(npp_regex::BoundedFormatError::Limit(_)) => {
+                                budget_error = Some(ReplaceBudgetError::OutputSizeLimit(limit));
+                                return Err(Error::Search(format!(
+                                    "replace all exceeded {limit} byte output limit"
+                                )));
+                            }
+                            Err(npp_regex::BoundedFormatError::Format(err)) => {
+                                return Err(Error::from(err));
+                            }
+                        }
                     } else {
-                        replacement.len()
-                    };
-                    if searcher
-                        .len()
-                        .saturating_sub(found.len())
-                        .saturating_add(upper)
-                        > limit
-                    {
-                        budget_error = Some(ReplaceBudgetError::OutputSizeLimit(limit));
-                        return Err(Error::Search(format!(
-                            "replace all exceeded {limit} byte output limit"
-                        )));
+                        if replacement.len() > remaining {
+                            budget_error = Some(ReplaceBudgetError::OutputSizeLimit(limit));
+                            return Err(Error::Search(format!(
+                                "replace all exceeded {limit} byte output limit"
+                            )));
+                        }
+                        replacement.clone()
                     }
-                }
-                let text = if regex {
+                } else if regex {
                     searcher.doc.format_all(&replacement)?
                 } else {
                     replacement.clone()
@@ -1076,141 +1083,6 @@ fn flags(options: &Options, operation: Operation) -> FindFlags {
     }
 }
 
-fn has_case_escape(replacement: &str) -> bool {
-    let bytes = replacement.as_bytes();
-    bytes
-        .windows(2)
-        .any(|pair| pair[0] == b'\\' && matches!(pair[1], b'u' | b'l' | b'U' | b'L'))
-}
-
-/// Conservative upper bound on Boost `format_all` output bytes so runaway `$0`/`$'`/`\0`
-/// expansions abort before `format_all` allocates past `max_bytes`.
-fn estimate_format_upper_bound(replacement: &str, found: &Range<usize>, doc_len: usize) -> usize {
-    let bytes = replacement.as_bytes();
-    let mult = if has_case_escape(replacement) { 4 } else { 1 };
-    let match_bound = found.len().saturating_mul(mult);
-    let prematch_bound = found.start.saturating_mul(mult);
-    let postmatch_bound = doc_len.saturating_sub(found.end).saturating_mul(mult);
-    let mut total = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => {
-                let step = match bytes.get(i + 1) {
-                    None => {
-                        total = total.saturating_add(mult);
-                        1
-                    }
-                    Some(b'\\') => {
-                        total = total.saturating_add(mult);
-                        2
-                    }
-                    Some(b'0'..=b'9') => {
-                        total = total.saturating_add(match_bound);
-                        2
-                    }
-                    Some(b'g') => {
-                        total = total.saturating_add(match_bound);
-                        if matches!(bytes.get(i + 2), Some(b'{' | b'<' | b'\'')) {
-                            let close = match bytes[i + 2] {
-                                b'{' => b'}',
-                                b'<' => b'>',
-                                _ => b'\'',
-                            };
-                            if let Some(rel) = bytes[i + 3..].iter().position(|&b| b == close) {
-                                3 + rel + 1
-                            } else {
-                                2
-                            }
-                        } else {
-                            2
-                        }
-                    }
-                    Some(_) => {
-                        total = total.saturating_add(4usize.saturating_mul(mult));
-                        2
-                    }
-                };
-                i += step;
-            }
-            b'$' => {
-                let (bound, step) = estimate_dollar_token(
-                    &bytes[i..],
-                    mult,
-                    match_bound,
-                    prematch_bound,
-                    postmatch_bound,
-                );
-                total = total.saturating_add(bound);
-                i += step;
-            }
-            _ => {
-                total = total.saturating_add(mult);
-                i += 1;
-            }
-        }
-    }
-    total
-}
-
-fn estimate_dollar_token(
-    tail: &[u8],
-    mult: usize,
-    match_bound: usize,
-    prematch_bound: usize,
-    postmatch_bound: usize,
-) -> (usize, usize) {
-    match tail.get(1) {
-        Some(b'$') => (mult, 2),
-        Some(b'`') => (prematch_bound, 2),
-        Some(b'\'') => (postmatch_bound, 2),
-        Some(b'&' | b'^') => (match_bound, 2),
-        Some(b'+') => {
-            if tail.get(2) == Some(&b'{')
-                && let Some(end) = tail[3..].iter().position(|&b| b == b'}')
-            {
-                return (match_bound, 3 + end + 1);
-            }
-            (match_bound, 2)
-        }
-        Some(b'{') => {
-            if let Some(end) = tail[2..].iter().position(|&b| b == b'}') {
-                let name = &tail[2..2 + end];
-                let clean = name.strip_prefix(b"^").unwrap_or(name);
-                let bound = if clean == b"PREMATCH" {
-                    prematch_bound
-                } else if clean == b"POSTMATCH" {
-                    postmatch_bound
-                } else {
-                    match_bound
-                };
-                return (bound, 2 + end + 1);
-            }
-            (match_bound, 2)
-        }
-        Some(b'0'..=b'9') => {
-            let digits = tail[1..].iter().take_while(|b| b.is_ascii_digit()).count();
-            (match_bound, 1 + digits)
-        }
-        Some(_) => {
-            let rest = &tail[1..];
-            for (verb, bound) in [
-                (b"PREMATCH".as_slice(), prematch_bound),
-                (b"POSTMATCH".as_slice(), postmatch_bound),
-                (b"LAST_PAREN_MATCH".as_slice(), match_bound),
-                (b"LAST_SUBMATCH_RESULT".as_slice(), match_bound),
-                (b"MATCH".as_slice(), match_bound),
-            ] {
-                if rest.starts_with(verb) {
-                    return (bound, 1 + verb.len());
-                }
-            }
-            (mult, 1)
-        }
-        None => (mult, 1),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     /// `folded` over the rows of each of Scintilla's tables: a symmetric range (A-Z), a singleton
@@ -1342,11 +1214,11 @@ mod tests {
             mode: super::Mode::Regex,
             ..super::Options::default()
         };
-        for (pattern, rep) in [(".*", "$0$0$0"), ("^.", "$'$'$'")] {
+        for (pattern, rep) in [(".*", "$0$0$0"), ("^.", "$'$'$'"), ("(?=(.*))", "$1$1$1")] {
             let mut searcher = super::Searcher::new(&doc);
             let err = searcher
                 .replace_up_to(pattern, rep, &options, 0..0, 100, 3_500)
-                .expect_err("expected pre-flight capture budget rejection");
+                .expect_err("expected capture budget rejection");
             assert!(matches!(
                 err,
                 super::ReplaceBudgetError::OutputSizeLimit(3_500)

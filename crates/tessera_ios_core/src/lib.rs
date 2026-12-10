@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 const MAX_REGEX_MATCHES: usize = 10_000;
 const MAX_IOS_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_IOS_REPLACE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_IOS_SORT_LINES: usize = 200_000;
 
 /// Opaque handle holding `safe_save::FileBinding` for a document opened or saved from iOS.
 pub struct TesseraBoundFile(FileBinding);
@@ -481,12 +482,14 @@ pub fn regex_search(
     Ok(RegexSearchOutcome { matches, truncated })
 }
 
+#[expect(clippy::too_many_arguments)]
 pub fn regex_replace_all(
     text: &str,
     pattern: &str,
     replacement: &str,
     match_case: bool,
     dot_matches_newline: bool,
+    encoding: &str,
     eol: &str,
     exceptions: &[(usize, Eol)],
 ) -> Result<RegexReplaceOutcome, String> {
@@ -530,12 +533,30 @@ pub fn regex_replace_all(
         prev = range.end;
     }
     updated.push_str(&text[prev..]);
+    ensure_encoded_within_ios_limit(&updated, encoding, eol, &applied.exceptions)?;
     Ok(RegexReplaceOutcome {
         text: updated,
         exceptions: applied.exceptions,
         count: outcome.count,
         truncated,
     })
+}
+
+fn ensure_encoded_within_ios_limit(
+    text: &str,
+    encoding: &str,
+    eol: &str,
+    exceptions: &[(usize, Eol)],
+) -> Result<(), String> {
+    let encoded = encode_document_text(text, encoding, eol, exceptions.to_vec())?;
+    if encoded.len() as u64 > MAX_IOS_DOCUMENT_BYTES {
+        return Err(format!(
+            "result exceeds the {} MiB iOS save limit ({} bytes in {encoding})",
+            MAX_IOS_DOCUMENT_BYTES / (1024 * 1024),
+            encoded.len()
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -586,80 +607,154 @@ pub fn reconcile_range_edit(
 pub fn transform_lines(
     text: &str,
     op: &str,
+    encoding: &str,
     eol: &str,
     exceptions: &[(usize, Eol)],
 ) -> Result<LineTransformOutcome, String> {
     let base_eol = parse_eol(eol)?;
     let ends_with_newline = text.ends_with('\n');
-    let mut lines: Vec<(&str, Eol)> = Vec::new();
-    let mut exc_iter = exceptions.iter().peekable();
-    let mut line_start = 0usize;
-    for (nl_idx, _) in text.match_indices('\n') {
-        let ending = match exc_iter.next_if(|&&(at, _)| at == nl_idx) {
-            Some(&(_, kind)) => kind,
-            None => base_eol,
+    let newline_count = text.as_bytes().iter().filter(|&&b| b == b'\n').count();
+    let total_lines = newline_count + usize::from(!text.is_empty() && !ends_with_newline);
+
+    if matches!(op, "sort_asc" | "sort_desc" | "sort_ci_asc") {
+        if total_lines > MAX_IOS_SORT_LINES {
+            return Err(format!(
+                "line sort exceeds the {MAX_IOS_SORT_LINES} line iOS limit ({total_lines} lines)"
+            ));
+        }
+        let mut lines: Vec<(&str, Eol)> = Vec::with_capacity(total_lines);
+        let mut exc_iter = exceptions.iter().peekable();
+        let mut line_start = 0usize;
+        for (nl_idx, _) in text.match_indices('\n') {
+            let ending = exc_iter
+                .next_if(|&&(at, _)| at == nl_idx)
+                .map_or(base_eol, |&(_, kind)| kind);
+            lines.push((&text[line_start..nl_idx], ending));
+            line_start = nl_idx + 1;
+        }
+        if line_start < text.len() {
+            lines.push((&text[line_start..], base_eol));
+        }
+
+        let (kind, desc) = match op {
+            "sort_desc" => (SortKind::Lexicographic, true),
+            "sort_ci_asc" => (SortKind::LexicographicIgnoreCase, false),
+            _ => (SortKind::Lexicographic, false),
         };
-        lines.push((&text[line_start..nl_idx], ending));
-        line_start = nl_idx + 1;
-    }
-    if line_start < text.len() {
-        lines.push((&text[line_start..], base_eol));
+        let strs: Vec<&str> = lines.iter().map(|&(s, _)| s).collect();
+        let order = sort_order(&strs, kind, desc, Columns::default())
+            .map_err(|err| format!("sort error at line {}", err.0 + 1))?;
+
+        let mut out_text = String::with_capacity(text.len());
+        let mut out_exceptions = Vec::new();
+        let count = order.len();
+        for (out_idx, src_idx) in order.into_iter().enumerate() {
+            let (line, brk) = lines[src_idx];
+            out_text.push_str(line);
+            if out_idx + 1 < count || ends_with_newline {
+                if brk != base_eol {
+                    out_exceptions.push((out_text.len(), brk));
+                }
+                out_text.push('\n');
+            }
+        }
+        ensure_encoded_within_ios_limit(&out_text, encoding, eol, &out_exceptions)?;
+        return Ok(LineTransformOutcome {
+            text: out_text,
+            exceptions: out_exceptions,
+        });
     }
 
-    let kept: Vec<(String, Eol)> = match op {
-        "sort_asc" | "sort_desc" | "sort_ci_asc" => {
-            let (kind, desc) = match op {
-                "sort_desc" => (SortKind::Lexicographic, true),
-                "sort_ci_asc" => (SortKind::LexicographicIgnoreCase, false),
-                _ => (SortKind::Lexicographic, false),
-            };
-            let strs: Vec<&str> = lines.iter().map(|&(s, _)| s).collect();
-            let order = sort_order(&strs, kind, desc, Columns::default())
-                .map_err(|err| format!("sort error at line {}", err.0 + 1))?;
-            order
-                .into_iter()
-                .map(|idx| (lines[idx].0.to_owned(), lines[idx].1))
-                .collect()
-        }
-        "trim_trailing" => lines
-            .into_iter()
-            .map(|(line, brk)| (line.trim_end_matches([' ', '\t', '\r']).to_owned(), brk))
-            .collect(),
-        "dedup_consecutive" => {
-            let mut out: Vec<(String, Eol)> = Vec::with_capacity(lines.len());
-            for (line, brk) in lines {
-                if out.last().map(|(s, _)| s.as_str()) != Some(line) {
-                    out.push((line.to_owned(), brk));
-                }
-            }
-            out
-        }
-        "remove_empty" => lines
-            .into_iter()
-            .filter(|(line, _)| !line.trim().is_empty())
-            .map(|(line, brk)| (line.to_owned(), brk))
-            .collect(),
-        other => return Err(format!("unknown line transform: {other}")),
-    };
+    if !matches!(op, "trim_trailing" | "dedup_consecutive" | "remove_empty") {
+        return Err(format!("unknown line transform: {op}"));
+    }
 
     let mut out_text = String::with_capacity(text.len());
     let mut out_exceptions = Vec::new();
-    let count = kept.len();
-    for (idx, (line, brk)) in kept.into_iter().enumerate() {
-        out_text.push_str(&line);
-        let is_last = idx + 1 == count;
-        if !is_last || ends_with_newline {
-            let break_offset = out_text.len();
-            if brk != base_eol {
-                out_exceptions.push((break_offset, brk));
+    let mut pending: Option<(&str, Eol)> = None;
+    let mut prev_kept: Option<&str> = None;
+
+    let mut exc_iter = exceptions.iter().peekable();
+    let mut line_start = 0usize;
+    for (nl_idx, _) in text.match_indices('\n') {
+        let ending = exc_iter
+            .next_if(|&&(at, _)| at == nl_idx)
+            .map_or(base_eol, |&(_, kind)| kind);
+        stream_line_op(
+            op,
+            &text[line_start..nl_idx],
+            ending,
+            base_eol,
+            &mut prev_kept,
+            &mut pending,
+            &mut out_text,
+            &mut out_exceptions,
+        );
+        line_start = nl_idx + 1;
+    }
+    if line_start < text.len() {
+        stream_line_op(
+            op,
+            &text[line_start..],
+            base_eol,
+            base_eol,
+            &mut prev_kept,
+            &mut pending,
+            &mut out_text,
+            &mut out_exceptions,
+        );
+    }
+    if let Some((last_line, last_brk)) = pending {
+        out_text.push_str(last_line);
+        if ends_with_newline {
+            if last_brk != base_eol {
+                out_exceptions.push((out_text.len(), last_brk));
             }
             out_text.push('\n');
         }
     }
+    ensure_encoded_within_ios_limit(&out_text, encoding, eol, &out_exceptions)?;
     Ok(LineTransformOutcome {
         text: out_text,
         exceptions: out_exceptions,
     })
+}
+
+#[expect(clippy::too_many_arguments)]
+fn stream_line_op<'a>(
+    op: &str,
+    raw_line: &'a str,
+    brk: Eol,
+    base_eol: Eol,
+    prev_kept: &mut Option<&'a str>,
+    pending: &mut Option<(&'a str, Eol)>,
+    out_text: &mut String,
+    out_exceptions: &mut Vec<(usize, Eol)>,
+) {
+    let next = match op {
+        "trim_trailing" => (raw_line.trim_end_matches([' ', '\t', '\r']), brk),
+        "dedup_consecutive" => {
+            if *prev_kept == Some(raw_line) {
+                return;
+            }
+            *prev_kept = Some(raw_line);
+            (raw_line, brk)
+        }
+        "remove_empty" => {
+            if raw_line.trim().is_empty() {
+                return;
+            }
+            (raw_line, brk)
+        }
+        _ => unreachable!(),
+    };
+    if let Some((line, prev_brk)) = pending.replace(next) {
+        out_text.push_str(line);
+        if prev_brk != base_eol {
+            out_exceptions.push((out_text.len(), prev_brk));
+        }
+        out_text.push('\n');
+    }
 }
 
 /// # Safety
@@ -951,7 +1046,7 @@ pub unsafe extern "C" fn tessera_ios_write_bound_json(
             encode_document_text(text, encoding, eol, exceptions).map_err(WriteFailure::Other)?;
         if encoded.len() as u64 > MAX_IOS_DOCUMENT_BYTES {
             return Err(WriteFailure::Other(format!(
-                "encoded document exceeds the {} MiB iOS limit ({} bytes)",
+                "result exceeds the {} MiB iOS save limit ({} bytes in {encoding})",
                 MAX_IOS_DOCUMENT_BYTES / (1024 * 1024),
                 encoded.len()
             )));
@@ -1156,6 +1251,7 @@ pub unsafe extern "C" fn tessera_ios_regex_replace_json(
     pattern_len: usize,
     replacement_bytes: *const u8,
     replacement_len: usize,
+    encoding: *const c_char,
     eol: *const c_char,
     exceptions_json: *const c_char,
     match_case: bool,
@@ -1163,11 +1259,12 @@ pub unsafe extern "C" fn tessera_ios_regex_replace_json(
 ) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: Caller guarantees all three slices are readable for this call.
-        let (Ok(text), Ok(pattern), Ok(replacement)) = (unsafe {
+        let (Ok(text), Ok(pattern), Ok(replacement), Ok(encoding_str)) = (unsafe {
             (
                 bytes_to_str(text_bytes, text_len),
                 bytes_to_str(pattern_bytes, pattern_len),
                 bytes_to_str(replacement_bytes, replacement_len),
+                cstr_to_str(encoding),
             )
         }) else {
             return ReplaceResponse {
@@ -1198,6 +1295,7 @@ pub unsafe extern "C" fn tessera_ios_regex_replace_json(
             replacement,
             match_case,
             dot_matches_newline,
+            encoding_str,
             &eol_str,
             &exceptions,
         ) {
@@ -1241,14 +1339,16 @@ pub unsafe extern "C" fn tessera_ios_transform_lines_json(
     text_bytes: *const u8,
     text_len: usize,
     op: *const c_char,
+    encoding: *const c_char,
     eol: *const c_char,
     exceptions_json: *const c_char,
 ) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: Caller guarantees `text_bytes` covers `text_len` bytes for this call.
-        let (Ok(text), Ok(op)) = (
+        let (Ok(text), Ok(op), Ok(encoding_str)) = (
             unsafe { bytes_to_str(text_bytes, text_len) },
             cstr_to_str(op),
+            cstr_to_str(encoding),
         ) else {
             return TransformResponse {
                 ok: false,
@@ -1268,7 +1368,7 @@ pub unsafe extern "C" fn tessera_ios_transform_lines_json(
                 };
             }
         };
-        match transform_lines(text, op, &eol_str, &exceptions) {
+        match transform_lines(text, op, encoding_str, &eol_str, &exceptions) {
             Ok(outcome) => TransformResponse {
                 ok: true,
                 text: Some(outcome.text),
@@ -1429,6 +1529,7 @@ mod tests {
             r"$1:$2",
             true,
             false,
+            "UTF-8",
             "LF",
             &[],
         )
@@ -1441,7 +1542,7 @@ mod tests {
     #[test]
     fn replace_all_stops_revisiting_zero_width_lookahead() {
         let outcome =
-            regex_replace_all("a", "(?=a)", "x", true, false, "LF", &[]).expect("replace");
+            regex_replace_all("a", "(?=a)", "x", true, false, "UTF-8", "LF", &[]).expect("replace");
         assert!(!outcome.truncated);
         assert_eq!(outcome.count, 1);
         assert_eq!(outcome.text, "xa");
@@ -1461,6 +1562,7 @@ mod tests {
             "YY",
             true,
             false,
+            &decoded.encoding,
             decoded.eol,
             &exceptions,
         )
@@ -1483,8 +1585,8 @@ mod tests {
         assert_eq!(search.matches[0].utf16_start, 1);
         assert_eq!(search.matches[0].utf16_end, 2);
 
-        let replaced =
-            regex_replace_all("foo", "foo", r"a\r\nb", true, false, "LF", &[]).expect("replace");
+        let replaced = regex_replace_all("foo", "foo", r"a\r\nb", true, false, "UTF-8", "LF", &[])
+            .expect("replace");
         assert_eq!(replaced.count, 1);
         assert_eq!(replaced.text, "a\nb");
         assert_eq!(replaced.exceptions, vec![(1, Eol::Windows)]);
@@ -1747,37 +1849,66 @@ mod tests {
     #[test]
     fn line_transforms_sort_trim_dedup_and_strip_blank() {
         assert_eq!(
-            transform_lines("b  \na\t\na\n\n", "trim_trailing", "LF", &[])
+            transform_lines("b  \na\t\na\n\n", "trim_trailing", "UTF-8", "LF", &[])
                 .expect("trim")
                 .text,
             "b\na\na\n\n"
         );
         assert_eq!(
-            transform_lines("c\na\nb\n", "sort_asc", "LF", &[])
+            transform_lines("c\na\nb\n", "sort_asc", "UTF-8", "LF", &[])
                 .expect("sort")
                 .text,
             "a\nb\nc\n"
         );
         assert_eq!(
-            transform_lines("a\na\nb\n", "dedup_consecutive", "LF", &[])
+            transform_lines("a\na\nb\n", "dedup_consecutive", "UTF-8", "LF", &[])
                 .expect("dedup")
                 .text,
             "a\nb\n"
         );
         assert_eq!(
-            transform_lines("a\n\n  \nb\n", "remove_empty", "LF", &[])
+            transform_lines("a\n\n  \nb\n", "remove_empty", "UTF-8", "LF", &[])
                 .expect("remove")
                 .text,
             "a\nb\n"
         );
 
-        let mixed = transform_lines("a \nb\nc ", "trim_trailing", "CRLF", &[(4, Eol::Unix)])
-            .expect("mixed trim");
+        let mixed = transform_lines(
+            "a \nb\nc ",
+            "trim_trailing",
+            "UTF-8",
+            "CRLF",
+            &[(4, Eol::Unix)],
+        )
+        .expect("mixed trim");
         assert_eq!(mixed.text, "a\nb\nc");
         assert_eq!(mixed.exceptions, vec![(3, Eol::Unix)]);
         let bytes =
             encode_document_text(&mixed.text, "UTF-8", "CRLF", mixed.exceptions).expect("encode");
         assert_eq!(bytes, b"a\r\nb\nc");
+    }
+
+    #[test]
+    fn line_sort_rejects_excessive_line_count_before_allocation() {
+        let many_lines = "\n".repeat(MAX_IOS_SORT_LINES + 5);
+        let err = transform_lines(&many_lines, "sort_asc", "UTF-8", "LF", &[])
+            .expect_err("expected sort line limit");
+        assert!(err.contains("line iOS limit"), "unexpected error: {err}");
+        // Streaming remove_empty does not allocate per-line vectors and handles huge blank files cleanly.
+        let stripped =
+            transform_lines(&many_lines, "remove_empty", "UTF-8", "LF", &[]).expect("remove_empty");
+        assert!(stripped.text.is_empty());
+    }
+
+    #[test]
+    fn regex_replace_all_rejects_expansion_exceeding_save_limit() {
+        // 5,000 lines * 1,800 B = 9 MiB (< 10,000 matches); doubling each line to ~18 MiB sits
+        // under the 32 MiB search cap yet exceeds the 16 MiB iOS save limit.
+        let line = format!("{}\n", "a".repeat(1_799));
+        let nine_mib = line.repeat(5_000);
+        let err = regex_replace_all(&nine_mib, "^.+$", "$0$0", true, false, "UTF-8", "LF", &[])
+            .expect_err("expected 16 MiB encoded save limit rejection");
+        assert!(err.contains("save limit"), "unexpected error: {err}");
     }
 
     #[test]
@@ -1809,7 +1940,7 @@ mod tests {
     fn regex_replace_all_aborts_cleanly_at_output_size_budget() {
         let input = "a".repeat(5_000);
         let growth = "x".repeat(10_000);
-        let err = regex_replace_all(&input, "a", &growth, true, false, "LF", &[])
+        let err = regex_replace_all(&input, "a", &growth, true, false, "UTF-8", "LF", &[])
             .expect_err("expected byte output budget rejection");
         assert!(err.contains("byte output limit"), "unexpected error: {err}");
     }

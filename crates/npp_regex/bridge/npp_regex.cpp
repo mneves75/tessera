@@ -402,4 +402,64 @@ bool npp_regex_format(Handle *handle, const char *format, const char **out, size
 	return false;
 }
 
+// Bounded variant of npp_regex_format (returns 1 = ok, -2 = maxBytes exceeded, -1 = other failure).
+int npp_regex_format_bounded(
+	Handle *handle,
+	const char *format,
+	size_t maxBytes,
+	const char **out,
+	size_t *outLength
+) noexcept {
+	if (!handle->doc.RegexMatchIsCurrent()) {
+		keepMessage(handle, "No regex match on the text as it is now");
+		return -1;
+	}
+	struct ScopeGuard {
+		ScopeGuard(size_t limit) noexcept {
+			g_limitSubstitutionBytes = true;
+			g_maxSubstitutionBytes = limit;
+			g_substitutionLimitHit = false;
+		}
+		~ScopeGuard() noexcept {
+			g_limitSubstitutionBytes = false;
+			g_maxSubstitutionBytes = 0;
+		}
+	} guard(maxBytes);
+
+	const bool hadBuffer = handle->substituted;
+	try {
+		Sci::Position length = 0;
+		const char *substituted = handle->doc.SubstituteByPosition(format, &length);
+		if (substituted == nullptr) {
+			keepMessage(handle, "No search has run on this document");
+			return -1;
+		}
+		handle->substituted = true;
+		handle->output.assign(substituted, static_cast<size_t>(length));
+		*out = handle->output.data();
+		*outLength = handle->output.size();
+		return 1;
+	} catch (const std::bad_alloc &) {
+		if (hadBuffer)
+			std::abort();
+		keepMessage(handle, "Out of memory while formatting");
+		return -1;
+	} catch (const std::exception &ex) {
+		if (g_substitutionLimitHit) {
+			// BoostRegExSearch::SubstituteByPosition nulled _substituted before formatting.
+			g_substitutionLimitHit = false;
+			handle->substituted = false;
+			keepMessage(handle, ex.what());
+			return -2;
+		}
+		abandonIfFreed(handle, hadBuffer);
+		keepMessage(handle, ex.what());
+		return -1;
+	} catch (...) {
+		abandonIfFreed(handle, hadBuffer);
+		keepMessage(handle, "Unexpected exception while formatting");
+		return -1;
+	}
+}
+
 }

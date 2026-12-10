@@ -202,6 +202,10 @@ pub fn is_global_ip(ip: IpAddr) -> bool {
                 return is_global_ip(IpAddr::V4(mapped));
             }
             let s = v6.segments();
+            // RFC 8215 local-use IPv6 translation prefix (64:ff9b:1::/48) is non-global.
+            if s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001 {
+                return false;
+            }
             // NAT64 well-known prefix (64:ff9b::/96) embeds the IPv4 target in s[6..=7].
             if s[0] == 0x0064 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
                 let embedded = Ipv4Addr::from(((u32::from(s[6])) << 16) | u32::from(s[7]));
