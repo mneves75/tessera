@@ -20,3 +20,15 @@
 3. Re-run ADR 0011's checks on the new build: `./init.sh`, a launch with `TESSERA_DATA_DIR`, the
    40-second socket sample, the save round trip, and the window close and quit prompts.
 4. Record the new numbers in ADR 0011 and the tag in `00-overview.md`.
+
+## Standalone GPUI (`zed-industries/gpui`)
+
+- `zed-industries/gpui` (`v0.3.0`) cannot replace Zed's in-tree `crates/gpui` directly while
+  `editor`, `workspace`, `project`, and `ui` depend on Zed's workspace `gpui` types (`Entity`,
+  `Window`, `App`, `View` type-unification).
+- Upstream `zed-industries/gpui` branches audited at `1.0.0-beta.5`:
+  - `limit-decoded-image-size` (`gpui#291`): backported into `vendor/zed/gpui.patch` (`img.rs`,
+    `platform.rs`) for defense-in-depth against oversized still/GIF/animated WebP allocations.
+  - `gpui-scene-replay-fast-path`, `gpui-text-paint-line-hoist`,
+    `gpui-text-merge-runs-at-spaces`: tracked for future Zed tags or targeted Hillclimb
+    backports once `v1.33.0` lands.

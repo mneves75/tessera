@@ -1,8 +1,8 @@
 diff --git a/src/app.rs b/src/app.rs
-index e017195..fd5e81d 100644
+index a0a9de7..169f772 100644
 --- a/src/app.rs
 +++ b/src/app.rs
-@@ -878,6 +878,13 @@ enum PlatformOwnedDragState {
+@@ -960,6 +960,13 @@ enum PlatformOwnedDragState {
      RestoredInSourceWindow,
  }
  
@@ -16,7 +16,7 @@ index e017195..fd5e81d 100644
  /// Contains the state of the full application, and passed as a reference to a variety of callbacks.
  /// Other [Context] derefs to this type.
  /// You need a reference to an `App` to access the state of a [Entity].
-@@ -2095,9 +2102,15 @@ impl App {
+@@ -2183,9 +2190,15 @@ impl App {
          self.platform.delete_credentials(url)
      }
  
@@ -34,7 +34,7 @@ index e017195..fd5e81d 100644
      }
  
      /// Registers the given URL scheme (e.g. `zed` for `zed://` urls) to be
-@@ -2212,9 +2225,12 @@ impl App {
+@@ -2300,9 +2313,12 @@ impl App {
          self.platform.reveal_path(path)
      }
  
@@ -49,8 +49,44 @@ index e017195..fd5e81d 100644
      }
  
      /// Returns whether the user has configured scrollbars to auto-hide at the platform level.
+diff --git a/src/elements/img.rs b/src/elements/img.rs
+index 6cc5db8..32d0f75 100644
+--- a/src/elements/img.rs
++++ b/src/elements/img.rs
+@@ -1,9 +1,9 @@
+ use crate::{
+     AnyElement, AnyImageCache, App, Asset, AssetLogger, Bounds, DefiniteLength, Element, ElementId,
+     Entity, GlobalElementId, Hitbox, Image, ImageCache, InspectorElementId, InteractiveElement,
+-    Interactivity, LayoutId, Length, ObjectFit, Pixels, RenderImage, Resource, SharedString,
+-    SharedUri, StyleRefinement, Styled, Task, Window, decode_gif_image, decode_static_image,
+-    decode_webp_image, px,
++    Interactivity, LayoutId, Length, MAX_DECODED_ANIMATION_FRAME_BYTES, MAX_DECODED_IMAGE_BYTES,
++    ObjectFit, Pixels, RenderImage, Resource, SharedString, SharedUri, StyleRefinement, Styled,
++    Task, Window, decode_gif_image, decode_static_image, decode_webp_image, px,
+ };
+ use anyhow::Result;
+ 
+@@ -656,9 +656,15 @@ impl Asset for ImageAssetLoader {
+ 
+             if let Ok(format) = image::guess_format(&bytes) {
+                 let data = match format {
+-                    ImageFormat::Gif => decode_gif_image(&bytes)?,
+-                    ImageFormat::WebP => decode_webp_image(&bytes)?,
+-                    _ => decode_static_image(&bytes, format)?,
++                    ImageFormat::Gif => {
++                        decode_gif_image(&bytes, MAX_DECODED_ANIMATION_FRAME_BYTES)?
++                    }
++                    ImageFormat::WebP => decode_webp_image(
++                        &bytes,
++                        MAX_DECODED_IMAGE_BYTES,
++                        MAX_DECODED_ANIMATION_FRAME_BYTES,
++                    )?,
++                    _ => decode_static_image(&bytes, format, MAX_DECODED_IMAGE_BYTES)?,
+                 };
+ 
+                 Ok(Arc::new(RenderImage::new(data)))
 diff --git a/src/platform.rs b/src/platform.rs
-index ae10f6d..fcf3375 100644
+index 956dc7d..0f289df 100644
 --- a/src/platform.rs
 +++ b/src/platform.rs
 @@ -38,12 +38,13 @@ pub(crate) type PlatformScreenCaptureFrame =
@@ -106,8 +142,309 @@ index ae10f6d..fcf3375 100644
      /// Returns the recommended text rendering mode for the given font and size.
      fn recommended_rendering_mode(&self, _font_id: FontId, _font_size: Pixels)
      -> TextRenderingMode;
+@@ -3507,19 +3534,45 @@ pub struct Image {
+     pub id: u64,
+ }
+ 
++/// Limit for a still image's decoder output and for its RGBA copy.
++pub(crate) const MAX_DECODED_IMAGE_BYTES: u64 = 512 * 1024 * 1024; // 512 MiB
++
++/// Limit for one frame of a GIF or animated WebP. Lower because every frame is kept in memory.
++pub(crate) const MAX_DECODED_ANIMATION_FRAME_BYTES: u64 = 128 * 1024 * 1024; // 128 MiB
++
++fn rgba_bytes(width: u32, height: u32) -> u64 {
++    (u64::from(width) * u64::from(height)).saturating_mul(4)
++}
++
++fn check_decoded_size(decoder: &impl image::ImageDecoder, max_decoded_bytes: u64) -> Result<()> {
++    // `image` only enforces its own limit in `ImageReader::decode`, which we don't use.
++    let (width, height) = decoder.dimensions();
++    let required_bytes = decoder.total_bytes().max(rgba_bytes(width, height));
++    if required_bytes > max_decoded_bytes {
++        anyhow::bail!(
++            "image of {width}x{height} pixels needs {required_bytes} bytes to decode, \
++             which exceeds the limit of {max_decoded_bytes} bytes"
++        );
++    }
++    Ok(())
++}
++
+ pub(crate) fn decode_static_image(
+     bytes: &[u8],
+     format: image::ImageFormat,
++    max_decoded_bytes: u64,
+ ) -> Result<SmallVec<[Frame; 1]>> {
+     let decoder = image::ImageReader::with_format(Cursor::new(bytes), format)
+         .into_decoder()
+         .context("creating image decoder")?;
+-    decode_static_image_from_decoder(decoder)
++    decode_static_image_from_decoder(decoder, max_decoded_bytes)
+ }
+ 
+ pub(crate) fn decode_static_image_from_decoder(
+     mut decoder: impl image::ImageDecoder,
++    max_decoded_bytes: u64,
+ ) -> Result<SmallVec<[Frame; 1]>> {
++    check_decoded_size(&decoder, max_decoded_bytes)?;
+     let orientation = decoder
+         .orientation()
+         .context("reading decoder's orientation")?;
+@@ -3535,9 +3588,11 @@ pub(crate) fn decode_static_image_from_decoder(
+ }
+ 
+ fn decode_animated_frames<'a>(
+-    decoder: impl image::AnimationDecoder<'a>,
++    decoder: impl image::AnimationDecoder<'a> + image::ImageDecoder,
+     format_name: &str,
++    max_frame_bytes: u64,
+ ) -> Result<SmallVec<[Frame; 1]>> {
++    check_decoded_size(&decoder, max_frame_bytes)?;
+     let mut frames = SmallVec::new();
+ 
+     for frame in decoder.into_frames() {
+@@ -3549,6 +3604,10 @@ fn decode_animated_frames<'a>(
+                 }
+                 frames.push(frame);
+             }
++            // Fail the whole image instead of showing an animation with frames missing.
++            Err(image::ImageError::Limits(error)) => {
++                anyhow::bail!("{format_name} frame exceeds the limit: {error}");
++            }
+             Err(err) => {
+                 log::debug!("Skipping {format_name} frame due to decode error: {err}");
+             }
+@@ -3562,19 +3621,35 @@ fn decode_animated_frames<'a>(
+     Ok(frames)
+ }
+ 
+-pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
+-    let decoder = GifDecoder::new(Cursor::new(bytes))?;
+-    decode_animated_frames(decoder, "GIF")
++pub(crate) fn decode_gif_image(bytes: &[u8], max_frame_bytes: u64) -> Result<SmallVec<[Frame; 1]>> {
++    use image::ImageDecoder as _;
++
++    let mut decoder = GifDecoder::new(Cursor::new(bytes))?;
++    // A GIF frame can be larger than the canvas, and the decoder has no limits by default.
++    // It holds the frame and up to two canvases at once.
++    let (width, height) = decoder.dimensions();
++    let canvas_bytes = rgba_bytes(width, height);
++    let decoder_budget = canvas_bytes
++        .saturating_mul(2)
++        .saturating_add(max_frame_bytes);
++    let mut limits = image::Limits::no_limits();
++    limits.max_alloc = Some(decoder_budget);
++    decoder.set_limits(limits)?;
++    decode_animated_frames(decoder, "GIF", max_frame_bytes)
+ }
+ 
+-pub(crate) fn decode_webp_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
++pub(crate) fn decode_webp_image(
++    bytes: &[u8],
++    max_decoded_bytes: u64,
++    max_frame_bytes: u64,
++) -> Result<SmallVec<[Frame; 1]>> {
+     let mut decoder = WebPDecoder::new(Cursor::new(bytes))?;
+ 
+     if decoder.has_animation() {
+         let _ = decoder.set_background_color(Rgba([0, 0, 0, 0]));
+-        decode_animated_frames(decoder, "WebP")
++        decode_animated_frames(decoder, "WebP", max_frame_bytes)
+     } else {
+-        decode_static_image_from_decoder(decoder)
++        decode_static_image_from_decoder(decoder, max_decoded_bytes)
+     }
+ }
+ 
+@@ -3640,20 +3715,23 @@ impl Image {
+ 
+     /// Convert the clipboard image to an `ImageData` object.
+     pub fn to_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
++        let max_bytes = MAX_DECODED_IMAGE_BYTES;
++        let max_frame_bytes = MAX_DECODED_ANIMATION_FRAME_BYTES;
++        let decode_static = |format| decode_static_image(&self.bytes, format, max_bytes);
+         let frames = match self.format {
+-            ImageFormat::Gif => decode_gif_image(&self.bytes)?,
+-            ImageFormat::Png => decode_static_image(&self.bytes, image::ImageFormat::Png)?,
+-            ImageFormat::Jpeg => decode_static_image(&self.bytes, image::ImageFormat::Jpeg)?,
+-            ImageFormat::Webp => decode_webp_image(&self.bytes)?,
+-            ImageFormat::Bmp => decode_static_image(&self.bytes, image::ImageFormat::Bmp)?,
+-            ImageFormat::Tiff => decode_static_image(&self.bytes, image::ImageFormat::Tiff)?,
+-            ImageFormat::Ico => decode_static_image(&self.bytes, image::ImageFormat::Ico)?,
++            ImageFormat::Gif => decode_gif_image(&self.bytes, max_frame_bytes)?,
++            ImageFormat::Png => decode_static(image::ImageFormat::Png)?,
++            ImageFormat::Jpeg => decode_static(image::ImageFormat::Jpeg)?,
++            ImageFormat::Webp => decode_webp_image(&self.bytes, max_bytes, max_frame_bytes)?,
++            ImageFormat::Bmp => decode_static(image::ImageFormat::Bmp)?,
++            ImageFormat::Tiff => decode_static(image::ImageFormat::Tiff)?,
++            ImageFormat::Ico => decode_static(image::ImageFormat::Ico)?,
+             ImageFormat::Svg => {
+                 return svg_renderer
+                     .render_single_frame(&self.bytes, 1.0)
+                     .map_err(Into::into);
+             }
+-            ImageFormat::Pnm => decode_static_image(&self.bytes, image::ImageFormat::Pnm)?,
++            ImageFormat::Pnm => decode_static(image::ImageFormat::Pnm)?,
+         };
+ 
+         Ok(Arc::new(RenderImage::new(frames)))
+@@ -3772,20 +3850,143 @@ mod image_tests {
+         }
+     }
+ 
++    /// 1x1 2-frame animated WebP (frame 0: red, frame 1: blue, 100ms delay each).
++    const ANIMATED_WEBP: &[u8] = &[
++        82, 73, 70, 70, 192, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 88, 10, 0, 0, 0, 2, 0, 0, 0, 0,
++        0, 0, 0, 0, 0, 65, 78, 73, 77, 6, 0, 0, 0, 255, 255, 255, 255, 0, 0, 65, 78, 77, 70, 72, 0,
++        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 2, 86, 80, 56, 32, 48, 0, 0, 0, 208,
++        1, 0, 157, 1, 42, 1, 0, 1, 0, 2, 0, 52, 37, 160, 2, 116, 186, 1, 248, 0, 3, 176, 0, 254,
++        240, 196, 11, 255, 32, 185, 97, 117, 200, 215, 255, 32, 63, 228, 7, 252, 128, 255, 248,
++        242, 0, 0, 0, 65, 78, 77, 70, 68, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0,
++        0, 86, 80, 56, 32, 44, 0, 0, 0, 148, 1, 0, 157, 1, 42, 1, 0, 1, 0, 0, 0, 52, 37, 160, 2,
++        116, 186, 0, 3, 152, 0, 254, 249, 147, 111, 255, 144, 31, 255, 144, 31, 255, 144, 31, 255,
++        32, 63, 226, 23, 123, 32, 48, 0,
++    ];
++
++    /// A GIF whose canvas has the given size and whose single frame is 1x1.
++    fn gif_with_canvas(width: u16, height: u16) -> Vec<u8> {
++        let [width_low, width_high] = width.to_le_bytes();
++        let [height_low, height_high] = height.to_le_bytes();
++        let mut bytes = b"GIF89a".to_vec();
++        // Logical screen descriptor, with a global color table of two entries.
++        bytes.extend_from_slice(&[width_low, width_high, height_low, height_high, 0x80, 0, 0]);
++        // Global color table: black and white.
++        bytes.extend_from_slice(&[0, 0, 0, 0xFF, 0xFF, 0xFF]);
++        // Image descriptor of a 1x1 frame at the origin.
++        bytes.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0]);
++        // LZW-compressed pixel data, then the trailer.
++        bytes.extend_from_slice(&[0x02, 0x02, 0x44, 0x01, 0x00, 0x3B]);
++        bytes
++    }
++
++    fn encode_image(image: DynamicImage, format: image::ImageFormat) -> Vec<u8> {
++        let mut bytes = Vec::new();
++        image
++            .write_to(&mut Cursor::new(&mut bytes), format)
++            .expect("image should encode");
++        bytes
++    }
++
++    fn assert_too_large<T>(result: Result<T>) {
++        match result {
++            Err(error) => assert!(error.to_string().contains("exceeds the limit"), "{error}"),
++            Ok(_) => panic!("expected a size limit error"),
++        }
++    }
++
++    fn test_static_image_over_limit_is_rejected() {
++        // 16x32 grayscale, so the RGBA copy needs 2048 bytes.
++        let bytes = include_bytes!("../examples/image/exif-orientation-rotate-180.jpg");
++
++        let frames = decode_static_image(bytes, image::ImageFormat::Jpeg, 2048)
++            .expect("image at the limit should decode");
++        assert_eq!(frames.len(), 1);
++        assert_too_large(decode_static_image(bytes, image::ImageFormat::Jpeg, 2047));
++    }
++
++    #[test]
++    fn test_limit_applies_to_decoder_output() {
++        // 2x2 16-bit RGBA: the decoder's output needs 32 bytes and the RGBA copy 16.
++        let bytes = encode_image(
++            DynamicImage::ImageRgba16(image::ImageBuffer::new(2, 2)),
++            image::ImageFormat::Png,
++        );
++
++        decode_static_image(&bytes, image::ImageFormat::Png, 32)
++            .expect("image at the limit should decode");
++        assert_too_large(decode_static_image(&bytes, image::ImageFormat::Png, 31));
++    }
++    #[test]
++    fn test_static_webp_over_limit_is_rejected() {
++        let bytes = encode_image(
++            DynamicImage::ImageRgba8(RgbaImage::new(2, 2)),
++            image::ImageFormat::WebP,
++        );
++
++        // A still image ignores the frame limit, whatever its value.
++        let frames = decode_webp_image(&bytes, 16, 0).expect("image at the limit should decode");
++        assert_eq!(frames.len(), 1);
++        assert_too_large(decode_webp_image(&bytes, 15, u64::MAX));
++    }
++
++    #[test]
++    fn test_animated_webp_over_limit_is_rejected() {
++        // The limit applies to one 1x1 frame, not to the two frames together. An animation
++        // ignores the limit for still images, whatever its value.
++        let frames =
++            decode_webp_image(ANIMATED_WEBP, 0, 4).expect("frames at the limit should decode");
++        assert_eq!(frames.len(), 2);
++        assert_too_large(decode_webp_image(ANIMATED_WEBP, u64::MAX, 3));
++    }
++
++    #[test]
++    fn test_gif_over_limit_is_rejected() {
++        let full_frame = gif_with_canvas(1, 1);
++        let frames = decode_gif_image(&full_frame, 4).expect("frame at the limit should decode");
++        assert_eq!(frames.len(), 1);
++        assert_too_large(decode_gif_image(&full_frame, 3));
++
++        // The decoder composites a frame that is smaller than the canvas into a third buffer.
++        let partial_frame = gif_with_canvas(2, 2);
++        let frames =
++            decode_gif_image(&partial_frame, 16).expect("canvas at the limit should decode");
++        assert_eq!(frames.len(), 1);
++        assert_too_large(decode_gif_image(&partial_frame, 15));
++    }
++
++    #[test]
++    fn test_gif_frame_larger_than_canvas_is_limited() {
++        let mut bytes = encode_image(
++            DynamicImage::ImageRgba8(RgbaImage::new(3, 3)),
++            image::ImageFormat::Gif,
++        );
++        // Shrink the canvas in the header to 1x1 and leave the 3x3 frame as it is.
++        bytes[6..10].copy_from_slice(&[1, 0, 1, 0]);
++
++        // The 1x1 canvas always fits, so the limit applies to the 36-byte frame.
++        let frames = decode_gif_image(&bytes, 36).expect("frame at the limit should decode");
++        assert_eq!(frames.len(), 1);
++        assert_too_large(decode_gif_image(&bytes, 35));
++    }
++
++    #[test]
++    fn test_oversized_header_is_rejected_before_decoding() {
++        let svg_renderer = || SvgRenderer::new(Arc::new(()));
++
++        // The PNM has no pixel data and the GIF has one 1x1 frame, so only the check of the
++        // header against the real limits can produce this error.
++
++        // 12000x12000 needs 576 MB as RGBA, which is over the limit for still images.
++        let pnm = Image::from_bytes(ImageFormat::Pnm, b"P5\n12000 12000\n255\n".to_vec());
++        assert_too_large(pnm.to_image_data(svg_renderer()));
++
++        // 6000x6000 needs 144 MB, which is over the limit for animation frames.
++        let gif = Image::from_bytes(ImageFormat::Gif, gif_with_canvas(6000, 6000));
++        assert_too_large(gif.to_image_data(svg_renderer()));
++    }
++
+     #[test]
+     fn test_animated_webp_image_to_image_data_decodes_frames() {
+-        // 1x1 2-frame animated WebP (frame 0: red, frame 1: blue, 100ms delay each).
+-        const ANIMATED_WEBP: &[u8] = &[
+-            82, 73, 70, 70, 192, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 88, 10, 0, 0, 0, 2, 0, 0, 0,
+-            0, 0, 0, 0, 0, 0, 65, 78, 73, 77, 6, 0, 0, 0, 255, 255, 255, 255, 0, 0, 65, 78, 77, 70,
+-            72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 2, 86, 80, 56, 32, 48, 0,
+-            0, 0, 208, 1, 0, 157, 1, 42, 1, 0, 1, 0, 2, 0, 52, 37, 160, 2, 116, 186, 1, 248, 0, 3,
+-            176, 0, 254, 240, 196, 11, 255, 32, 185, 97, 117, 200, 215, 255, 32, 63, 228, 7, 252,
+-            128, 255, 248, 242, 0, 0, 0, 65, 78, 77, 70, 68, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+-            0, 0, 100, 0, 0, 0, 86, 80, 56, 32, 44, 0, 0, 0, 148, 1, 0, 157, 1, 42, 1, 0, 1, 0, 0,
+-            0, 52, 37, 160, 2, 116, 186, 0, 3, 152, 0, 254, 249, 147, 111, 255, 144, 31, 255, 144,
+-            31, 255, 144, 31, 255, 32, 63, 226, 23, 123, 32, 48, 0,
+-        ];
+ 
+         let image = Image::from_bytes(ImageFormat::Webp, ANIMATED_WEBP.to_vec());
+         let render_image = image.to_image_data(SvgRenderer::new(Arc::new(()))).unwrap();
 diff --git a/src/text_system.rs b/src/text_system.rs
-index 2db72fe..f388c2c 100644
+index 90eb72a..6ea3afd 100644
 --- a/src/text_system.rs
 +++ b/src/text_system.rs
 @@ -1,9 +1,11 @@
@@ -122,7 +459,7 @@ index 2db72fe..f388c2c 100644
  pub use font_fallbacks::*;
  pub use font_features::*;
  pub use line::*;
-@@ -429,6 +431,53 @@ impl TextSystem {
+@@ -431,6 +433,53 @@ impl TextSystem {
              .width
      }
  
@@ -176,7 +513,7 @@ index 2db72fe..f388c2c 100644
      /// Returns the width of an `em`.
      ///
      /// Uses the width of the `m` character in the given font and size.
-@@ -639,6 +688,29 @@ pub struct WindowTextSystem {
+@@ -641,6 +690,29 @@ pub struct WindowTextSystem {
      text_system: Arc<TextSystem>,
  }
  
@@ -206,7 +543,7 @@ index 2db72fe..f388c2c 100644
  impl WindowTextSystem {
      /// Create a new WindowTextSystem with the given TextSystem.
      pub fn new(text_system: Arc<TextSystem>) -> Self {
-@@ -686,38 +758,83 @@ impl WindowTextSystem {
+@@ -688,38 +760,83 @@ impl WindowTextSystem {
          font_size: Pixels,
          runs: &[TextRun],
          force_width: Option<Pixels>,
@@ -312,7 +649,7 @@ index 2db72fe..f388c2c 100644
          }
      }
  
-@@ -871,20 +988,87 @@ impl WindowTextSystem {
+@@ -873,20 +990,87 @@ impl WindowTextSystem {
          Text: AsRef<str>,
          SharedString: From<Text>,
      {
@@ -408,7 +745,7 @@ index 2db72fe..f388c2c 100644
              let decoration_changed = if let Some(last_run) = last_run
                  && last_run.color == run.color
                  && last_run.underline == run.underline
-@@ -902,6 +1086,7 @@ impl WindowTextSystem {
+@@ -904,6 +1088,7 @@ impl WindowTextSystem {
              if let Some(font_run) = font_runs.last_mut()
                  && font_id == font_run.font_id
                  && !decoration_changed
@@ -416,7 +753,7 @@ index 2db72fe..f388c2c 100644
              {
                  font_run.len += run.len;
              } else {
-@@ -909,10 +1094,15 @@ impl WindowTextSystem {
+@@ -911,10 +1096,15 @@ impl WindowTextSystem {
                      len: run.len,
                      font_id,
                  });
@@ -671,7 +1008,7 @@ index 0000000..2b2e5e3
 +    }
 +}
 diff --git a/src/text_system/line.rs b/src/text_system/line.rs
-index 1b0c8e6..bc04873 100644
+index ccf15c4..6437214 100644
 --- a/src/text_system/line.rs
 +++ b/src/text_system/line.rs
 @@ -1,7 +1,8 @@
@@ -1053,7 +1390,7 @@ index 1b0c8e6..bc04873 100644
      line_height: Pixels,
      align: TextAlign,
      align_width: Option<Pixels>,
-@@ -569,7 +808,8 @@ fn paint_line(
+@@ -572,7 +811,8 @@ fn paint_line(
          let mut max_glyph_size = size(px(0.), px(0.));
          let mut first_glyph_x = origin.x;
          for (run_ix, run) in layout.runs.iter().enumerate() {
@@ -1063,7 +1400,7 @@ index 1b0c8e6..bc04873 100644
  
              for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
                  glyph_origin.x = anchor_x + (glyph.position.x - anchor_position);
-@@ -735,14 +975,14 @@ fn paint_line(
+@@ -739,14 +979,14 @@ fn paint_line(
                              glyph_origin + baseline_offset + vertical_offset,
                              run.font_id,
                              glyph.id,
@@ -1080,7 +1417,7 @@ index 1b0c8e6..bc04873 100644
                              color,
                          )?;
                      }
-@@ -798,6 +1038,7 @@ fn has_background(decoration_runs: &[DecorationRun]) -> bool {
+@@ -802,6 +1042,7 @@ fn has_background(decoration_runs: &[DecorationRun]) -> bool {
  fn paint_line_background(
      origin: Point<Pixels>,
      layout: &LineLayout,
@@ -1088,8 +1425,7 @@ index 1b0c8e6..bc04873 100644
      line_height: Pixels,
      align: TextAlign,
      align_width: Option<Pixels>,
-@@ -826,8 +1067,9 @@ fn paint_line_background(
-         let mut anchor_x = glyph_origin.x;
+@@ -833,7 +1074,8 @@ fn paint_line_background(
          let mut anchor_position = px(0.);
          let mut max_glyph_size = size(px(0.), px(0.));
          for (run_ix, run) in layout.runs.iter().enumerate() {
@@ -1099,7 +1435,7 @@ index 1b0c8e6..bc04873 100644
  
              for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
                  glyph_origin.x = anchor_x + (glyph.position.x - anchor_position);
-@@ -937,6 +1179,24 @@ fn paint_line_background(
+@@ -945,6 +1187,24 @@ fn paint_line_background(
      })
  }
  
@@ -1124,7 +1460,7 @@ index 1b0c8e6..bc04873 100644
  fn aligned_origin_x(
      origin: Point<Pixels>,
      align_width: Pixels,
-@@ -1001,6 +1261,8 @@ mod tests {
+@@ -1009,6 +1269,8 @@ mod tests {
              }),
              text: SharedString::new(text),
              decoration_runs: SmallVec::from(decorations.to_vec()),
@@ -1133,7 +1469,7 @@ index 1b0c8e6..bc04873 100644
          }
      }
  
-@@ -1283,6 +1545,7 @@ mod tests {
+@@ -1291,6 +1553,7 @@ mod tests {
                  paint_line(
                      origin,
                      &wrapped.unwrapped_layout,
@@ -1141,7 +1477,7 @@ index 1b0c8e6..bc04873 100644
                      line_height,
                      TextAlign::Left,
                      Some(px(16.)),
-@@ -1429,6 +1692,8 @@ mod tests {
+@@ -1437,6 +1700,8 @@ mod tests {
              }),
              text: "abcdef".into(),
              decoration_runs: SmallVec::new(),
@@ -1150,7 +1486,7 @@ index 1b0c8e6..bc04873 100644
          };
  
          // First split at byte 2 — mid-run in run A
-@@ -1669,6 +1934,8 @@ mod tests {
+@@ -1727,6 +1992,8 @@ mod tests {
              }),
              text: "a😀bcdef".into(),
              decoration_runs: SmallVec::new(),
@@ -1160,7 +1496,7 @@ index 1b0c8e6..bc04873 100644
          let mut cursor = line.cursor();
          let first = cursor.take_until(5);
 diff --git a/src/text_system/line_layout.rs b/src/text_system/line_layout.rs
-index 1b9ccc4..0086597 100644
+index dba83ff..ab2226a 100644
 --- a/src/text_system/line_layout.rs
 +++ b/src/text_system/line_layout.rs
 @@ -1,4 +1,7 @@
@@ -1484,7 +1820,7 @@ index 1b9ccc4..0086597 100644
      }
  }
 diff --git a/src/text_system/line_wrapper.rs b/src/text_system/line_wrapper.rs
-index 1ee93d9..4545442 100644
+index aa27e93..8808588 100644
 --- a/src/text_system/line_wrapper.rs
 +++ b/src/text_system/line_wrapper.rs
 @@ -79,6 +79,18 @@ impl LineWrapper {
@@ -1535,7 +1871,7 @@ index 1ee93d9..4545442 100644
                      WrapBoundaryCandidate::Element {
                          width: element_width,
                          ..
-@@ -694,6 +711,13 @@ pub enum LineFragment<'a> {
+@@ -624,6 +641,13 @@ pub enum LineFragment<'a> {
          /// The UTF-8 encoded length of the element.
          len_utf8: usize,
      },
@@ -1549,7 +1885,7 @@ index 1ee93d9..4545442 100644
  }
  
  impl<'a> LineFragment<'a> {
-@@ -710,17 +734,18 @@ impl<'a> LineFragment<'a> {
+@@ -640,17 +664,18 @@ impl<'a> LineFragment<'a> {
      fn wrap_boundary_candidates(&self) -> impl Iterator<Item = WrapBoundaryCandidate> {
          let text = match self {
              LineFragment::Text { text } => text,
@@ -1578,7 +1914,7 @@ index 1ee93d9..4545442 100644
          })
      }
  }
-@@ -728,13 +753,15 @@ impl<'a> LineFragment<'a> {
+@@ -658,13 +683,15 @@ impl<'a> LineFragment<'a> {
  enum WrapBoundaryCandidate {
      Char { character: char },
      Element { width: Pixels, len_utf8: usize },
