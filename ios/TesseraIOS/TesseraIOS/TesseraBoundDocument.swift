@@ -120,6 +120,41 @@ struct CanvasEditResult: Sendable, Equatable {
     )
 }
 
+struct MultiRangeSubEdit: Sendable, Equatable {
+    let editLocation: Int
+    let editLength: Int
+    let normalizedReplacement: String
+    let exceptionDelta: EolExceptionDelta
+    let updatedSelectionLocation: Int
+}
+
+struct MultiRangeEditResult: Sendable, Equatable {
+    let accepted: Bool
+    let changed: Bool
+    let steps: [MultiRangeSubEdit]
+    let selectionLocation: Int
+    let updatedRevision: UInt64
+
+    static let rejected = MultiRangeEditResult(
+        accepted: false,
+        changed: false,
+        steps: [],
+        selectionLocation: 0,
+        updatedRevision: 0
+    )
+}
+
+struct PendingBulkEdit: Sendable, Equatable {
+    let id: UInt64
+    let actionName: String
+    let loadGeneration: UInt64
+    let eolEpoch: UInt64
+    let location: Int
+    let oldFragment: String
+    let newFragment: String
+    let exceptionDelta: EolExceptionDelta
+}
+
 private final class WeakDocumentRef: @unchecked Sendable {
     weak var document: TesseraBoundDocument?
 
@@ -262,6 +297,7 @@ final class TesseraDocumentModel {
     private(set) var syncedLoadGeneration: UInt64
     private(set) var eolEpoch: UInt64 = 0
     private(set) var revision: UInt64 = 0
+    private(set) var latestBulkEdit: PendingBulkEdit?
     var isClosing = false
     var isDocumentEditingDisabled = false
     var lastError: String?
@@ -373,141 +409,280 @@ final class TesseraDocumentModel {
         return true
     }
 
+    private func prepareSingleRangeEdit(
+        in sourceText: String,
+        exceptions sourceExceptions: [EolException],
+        location: Int,
+        length: Int,
+        replacement: String,
+        preserveBreaks: Bool
+    ) -> (
+        changed: Bool,
+        widenedStart: String.Index,
+        widenedEnd: String.Index,
+        widenedLocation: Int,
+        widenedLength: Int,
+        normalizedReplacement: String,
+        exceptionDelta: EolExceptionDelta,
+        nextExceptions: [EolException],
+        requiresExplicitTextStorageSync: Bool
+    )? {
+        guard location >= 0, length >= 0,
+              let u16Start = sourceText.utf16.index(
+                  sourceText.utf16.startIndex,
+                  offsetBy: location,
+                  limitedBy: sourceText.utf16.endIndex
+              ),
+              let u16End = sourceText.utf16.index(
+                  u16Start,
+                  offsetBy: length,
+                  limitedBy: sourceText.utf16.endIndex
+              ),
+              let start = u16Start.samePosition(in: sourceText.unicodeScalars),
+              let end = u16End.samePosition(in: sourceText.unicodeScalars) else {
+            return nil
+        }
+        if sourceExceptions.isEmpty && !preserveBreaks && !replacement.containsCarriageReturnCodeUnit {
+            guard !sourceText[start..<end].utf8.elementsEqual(replacement.utf8) else {
+                return (
+                    false,
+                    start,
+                    end,
+                    location,
+                    length,
+                    replacement,
+                    .empty,
+                    sourceExceptions,
+                    false
+                )
+            }
+            return (
+                true,
+                start,
+                end,
+                location,
+                length,
+                replacement,
+                .empty,
+                sourceExceptions,
+                false
+            )
+        }
+        let byteStart = sourceText.utf8.distance(from: sourceText.startIndex, to: start)
+        let byteEnd = sourceText.utf8.distance(from: sourceText.startIndex, to: end)
+        let hasBreakBefore = start > sourceText.startIndex
+            && sourceText.utf8[sourceText.utf8.index(before: start)] == 0x0A
+        let hasBreakAfter = end < sourceText.endIndex && sourceText.utf8[end] == 0x0A
+        guard let outcome = try? TesseraCoreBridge.reconcileRangeEdit(
+            byteStart: byteStart,
+            byteEnd: byteEnd,
+            replacement: replacement,
+            eol: eol,
+            exceptions: sourceExceptions,
+            preserveBreaks: preserveBreaks,
+            hasBreakBefore: hasBreakBefore,
+            hasBreakAfter: hasBreakAfter
+        ) else {
+            return nil
+        }
+        let widenedStart = sourceText.utf8.index(start, offsetBy: -outcome.widenBefore)
+        let widenedEnd = sourceText.utf8.index(end, offsetBy: outcome.widenAfter)
+        let widenedLocation = location - outcome.widenBefore
+        let widenedLength = length + outcome.widenBefore + outcome.widenAfter
+        let sliceChanged = !sourceText[widenedStart..<widenedEnd].utf8.elementsEqual(outcome.text.utf8)
+        let exceptionsChanged = outcome.exceptions != sourceExceptions
+        let needsExplicitSync = !sourceExceptions.isEmpty
+            || !outcome.exceptions.isEmpty
+            || exceptionsChanged
+            || outcome.widenBefore > 0
+            || outcome.widenAfter > 0
+            || replacement.containsCarriageReturnCodeUnit
+        guard sliceChanged || exceptionsChanged else {
+            return (
+                false,
+                widenedStart,
+                widenedEnd,
+                widenedLocation,
+                widenedLength,
+                outcome.text,
+                .empty,
+                sourceExceptions,
+                false
+            )
+        }
+        let widenedByteStart = byteStart - outcome.widenBefore
+        let oldByteEnd = byteEnd + outcome.widenAfter
+        let newByteEnd = widenedByteStart + outcome.text.utf8.count
+        let removed = sourceExceptions.filter {
+            $0.offset >= widenedByteStart && $0.offset < oldByteEnd
+        }
+        let added = outcome.exceptions.filter {
+            $0.offset >= widenedByteStart && $0.offset < newByteEnd
+        }
+        let delta = EolExceptionDelta(
+            byteStart: widenedByteStart,
+            oldByteEnd: oldByteEnd,
+            newByteEnd: newByteEnd,
+            removed: removed,
+            added: added
+        )
+        return (
+            true,
+            widenedStart,
+            widenedEnd,
+            widenedLocation,
+            widenedLength,
+            outcome.text,
+            delta,
+            outcome.exceptions,
+            needsExplicitSync
+        )
+    }
+
     func applyUtf16RangeEdit(
         location: Int,
         length: Int,
         replacement: String,
         preserveBreaks: Bool = false
     ) -> CanvasEditResult {
-        guard lossless, location >= 0, length >= 0 else {
+        guard lossless,
+              let prepared = prepareSingleRangeEdit(
+                  in: text,
+                  exceptions: exceptions,
+                  location: location,
+                  length: length,
+                  replacement: replacement,
+                  preserveBreaks: preserveBreaks
+              ) else {
             return .rejected
         }
-        // Validate against Unicode scalars rather than extended grapheme clusters so decomposed
-        // combining marks remain editable while UTF-16 surrogate pairs are never split.
-        guard let u16Start = text.utf16.index(text.utf16.startIndex, offsetBy: location, limitedBy: text.utf16.endIndex),
-              let u16End = text.utf16.index(u16Start, offsetBy: length, limitedBy: text.utf16.endIndex),
-              let start = u16Start.samePosition(in: text.unicodeScalars),
-              let end = u16End.samePosition(in: text.unicodeScalars) else {
-            return .rejected
-        }
-        if exceptions.isEmpty && !preserveBreaks && !replacement.containsCarriageReturnCodeUnit {
-            guard !text[start..<end].utf8.elementsEqual(replacement.utf8) else {
-                return CanvasEditResult(
-                    accepted: true,
-                    changed: false,
-                    widenedLocation: location,
-                    widenedLength: length,
-                    normalizedReplacement: replacement,
-                    exceptionDelta: .empty,
-                    updatedRevision: revision,
-                    requiresExplicitTextStorageSync: false
-                )
-            }
-            guard !wouldExceedSaveLimit(
-                replacing: start..<end,
-                with: replacement,
-                encoding: encoding,
-                eol: eol,
-                exceptions: exceptions
-            ) else {
-                return .rejected
-            }
-            text.replaceSubrange(start..<end, with: replacement)
-            revision &+= 1
-            return CanvasEditResult(
-                accepted: true,
-                changed: true,
-                widenedLocation: location,
-                widenedLength: length,
-                normalizedReplacement: replacement,
-                exceptionDelta: .empty,
-                updatedRevision: revision,
-                requiresExplicitTextStorageSync: false
-            )
-        }
-        do {
-            let priorExceptionsSnapshot = exceptions
-            let byteStart = text.utf8.distance(from: text.startIndex, to: start)
-            let byteEnd = text.utf8.distance(from: text.startIndex, to: end)
-            let hasBreakBefore = start > text.startIndex && text.utf8[text.utf8.index(before: start)] == 0x0A
-            let hasBreakAfter = end < text.endIndex && text.utf8[end] == 0x0A
-            let outcome = try TesseraCoreBridge.reconcileRangeEdit(
-                byteStart: byteStart,
-                byteEnd: byteEnd,
-                replacement: replacement,
-                eol: eol,
-                exceptions: priorExceptionsSnapshot,
-                preserveBreaks: preserveBreaks,
-                hasBreakBefore: hasBreakBefore,
-                hasBreakAfter: hasBreakAfter
-            )
-            let widenedStart = text.utf8.index(start, offsetBy: -outcome.widenBefore)
-            let widenedEnd = text.utf8.index(end, offsetBy: outcome.widenAfter)
-            let widenedLocation = location - outcome.widenBefore
-            let widenedLength = length + outcome.widenBefore + outcome.widenAfter
-            let sliceChanged = !text[widenedStart..<widenedEnd].utf8.elementsEqual(outcome.text.utf8)
-            let exceptionsChanged = outcome.exceptions != priorExceptionsSnapshot
-            let needsExplicitSync = !priorExceptionsSnapshot.isEmpty
-                || !outcome.exceptions.isEmpty
-                || exceptionsChanged
-                || outcome.widenBefore > 0
-                || outcome.widenAfter > 0
-                || replacement.containsCarriageReturnCodeUnit
-            if sliceChanged || exceptionsChanged {
-                guard !wouldExceedSaveLimit(
-                    replacing: widenedStart..<widenedEnd,
-                    with: outcome.text,
-                    encoding: encoding,
-                    eol: eol,
-                    exceptions: outcome.exceptions
-                ) else {
-                    return .rejected
-                }
-                let widenedByteStart = byteStart - outcome.widenBefore
-                let oldByteEnd = byteEnd + outcome.widenAfter
-                let newByteEnd = widenedByteStart + outcome.text.utf8.count
-                let removed = priorExceptionsSnapshot.filter {
-                    $0.offset >= widenedByteStart && $0.offset < oldByteEnd
-                }
-                let added = outcome.exceptions.filter {
-                    $0.offset >= widenedByteStart && $0.offset < newByteEnd
-                }
-                let delta = EolExceptionDelta(
-                    byteStart: widenedByteStart,
-                    oldByteEnd: oldByteEnd,
-                    newByteEnd: newByteEnd,
-                    removed: removed,
-                    added: added
-                )
-                if sliceChanged {
-                    text.replaceSubrange(widenedStart..<widenedEnd, with: outcome.text)
-                }
-                exceptions = outcome.exceptions
-                revision &+= 1
-                return CanvasEditResult(
-                    accepted: true,
-                    changed: true,
-                    widenedLocation: widenedLocation,
-                    widenedLength: widenedLength,
-                    normalizedReplacement: outcome.text,
-                    exceptionDelta: delta,
-                    updatedRevision: revision,
-                    requiresExplicitTextStorageSync: needsExplicitSync
-                )
-            }
+        guard prepared.changed else {
             return CanvasEditResult(
                 accepted: true,
                 changed: false,
-                widenedLocation: widenedLocation,
-                widenedLength: widenedLength,
-                normalizedReplacement: outcome.text,
+                widenedLocation: prepared.widenedLocation,
+                widenedLength: prepared.widenedLength,
+                normalizedReplacement: prepared.normalizedReplacement,
                 exceptionDelta: .empty,
                 updatedRevision: revision,
                 requiresExplicitTextStorageSync: false
             )
-        } catch {
+        }
+        guard !wouldExceedSaveLimit(
+            replacing: prepared.widenedStart..<prepared.widenedEnd,
+            with: prepared.normalizedReplacement,
+            encoding: encoding,
+            eol: eol,
+            exceptions: prepared.nextExceptions
+        ) else {
             return .rejected
         }
+        text.replaceSubrange(prepared.widenedStart..<prepared.widenedEnd, with: prepared.normalizedReplacement)
+        exceptions = prepared.nextExceptions
+        latestBulkEdit = nil
+        revision &+= 1
+        return CanvasEditResult(
+            accepted: true,
+            changed: true,
+            widenedLocation: prepared.widenedLocation,
+            widenedLength: prepared.widenedLength,
+            normalizedReplacement: prepared.normalizedReplacement,
+            exceptionDelta: prepared.exceptionDelta,
+            updatedRevision: revision,
+            requiresExplicitTextStorageSync: prepared.requiresExplicitTextStorageSync
+        )
+    }
+
+    func applyUtf16MultiRangeEdit(
+        ranges: [(location: Int, length: Int)],
+        replacement: String,
+        preserveBreaks: Bool
+    ) -> MultiRangeEditResult {
+        guard lossless, !ranges.isEmpty else {
+            return .rejected
+        }
+        let sorted = ranges.sorted { $0.location < $1.location }
+        var previousEnd = 0
+        for item in sorted {
+            guard item.location >= previousEnd,
+                  item.length >= 0,
+                  item.location + item.length <= text.utf16.count else {
+                return .rejected
+            }
+            previousEnd = item.location + item.length
+        }
+
+        var workingText = text
+        var workingExceptions = exceptions
+        var steps: [MultiRangeSubEdit] = []
+        steps.reserveCapacity(sorted.count)
+        var finalSelectionLocation = sorted[0].location
+
+        for (idx, item) in sorted.enumerated().reversed() {
+            let subReplacement = idx == 0 ? replacement : ""
+            if item.length == 0 && subReplacement.isEmpty {
+                continue
+            }
+            let subPreserve = preserveBreaks || (idx == 0 && subReplacement.containsCarriageReturnCodeUnit)
+            guard let prepared = prepareSingleRangeEdit(
+                in: workingText,
+                exceptions: workingExceptions,
+                location: item.location,
+                length: item.length,
+                replacement: subReplacement,
+                preserveBreaks: subPreserve
+            ) else {
+                return .rejected
+            }
+            guard prepared.changed else {
+                continue
+            }
+            workingText.replaceSubrange(
+                prepared.widenedStart..<prepared.widenedEnd,
+                with: prepared.normalizedReplacement
+            )
+            workingExceptions = prepared.nextExceptions
+            let updatedCaret = prepared.widenedLocation + (prepared.normalizedReplacement as NSString).length
+            if idx == 0 {
+                finalSelectionLocation = updatedCaret
+            }
+            steps.append(MultiRangeSubEdit(
+                editLocation: prepared.widenedLocation,
+                editLength: prepared.widenedLength,
+                normalizedReplacement: prepared.normalizedReplacement,
+                exceptionDelta: prepared.exceptionDelta,
+                updatedSelectionLocation: updatedCaret
+            ))
+        }
+
+        guard !steps.isEmpty else {
+            return MultiRangeEditResult(
+                accepted: true,
+                changed: false,
+                steps: [],
+                selectionLocation: finalSelectionLocation,
+                updatedRevision: revision
+            )
+        }
+        guard !exceedsSaveLimit(
+            candidateText: workingText,
+            encoding: encoding,
+            eol: eol,
+            exceptions: workingExceptions
+        ) else {
+            return .rejected
+        }
+        text = workingText
+        exceptions = workingExceptions
+        latestBulkEdit = nil
+        revision &+= 1
+        return MultiRangeEditResult(
+            accepted: true,
+            changed: true,
+            steps: steps,
+            selectionLocation: finalSelectionLocation,
+            updatedRevision: revision
+        )
     }
 
     func applyDeltaEdit(
@@ -537,91 +712,9 @@ final class TesseraDocumentModel {
         }
         text.replaceSubrange(start..<end, with: fragment)
         exceptions = updatedExceptions
+        latestBulkEdit = nil
         revision &+= 1
         return true
-    }
-
-    func validateMultiRangeEdit(
-        ranges: [(location: Int, length: Int)],
-        replacement: String
-    ) -> Bool {
-        guard lossless, !ranges.isEmpty else {
-            return false
-        }
-        let utf16Count = text.utf16.count
-        var previousEnd = 0
-        var removedUtf8Total = 0
-        var removedUtf16Total = 0
-        var removedNewlines = 0
-        for item in ranges {
-            guard item.location >= previousEnd,
-                  item.length >= 0,
-                  item.location + item.length <= utf16Count else {
-                return false
-            }
-            guard let u16Start = text.utf16.index(text.utf16.startIndex, offsetBy: item.location, limitedBy: text.utf16.endIndex),
-                  let u16End = text.utf16.index(u16Start, offsetBy: item.length, limitedBy: text.utf16.endIndex),
-                  let start = u16Start.samePosition(in: text.unicodeScalars),
-                  let end = u16End.samePosition(in: text.unicodeScalars) else {
-                return false
-            }
-            removedUtf8Total += text[start..<end].utf8.count
-            removedUtf16Total += item.length
-            removedNewlines += countNewlines(in: text[start..<end].utf8)
-            previousEnd = item.location + item.length
-        }
-        let replacementNormalized = replacement.normalizedToLF
-        let newUtf8Count = text.utf8.count - removedUtf8Total + replacementNormalized.utf8.count
-        let newUtf16Count = text.utf16.count - removedUtf16Total + replacementNormalized.utf16.count
-        if (encoding == "UTF-8" || encoding == "UTF-8 BOM") && newUtf8Count < 8_000_000 {
-            return true
-        }
-        if encoding.hasPrefix("UTF-16") && newUtf16Count < 4_000_000 {
-            return true
-        }
-        if encoding == "UTF-8" || encoding == "UTF-8 BOM" || encoding.hasPrefix("UTF-16") {
-            let totalNewlines = countNewlines(in: text.utf8)
-                - removedNewlines
-                + countNewlines(in: replacementNormalized.utf8)
-            let crlfCount: Int
-            if eol == "CRLF" {
-                crlfCount = max(0, totalNewlines - exceptions.count)
-            } else {
-                crlfCount = exceptions.reduce(0) { $0 + ($1.eol == "CRLF" ? 1 : 0) }
-            }
-            let encodedBytes: Int
-            if encoding == "UTF-8" || encoding == "UTF-8 BOM" {
-                let bom = encoding == "UTF-8 BOM" ? 3 : 0
-                encodedBytes = bom + newUtf8Count + crlfCount
-            } else {
-                let bom = encoding.hasSuffix("No BOM") ? 0 : 2
-                encodedBytes = bom + 2 * (newUtf16Count + crlfCount)
-            }
-            if encodedBytes > Self.maxDocumentBytes {
-                recordSaveLimitError(for: encoding)
-                return false
-            }
-            return true
-        }
-        if newUtf8Count < 4_000_000 {
-            return true
-        }
-        var candidate = text
-        for (idx, item) in ranges.enumerated().reversed() {
-            guard let u16S = candidate.utf16.index(candidate.utf16.startIndex, offsetBy: item.location, limitedBy: candidate.utf16.endIndex),
-                  let u16E = candidate.utf16.index(u16S, offsetBy: item.length, limitedBy: candidate.utf16.endIndex),
-                  let s = u16S.samePosition(in: candidate.unicodeScalars),
-                  let e = u16E.samePosition(in: candidate.unicodeScalars) else {
-                return false
-            }
-            candidate.replaceSubrange(s..<e, with: idx == 0 ? replacementNormalized : "")
-        }
-        return !exceedsSaveLimit(
-            candidateText: candidate,
-            encoding: encoding,
-            eol: eol,
-            exceptions: exceptions
-        )
     }
 
     private func wouldExceedSaveLimit(
@@ -757,10 +850,17 @@ final class TesseraDocumentModel {
         index == 0 || index == bytes.count || (bytes[index] & 0b1100_0000) != 0b1000_0000
     }
 
+    func clearBulkEditIfMatching(_ id: UInt64) {
+        if latestBulkEdit?.id == id {
+            latestBulkEdit = nil
+        }
+    }
+
     @discardableResult
     func applyTextAndExceptions(
         text updatedText: String,
-        exceptions updatedExceptions: [EolException]
+        exceptions updatedExceptions: [EolException],
+        recordBulkActionName: String? = nil
     ) -> Bool {
         guard lossless,
               (!updatedText.utf8.elementsEqual(text.utf8) || updatedExceptions != exceptions) else {
@@ -774,11 +874,166 @@ final class TesseraDocumentModel {
         ) else {
             return false
         }
+        let bulkTransition = recordBulkActionName.map { actionName in
+            buildBulkEditDescriptor(
+                actionName: actionName,
+                oldText: text,
+                oldExceptions: exceptions,
+                newText: updatedText,
+                newExceptions: updatedExceptions
+            )
+        }
         text = updatedText
         exceptions = updatedExceptions
-        eolEpoch &+= 1
         revision &+= 1
+        if let bulkTransition {
+            latestBulkEdit = PendingBulkEdit(
+                id: revision,
+                actionName: bulkTransition.actionName,
+                loadGeneration: syncedLoadGeneration,
+                eolEpoch: eolEpoch,
+                location: bulkTransition.location,
+                oldFragment: bulkTransition.oldFragment,
+                newFragment: bulkTransition.newFragment,
+                exceptionDelta: bulkTransition.exceptionDelta
+            )
+        } else {
+            latestBulkEdit = nil
+        }
         return true
+    }
+
+    private func buildBulkEditDescriptor(
+        actionName: String,
+        oldText: String,
+        oldExceptions: [EolException],
+        newText: String,
+        newExceptions: [EolException]
+    ) -> (
+        actionName: String,
+        location: Int,
+        oldFragment: String,
+        newFragment: String,
+        exceptionDelta: EolExceptionDelta
+    ) {
+        let oldScalars = oldText.unicodeScalars
+        let newScalars = newText.unicodeScalars
+        var pOld = oldScalars.startIndex
+        var pNew = newScalars.startIndex
+        while pOld < oldScalars.endIndex && pNew < newScalars.endIndex
+                && oldScalars[pOld] == newScalars[pNew] {
+            pOld = oldScalars.index(after: pOld)
+            pNew = newScalars.index(after: pNew)
+        }
+        var sOld = oldScalars.endIndex
+        var sNew = newScalars.endIndex
+        while sOld > pOld && sNew > pNew {
+            let prevOld = oldScalars.index(before: sOld)
+            let prevNew = newScalars.index(before: sNew)
+            if oldScalars[prevOld] != newScalars[prevNew] {
+                break
+            }
+            sOld = prevOld
+            sNew = prevNew
+        }
+
+        let prefixByteLimit = oldText.utf8.distance(from: oldText.startIndex, to: pOld)
+        if let minChangedPrefixByte = earliestPrefixExceptionDifference(
+            oldExceptions: oldExceptions,
+            newExceptions: newExceptions,
+            belowByte: prefixByteLimit
+        ) {
+            while oldText.utf8.distance(from: oldText.startIndex, to: pOld) > minChangedPrefixByte,
+                  pOld > oldScalars.startIndex {
+                pOld = oldScalars.index(before: pOld)
+                pNew = newScalars.index(before: pNew)
+            }
+        }
+
+        let suffixOldStartByte = oldText.utf8.distance(from: oldText.startIndex, to: sOld)
+        let totalShift = newText.utf8.count - oldText.utf8.count
+        if let maxChangedSuffixOldByte = latestSuffixExceptionDifference(
+            oldExceptions: oldExceptions,
+            newExceptions: newExceptions,
+            fromOldByte: suffixOldStartByte,
+            shift: totalShift
+        ) {
+            while oldText.utf8.distance(from: oldText.startIndex, to: sOld) <= maxChangedSuffixOldByte,
+                  sOld < oldScalars.endIndex {
+                sOld = oldScalars.index(after: sOld)
+                sNew = newScalars.index(after: sNew)
+            }
+        }
+
+        let byteStart = oldText.utf8.distance(from: oldText.startIndex, to: pOld)
+        let oldByteEnd = oldText.utf8.distance(from: oldText.startIndex, to: sOld)
+        let newByteEnd = newText.utf8.distance(from: newText.startIndex, to: sNew)
+        let removed = oldExceptions.filter { $0.offset >= byteStart && $0.offset < oldByteEnd }
+        let added = newExceptions.filter { $0.offset >= byteStart && $0.offset < newByteEnd }
+        let utf16Loc = oldText.utf16.distance(from: oldText.startIndex, to: pOld)
+        let delta = EolExceptionDelta(
+            byteStart: byteStart,
+            oldByteEnd: oldByteEnd,
+            newByteEnd: newByteEnd,
+            removed: removed,
+            added: added
+        )
+        return (
+            actionName,
+            utf16Loc,
+            String(oldText[pOld..<sOld]),
+            String(newText[pNew..<sNew]),
+            delta
+        )
+    }
+
+    private func earliestPrefixExceptionDifference(
+        oldExceptions: [EolException],
+        newExceptions: [EolException],
+        belowByte limit: Int
+    ) -> Int? {
+        let oldPrefix = oldExceptions.filter { $0.offset < limit }
+        let newPrefix = newExceptions.filter { $0.offset < limit }
+        let shared = min(oldPrefix.count, newPrefix.count)
+        for idx in 0..<shared where oldPrefix[idx] != newPrefix[idx] {
+            return min(oldPrefix[idx].offset, newPrefix[idx].offset)
+        }
+        if oldPrefix.count > shared {
+            return oldPrefix[shared].offset
+        }
+        if newPrefix.count > shared {
+            return newPrefix[shared].offset
+        }
+        return nil
+    }
+
+    private func latestSuffixExceptionDifference(
+        oldExceptions: [EolException],
+        newExceptions: [EolException],
+        fromOldByte oldFloor: Int,
+        shift: Int
+    ) -> Int? {
+        let oldSuffix = oldExceptions.filter { $0.offset >= oldFloor }
+        let newSuffixShifted = newExceptions
+            .filter { $0.offset >= oldFloor + shift }
+            .map { EolException(offset: $0.offset - shift, eol: $0.eol) }
+        if oldSuffix == newSuffixShifted {
+            return nil
+        }
+        var oldIdx = oldSuffix.count - 1
+        var newIdx = newSuffixShifted.count - 1
+        while oldIdx >= 0 && newIdx >= 0 && oldSuffix[oldIdx] == newSuffixShifted[newIdx] {
+            oldIdx -= 1
+            newIdx -= 1
+        }
+        var maxOffset = -1
+        if oldIdx >= 0 {
+            maxOffset = max(maxOffset, oldSuffix[oldIdx].offset)
+        }
+        if newIdx >= 0 {
+            maxOffset = max(maxOffset, newSuffixShifted[newIdx].offset)
+        }
+        return maxOffset >= oldFloor ? maxOffset : nil
     }
 
     @discardableResult
@@ -869,6 +1124,7 @@ final class TesseraDocumentModel {
         openedLossy = !decoded.lossless
         syncedLoadGeneration = loadGeneration
         eolEpoch &+= 1
+        latestBulkEdit = nil
         lastError = nil
         lastErrorWasLossy = false
         revision &+= 1
@@ -964,19 +1220,35 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     }
 
     @MainActor
-    func canApplyMultiRangeEdit(
+    func applyMultiRangeCanvasEdit(
         ranges: [(location: Int, length: Int)],
         replacement: String,
+        preserveBreaks: Bool = false,
         expectedLoadGeneration: UInt64? = nil
-    ) -> Bool {
+    ) -> MultiRangeEditResult {
         if let expectedLoadGeneration, expectedLoadGeneration != state.currentLoadGeneration() {
             syncFromState()
-            return false
+            return .rejected
         }
         guard !isMutationBlocked, !syncIfReloaded() else {
-            return false
+            return .rejected
         }
-        return model.validateMultiRangeEdit(ranges: ranges, replacement: replacement)
+        let expectedGen = model.syncedLoadGeneration
+        let outcome = model.applyUtf16MultiRangeEdit(
+            ranges: ranges,
+            replacement: replacement,
+            preserveBreaks: preserveBreaks
+        )
+        guard outcome.accepted else {
+            return .rejected
+        }
+        if outcome.changed {
+            guard commitSnapshotIfCurrent(expectedGen) else {
+                return .rejected
+            }
+            updateChangeCount(.done)
+        }
+        return outcome
     }
 
     @MainActor
@@ -1082,11 +1354,17 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     }
 
     @MainActor
+    func clearBulkEditIfMatching(_ id: UInt64) {
+        model.clearBulkEditIfMatching(id)
+    }
+
+    @MainActor
     @discardableResult
     func applyReplaceAll(
         text: String,
         exceptions: [EolException],
-        expectedRevision: UInt64
+        expectedRevision: UInt64,
+        actionName: String = "Replace All"
     ) -> ReplaceApplyStatus {
         guard !isMutationBlocked, !syncIfReloaded(),
               model.revision == expectedRevision,
@@ -1097,8 +1375,11 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
             return .unchanged
         }
         let expectedGen = model.syncedLoadGeneration
-        guard model.applyTextAndExceptions(text: text, exceptions: exceptions),
-              commitSnapshotIfCurrent(expectedGen) else {
+        guard model.applyTextAndExceptions(
+            text: text,
+            exceptions: exceptions,
+            recordBulkActionName: actionName
+        ), commitSnapshotIfCurrent(expectedGen) else {
             return .staleRevision
         }
         updateChangeCount(.done)
@@ -1112,7 +1393,12 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
         exceptions: [EolException],
         expectedRevision: UInt64
     ) -> ReplaceApplyStatus {
-        applyReplaceAll(text: text, exceptions: exceptions, expectedRevision: expectedRevision)
+        applyReplaceAll(
+            text: text,
+            exceptions: exceptions,
+            expectedRevision: expectedRevision,
+            actionName: "Line Operation"
+        )
     }
 
     @MainActor
@@ -1165,7 +1451,15 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
 
     @MainActor
     @discardableResult
-    func confirmLossyDecodeOverwriteToUtf8() -> Bool {
+    func confirmLossyDecodeOverwriteToUtf8(expectedLoadGeneration: UInt64? = nil) -> Bool {
+        if let expectedLoadGeneration,
+           expectedLoadGeneration != state.currentLoadGeneration()
+           || expectedLoadGeneration != model.syncedLoadGeneration {
+            syncFromState()
+            model.lastError = "The file reloaded from disk. Review the updated contents and confirm again before overwriting."
+            model.lastErrorWasLossy = false
+            return false
+        }
         guard !isMutationBlocked, !syncIfReloaded() else {
             return false
         }

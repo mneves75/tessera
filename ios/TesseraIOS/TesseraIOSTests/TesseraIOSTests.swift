@@ -756,12 +756,14 @@ final class TesseraIOSTests: XCTestCase {
             revision: doc.model.revision,
             loadGeneration: gen,
             eolEpoch: doc.model.eolEpoch,
+            latestBulkEdit: doc.model.latestBulkEdit,
             wrapLines: true,
             isEditable: true,
-            onValidateMultiRangeEdit: { ranges, rep, expectedGen in
-                doc.canApplyMultiRangeEdit(
+            onApplyMultiRangeEdit: { ranges, rep, preserveBreaks, expectedGen in
+                doc.applyMultiRangeCanvasEdit(
                     ranges: ranges,
                     replacement: rep,
+                    preserveBreaks: preserveBreaks,
                     expectedLoadGeneration: expectedGen
                 )
             },
@@ -784,6 +786,7 @@ final class TesseraIOSTests: XCTestCase {
                     expectedEolEpoch: expectedEpoch
                 )
             },
+            onConsumeBulkEdit: { doc.clearBulkEditIfMatching($0) },
             onFallbackTextChange: { updated, expectedGen in
                 _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
             }
@@ -858,12 +861,14 @@ final class TesseraIOSTests: XCTestCase {
             revision: doc.model.revision,
             loadGeneration: gen,
             eolEpoch: doc.model.eolEpoch,
+            latestBulkEdit: doc.model.latestBulkEdit,
             wrapLines: true,
             isEditable: true,
-            onValidateMultiRangeEdit: { ranges, rep, expectedGen in
-                doc.canApplyMultiRangeEdit(
+            onApplyMultiRangeEdit: { ranges, rep, preserveBreaks, expectedGen in
+                doc.applyMultiRangeCanvasEdit(
                     ranges: ranges,
                     replacement: rep,
+                    preserveBreaks: preserveBreaks,
                     expectedLoadGeneration: expectedGen
                 )
             },
@@ -886,6 +891,7 @@ final class TesseraIOSTests: XCTestCase {
                     expectedEolEpoch: expectedEpoch
                 )
             },
+            onConsumeBulkEdit: { doc.clearBulkEditIfMatching($0) },
             onFallbackTextChange: { updated, expectedGen in
                 _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
             }
@@ -1028,12 +1034,14 @@ final class TesseraIOSTests: XCTestCase {
             revision: doc.model.revision,
             loadGeneration: gen,
             eolEpoch: doc.model.eolEpoch,
+            latestBulkEdit: doc.model.latestBulkEdit,
             wrapLines: true,
             isEditable: true,
-            onValidateMultiRangeEdit: { ranges, rep, expectedGen in
-                doc.canApplyMultiRangeEdit(
+            onApplyMultiRangeEdit: { ranges, rep, preserveBreaks, expectedGen in
+                doc.applyMultiRangeCanvasEdit(
                     ranges: ranges,
                     replacement: rep,
+                    preserveBreaks: preserveBreaks,
                     expectedLoadGeneration: expectedGen
                 )
             },
@@ -1056,6 +1064,7 @@ final class TesseraIOSTests: XCTestCase {
                     expectedEolEpoch: expectedEpoch
                 )
             },
+            onConsumeBulkEdit: { doc.clearBulkEditIfMatching($0) },
             onFallbackTextChange: { updated, expectedGen in
                 _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
             }
@@ -1144,10 +1153,16 @@ final class TesseraIOSTests: XCTestCase {
             revision: doc.model.revision,
             loadGeneration: gen,
             eolEpoch: doc.model.eolEpoch,
+            latestBulkEdit: doc.model.latestBulkEdit,
             wrapLines: true,
             isEditable: true,
-            onValidateMultiRangeEdit: { ranges, rep, expectedGen in
-                doc.canApplyMultiRangeEdit(ranges: ranges, replacement: rep, expectedLoadGeneration: expectedGen)
+            onApplyMultiRangeEdit: { ranges, rep, preserveBreaks, expectedGen in
+                doc.applyMultiRangeCanvasEdit(
+                    ranges: ranges,
+                    replacement: rep,
+                    preserveBreaks: preserveBreaks,
+                    expectedLoadGeneration: expectedGen
+                )
             },
             onApplyCanvasEdit: { loc, len, rep, preserveBreaks, expectedGen in
                 doc.applyCanvasEdit(location: loc, length: len, replacement: rep, preserveBreaks: preserveBreaks, expectedLoadGeneration: expectedGen)
@@ -1155,6 +1170,7 @@ final class TesseraIOSTests: XCTestCase {
             onApplyUndoDelta: { loc, repLen, fragment, delta, expectedGen, expectedEpoch in
                 doc.applyUndoDelta(location: loc, replaceLength: repLen, fragment: fragment, exceptionDelta: delta, expectedLoadGeneration: expectedGen, expectedEolEpoch: expectedEpoch)
             },
+            onConsumeBulkEdit: { doc.clearBulkEditIfMatching($0) },
             onFallbackTextChange: { updated, expectedGen in
                 _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
             }
@@ -1237,5 +1253,180 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertFalse(doc.updateEol("CRLF"))
         XCTAssertEqual(doc.model.eol, "LF")
         XCTAssertTrue(doc.model.lastError?.contains("save limit") == true)
+    }
+
+    @MainActor
+    func testMultiRangePasteExceedingSaveLimitIsAtomicAndDropsNoText() {
+        let doc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("atomic-multi.txt")
+        )
+        // Near 16 MiB: deleting "cd" removes 2 bytes, pasting two CRLF newlines adds 4 encoded
+        // bytes (3 UTF-8 + 1 CRLF delta), pushing encoded output past 16 MiB.
+        let stem = String(repeating: "a", count: TesseraDocumentModel.maxDocumentBytes - 7)
+        let original = "ab123cd" + stem
+        doc.applyDecoded(DecodedDocument(
+            text: original,
+            encoding: "UTF-8",
+            eol: "LF",
+            exceptions: [],
+            lossless: true
+        ))
+        XCTAssertFalse(doc.hasUnsavedChanges)
+
+        let ranges = [(location: 0, length: 2), (location: 5, length: 2)]
+        let result = doc.applyMultiRangeCanvasEdit(
+            ranges: ranges,
+            replacement: "x\r\ny\r\nz",
+            preserveBreaks: true
+        )
+        XCTAssertFalse(result.accepted)
+        XCTAssertFalse(doc.hasUnsavedChanges)
+        XCTAssertEqual(doc.model.text.utf8.count, original.utf8.count)
+        XCTAssertTrue(doc.model.text.hasPrefix("ab123cd"))
+        XCTAssertTrue(doc.model.exceptions.isEmpty)
+        XCTAssertTrue(doc.model.lastError?.contains("save limit") == true)
+    }
+
+    @MainActor
+    func testReplaceAllAndLineTransformAreUndoableWithoutClearingPriorTypingUndo() throws {
+        let doc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("bulk-undo.txt")
+        )
+        doc.applyDecoded(try TesseraCoreBridge.decode(data: Data("a\rb\nfoo".utf8)))
+        let gen = doc.model.syncedLoadGeneration
+
+        func makeRepresentable() -> TesseraTextView {
+            TesseraTextView(
+                text: doc.model.text,
+                revision: doc.model.revision,
+                loadGeneration: gen,
+                eolEpoch: doc.model.eolEpoch,
+                latestBulkEdit: doc.model.latestBulkEdit,
+                wrapLines: true,
+                isEditable: true,
+                onApplyMultiRangeEdit: { ranges, rep, preserveBreaks, expectedGen in
+                    doc.applyMultiRangeCanvasEdit(
+                        ranges: ranges,
+                        replacement: rep,
+                        preserveBreaks: preserveBreaks,
+                        expectedLoadGeneration: expectedGen
+                    )
+                },
+                onApplyCanvasEdit: { loc, len, rep, preserveBreaks, expectedGen in
+                    doc.applyCanvasEdit(
+                        location: loc,
+                        length: len,
+                        replacement: rep,
+                        preserveBreaks: preserveBreaks,
+                        expectedLoadGeneration: expectedGen
+                    )
+                },
+                onApplyUndoDelta: { loc, repLen, fragment, delta, expectedGen, expectedEpoch in
+                    doc.applyUndoDelta(
+                        location: loc,
+                        replaceLength: repLen,
+                        fragment: fragment,
+                        exceptionDelta: delta,
+                        expectedLoadGeneration: expectedGen,
+                        expectedEolEpoch: expectedEpoch
+                    )
+                },
+                onConsumeBulkEdit: { doc.clearBulkEditIfMatching($0) },
+                onFallbackTextChange: { updated, expectedGen in
+                    _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
+                }
+            )
+        }
+
+        let coordinator = makeRepresentable().makeCoordinator()
+        let textView = UITextView()
+        textView.text = doc.model.text
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        coordinator.syncedLoadGeneration = gen
+        coordinator.syncedEolEpoch = doc.model.eolEpoch
+        coordinator.syncedRevision = doc.model.revision
+        let undoManager = try XCTUnwrap(textView.undoManager)
+        undoManager.groupsByEvent = false
+        undoManager.removeAllActions()
+
+        // Step 1: typing edit in mixed-EOL doc.
+        undoManager.beginUndoGrouping()
+        XCTAssertFalse(coordinator.textView(textView, shouldChangeTextIn: NSRange(location: 0, length: 0), replacementText: "Z"))
+        undoManager.endUndoGrouping()
+        XCTAssertEqual(doc.model.text, "Za\nb\nfoo")
+        let epochAfterTyping = doc.model.eolEpoch
+
+        // Step 2: Replace All must remain undoable and must not bump eolEpoch or wipe prior Undo.
+        let replaced = try TesseraCoreBridge.regexReplaceAll(
+            text: doc.model.text,
+            pattern: "foo",
+            replacement: "bar",
+            matchCase: true,
+            dotMatchesNewline: false,
+            encoding: doc.model.encoding,
+            eol: doc.model.eol,
+            exceptions: doc.model.exceptions
+        )
+        XCTAssertEqual(
+            doc.applyReplaceAll(text: replaced.text, exceptions: replaced.exceptions, expectedRevision: doc.model.revision),
+            .applied
+        )
+        XCTAssertEqual(doc.model.eolEpoch, epochAfterTyping)
+        coordinator.parent = makeRepresentable()
+        undoManager.beginUndoGrouping()
+        XCTAssertTrue(coordinator.applyPendingBulkEditIfNeeded(on: textView, bulkEdit: doc.model.latestBulkEdit))
+        undoManager.endUndoGrouping()
+        doc.clearBulkEditIfMatching(doc.model.latestBulkEdit?.id ?? 0)
+        XCTAssertEqual(textView.text, "Za\nb\nbar")
+
+        // Undo Replace All, then undo earlier typing.
+        undoManager.undo()
+        XCTAssertEqual(textView.text, "Za\nb\nfoo")
+        XCTAssertEqual(doc.model.text, "Za\nb\nfoo")
+
+        undoManager.undo()
+        XCTAssertEqual(textView.text, "a\nb\nfoo")
+        XCTAssertEqual(doc.model.text, "a\nb\nfoo")
+
+        // Redo both cleanly.
+        undoManager.redo()
+        XCTAssertEqual(doc.model.text, "Za\nb\nfoo")
+        undoManager.redo()
+        XCTAssertEqual(doc.model.text, "Za\nb\nbar")
+    }
+
+    @MainActor
+    func testLossyOverwriteConsentCapturedBeforeReloadIsRejectedAfterReload() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("lossy-reload.txt")
+        try Data("v1-disk\n".utf8).write(to: fileURL)
+
+        let doc = TesseraBoundDocument(fileURL: fileURL)
+        try doc.read(from: fileURL)
+        doc.syncFromState()
+        doc.applyDecoded(DecodedDocument(
+            text: "bad\u{FFFD}v1",
+            encoding: "Windows-1252",
+            eol: "LF",
+            exceptions: [],
+            lossless: false
+        ))
+        XCTAssertFalse(doc.model.lossless)
+        let consentGeneration = doc.model.syncedLoadGeneration
+
+        // Reload new disk bytes before the user confirms the unlock dialog.
+        try Data("v2-reloaded\n".utf8).write(to: fileURL)
+        try doc.read(from: fileURL)
+        doc.syncFromState()
+        XCTAssertNotEqual(doc.model.syncedLoadGeneration, consentGeneration)
+
+        // Prior consent must be rejected even though syncFromState already updated syncedLoadGeneration.
+        XCTAssertFalse(doc.confirmLossyDecodeOverwriteToUtf8(expectedLoadGeneration: consentGeneration))
+        XCTAssertEqual(doc.model.text, "v2-reloaded\n")
+        XCTAssertTrue(doc.model.lastError?.contains("reloaded") == true)
     }
 }
