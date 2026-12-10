@@ -483,10 +483,12 @@ async fn reload(
     workspace: &gpui::WeakEntity<Workspace>,
     cx: &mut gpui::AsyncWindowContext,
 ) -> bool {
-    let Ok((reloading, version)) = cx.update(|_, cx| {
+    let Ok((reloading, version, was_read_only)) = cx.update(|_, cx| {
         documents.arm_reload(buffer.entity_id());
-        let version = buffer.read(cx).version();
-        (buffer.update(cx, |buffer, cx| buffer.reload(cx)), version)
+        let read = buffer.read(cx);
+        let version = read.version();
+        let was_read_only = read.capability() == Capability::Read;
+        (buffer.update(cx, |buffer, cx| buffer.reload(cx)), version, was_read_only)
     }) else {
         return false;
     };
@@ -495,6 +497,13 @@ async fn reload(
         return cx
             .update(|_, cx| buffer.read(cx).version() != version)
             .unwrap_or(false);
+    }
+    if was_read_only {
+        let _ = cx.update(|_, cx| {
+            if buffer.read(cx).capability() == Capability::ReadWrite {
+                buffer.update(cx, |buffer, cx| buffer.set_capability(Capability::Read, cx));
+            }
+        });
     }
     if !to_end {
         return false;
@@ -1312,6 +1321,25 @@ mod tests {
         assert!(
             still_running,
             "an old-generation QueueGuard must not remove a newer running queue"
+        );
+    }
+
+    #[gpui::test]
+    async fn manual_read_only_survives_external_reload(cx: &mut TestAppContext) {
+        let open = open(&[("a.txt", "one\n")], "auto", cx).await;
+        let buffer = buffer_of(&open, &open.paths[0], cx).expect("open");
+        buffer.update(cx, |buffer, cx| buffer.set_capability(Capability::Read, cx));
+        assert_eq!(
+            buffer.read_with(cx, |buffer, _| buffer.capability()),
+            Capability::Read
+        );
+        change(&open.paths[0], "two\n");
+        reactivate(&open, cx);
+        until(cx, |cx| text(&open, 0, cx) == "two\n");
+        assert_eq!(
+            buffer.read_with(cx, |buffer, _| buffer.capability()),
+            Capability::Read,
+            "manual Edit > Read-Only must survive an external file reload"
         );
     }
 }

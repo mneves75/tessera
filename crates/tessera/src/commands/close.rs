@@ -1514,6 +1514,38 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn closing_background_clean_tab_keeps_active_tab_focused(cx: &mut TestAppContext) {
+        let (window, workspace) =
+            window_with_files(cx, &[("a.txt", "a\n"), ("b.txt", "b\n")]).await;
+        let pane = workspace.read_with(cx, |w, _| w.active_pane().clone());
+        let active_item = pane
+            .read_with(cx, |p, _| p.active_item().expect("active").item_id());
+        let background_item = pane.read_with(cx, |p, _| {
+            p.items()
+                .find(|item| item.item_id() != active_item)
+                .expect("background")
+                .item_id()
+        });
+        window
+            .update(cx, |_, window, cx| {
+                let pane = pane.clone();
+                window.defer(cx, move |window, cx| {
+                    super::close_tab(pane, background_item, window, cx);
+                });
+            })
+            .expect("window");
+        cx.run_until_parked();
+        pane.read_with(cx, |p, _| {
+            assert_eq!(p.items_len(), 1);
+            assert_eq!(
+                p.active_item().map(|i| i.item_id()),
+                Some(active_item),
+                "closing an inactive tab keeps the active tab selected"
+            );
+        });
+    }
+
+    #[gpui::test]
     async fn closing_on_quit_resets_if_remove_panics_before_defer(cx: &mut TestAppContext) {
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             cx.update(|cx| {

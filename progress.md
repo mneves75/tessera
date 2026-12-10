@@ -1,0 +1,17 @@
+# Tessera `1.0.0-beta.5` Progress
+
+Branch: `feat/v1-0-0-beta-5`
+Baseline commit: `10b9ee5d` (`v1.0.0-beta.4`, Zed `v1.31.0`, Rust `1.100.0`)
+
+## Checklist
+- [x] Phase 0: Origin sync & worktree `../tessera-wt-beta5` created
+- [x] Phase 0: Origin sync & worktree `../tessera-wt-beta5` created
+- [x] Phase 0b: Baseline binary, `cccc`, and LOC snapshot captured (`/tmp/tessera-bench-base/tessera`, `cccc` sum `19,450`)
+- [x] Phase 1: Zed `v1.32.0` upgrade, `gpui` audit + `gpui#291` backport, Notepad++ `v8.9.9.1` & Nextpad++ `v1.1.4` parity (`1b174836`, `2d4aecfe`, `feat(parity)` commit)
+- [~] Phase 2: Empirical Hillclimb performance loop (`.scratch/hillclimb/decision.tsv`)
+- [ ] Phase 3: Formal verification (`everystate 0.4.1`) & explicit state machines (`FINDINGS-v12.md`)
+- [ ] Phase 4: 28-point defensive security audit & fixes (`docs/security/audit-28-checklist.md`)
+- [ ] Phase 5: Complexity (`cccc`) refactoring, LOC reduction, bug-ledger property tests, `mneves-prune-tests`
+- [ ] Phase 6: Speed up `build.sh`, `init.sh`, and `.github/workflows/ci.yml`
+- [ ] Phase 7: Native SwiftUI iOS/iPadOS version (`crates/tessera_ios_core` + `ios/TesseraIOS`) + Simulator screenshots
+- [ ] Phase 8: Bump `1.0.0-beta.5`, docs, `./init.sh --app --formal --advisories`, independent review, `mneves-security` gate, merge/tag, cleanup, Relatório Feynman + `relembra` + OpenBot
