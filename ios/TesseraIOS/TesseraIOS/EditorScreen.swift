@@ -56,9 +56,9 @@ struct EditorScreen: View {
 
             EditorCanvas(
                 text: model.text,
-                exceptions: model.exceptions,
                 revision: model.revision,
                 loadGeneration: model.syncedLoadGeneration,
+                eolEpoch: model.eolEpoch,
                 wrapLines: wrapLines,
                 isReadOnly: isEditingDisabled,
                 onApplyCanvasEdit: { location, length, replacement, preserveBreaks, canvasGeneration in
@@ -70,12 +70,15 @@ struct EditorScreen: View {
                         expectedLoadGeneration: canvasGeneration
                     )
                 },
-                onRestoreSnapshot: { restoredText, restoredExceptions, canvasGeneration in
-                    document.restoreSnapshot(
-                        text: restoredText,
-                        exceptions: restoredExceptions,
-                        expectedLoadGeneration: canvasGeneration
-                    ) ? document.model.revision : nil
+                onApplyUndoDelta: { location, replaceLength, fragment, delta, canvasGeneration, canvasEolEpoch in
+                    document.applyUndoDelta(
+                        location: location,
+                        replaceLength: replaceLength,
+                        fragment: fragment,
+                        exceptionDelta: delta,
+                        expectedLoadGeneration: canvasGeneration,
+                        expectedEolEpoch: canvasEolEpoch
+                    )
                 },
                 onFallbackTextChange: { updatedText, canvasGeneration in
                     _ = document.updateText(updatedText, expectedLoadGeneration: canvasGeneration)
@@ -275,13 +278,13 @@ private struct StatusFeedbackBanner: View {
 
 private struct EditorCanvas: View {
     let text: String
-    let exceptions: [EolException]
     let revision: UInt64
     let loadGeneration: UInt64
+    let eolEpoch: UInt64
     let wrapLines: Bool
     let isReadOnly: Bool
     let onApplyCanvasEdit: (Int, Int, String, Bool, UInt64) -> CanvasEditResult
-    let onRestoreSnapshot: (String, [EolException], UInt64) -> UInt64?
+    let onApplyUndoDelta: (Int, Int, String, EolExceptionDelta, UInt64, UInt64) -> UInt64?
     let onFallbackTextChange: (String, UInt64) -> Void
 
     var body: some View {
@@ -291,13 +294,13 @@ private struct EditorCanvas: View {
             } else {
                 TesseraTextView(
                     text: text,
-                    exceptions: exceptions,
                     revision: revision,
                     loadGeneration: loadGeneration,
+                    eolEpoch: eolEpoch,
                     wrapLines: wrapLines,
                     isEditable: !isReadOnly,
                     onApplyCanvasEdit: onApplyCanvasEdit,
-                    onRestoreSnapshot: onRestoreSnapshot,
+                    onApplyUndoDelta: onApplyUndoDelta,
                     onFallbackTextChange: onFallbackTextChange
                 )
             }
@@ -338,13 +341,13 @@ private final class PasteAwareTextView: UITextView {
 
 struct TesseraTextView: UIViewRepresentable {
     let text: String
-    let exceptions: [EolException]
     let revision: UInt64
     let loadGeneration: UInt64
+    let eolEpoch: UInt64
     let wrapLines: Bool
     let isEditable: Bool
     let onApplyCanvasEdit: (Int, Int, String, Bool, UInt64) -> CanvasEditResult
-    let onRestoreSnapshot: (String, [EolException], UInt64) -> UInt64?
+    let onApplyUndoDelta: (Int, Int, String, EolExceptionDelta, UInt64, UInt64) -> UInt64?
     let onFallbackTextChange: (String, UInt64) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -369,6 +372,7 @@ struct TesseraTextView: UIViewRepresentable {
         context.coordinator.textView = view
         context.coordinator.syncedRevision = revision
         context.coordinator.syncedLoadGeneration = loadGeneration
+        context.coordinator.syncedEolEpoch = eolEpoch
         context.coordinator.lastWrapLines = wrapLines
         return view
     }
@@ -383,16 +387,31 @@ struct TesseraTextView: UIViewRepresentable {
             applyWrapConfiguration(to: uiView, wrapLines: wrapLines)
             context.coordinator.lastWrapLines = wrapLines
         }
+        let metadataReset = context.coordinator.syncedEolEpoch != eolEpoch
         if context.coordinator.syncedLoadGeneration != loadGeneration {
             if uiView.markedTextRange != nil {
                 uiView.unmarkText()
             }
+            uiView.undoManager?.removeAllActions()
             uiView.text = text
             let maxLoc = (text as NSString).length
             uiView.selectedRange = NSRange(location: maxLoc, length: 0)
             context.coordinator.syncedLoadGeneration = loadGeneration
+            context.coordinator.syncedEolEpoch = eolEpoch
             context.coordinator.syncedRevision = revision
             context.coordinator.pendingDelegateSync = false
+        } else if metadataReset {
+            uiView.undoManager?.removeAllActions()
+            context.coordinator.syncedEolEpoch = eolEpoch
+            if uiView.markedTextRange == nil && !(uiView.text ?? "").utf8.elementsEqual(text.utf8) {
+                let previousSelection = uiView.selectedRange
+                uiView.text = text
+                let maxLoc = (text as NSString).length
+                let safeLoc = min(previousSelection.location, maxLoc)
+                let safeLen = min(previousSelection.length, maxLoc - safeLoc)
+                uiView.selectedRange = NSRange(location: safeLoc, length: safeLen)
+            }
+            context.coordinator.syncedRevision = revision
         } else if uiView.markedTextRange == nil && !(uiView.text ?? "").utf8.elementsEqual(text.utf8) {
             let previousSelection = uiView.selectedRange
             uiView.text = text
@@ -423,6 +442,7 @@ struct TesseraTextView: UIViewRepresentable {
         weak var textView: UITextView?
         var syncedRevision: UInt64 = 0
         var syncedLoadGeneration: UInt64 = 0
+        var syncedEolEpoch: UInt64 = 0
         var lastWrapLines: Bool = true
         var pendingDelegateSync = false
 
@@ -436,7 +456,9 @@ struct TesseraTextView: UIViewRepresentable {
             replacementText text: String
         ) -> Bool {
             let targetGeneration = syncedLoadGeneration
-            guard targetGeneration == parent.loadGeneration else {
+            let targetEolEpoch = syncedEolEpoch
+            guard targetGeneration == parent.loadGeneration,
+                  targetEolEpoch == parent.eolEpoch else {
                 return false
             }
             if textView.markedTextRange != nil {
@@ -448,7 +470,7 @@ struct TesseraTextView: UIViewRepresentable {
             }
             let isPaste = (textView as? PasteAwareTextView)?.isPasting ?? false
             let preserveBreaks = isPaste || text.containsCarriageReturnCodeUnit
-            let priorText = textView.text ?? ""
+            let priorTextStorage = textView.textStorage as NSAttributedString
             let priorSelection = textView.selectedRange
             let editOutcome = parent.onApplyCanvasEdit(
                 range.location,
@@ -467,12 +489,10 @@ struct TesseraTextView: UIViewRepresentable {
                 )
                 let normalized = editOutcome.normalizedReplacement
                 let normalizedLength = (normalized as NSString).length
-                let current = priorText as NSString
                 if editOutcome.changed,
                    editRange.location >= 0,
-                   editRange.location + editRange.length <= textView.textStorage.length,
-                   editRange.location + editRange.length <= current.length {
-                    let replacedSubstring = current.substring(with: editRange)
+                   editRange.location + editRange.length <= textView.textStorage.length {
+                    let replacedSubstring = priorTextStorage.attributedSubstring(from: editRange).string
                     let updatedSelection = NSRange(
                         location: editRange.location + normalizedLength,
                         length: 0
@@ -480,19 +500,17 @@ struct TesseraTextView: UIViewRepresentable {
                     textView.textStorage.replaceCharacters(in: editRange, with: normalized)
                     textView.selectedRange = updatedSelection
                     let actionName = isPaste ? "Paste" : (text.isEmpty ? "Delete" : "Typing")
-                    registerSnapshotTransition(
+                    registerDeltaTransition(
                         on: textView,
                         actionName: actionName,
                         targetGeneration: targetGeneration,
+                        targetEolEpoch: targetEolEpoch,
                         editLocation: editRange.location,
-                        fromText: priorText,
-                        fromExceptions: editOutcome.priorExceptions,
-                        fromSelection: priorSelection,
                         fromFragment: replacedSubstring,
-                        toText: editOutcome.updatedText,
-                        toExceptions: editOutcome.updatedExceptions,
+                        toFragment: normalized,
+                        fromSelection: priorSelection,
                         toSelection: updatedSelection,
-                        toFragment: normalized
+                        delta: editOutcome.exceptionDelta.inverted
                     )
                 }
                 syncedRevision = editOutcome.updatedRevision
@@ -515,61 +533,56 @@ struct TesseraTextView: UIViewRepresentable {
             parent.onFallbackTextChange(textView.text ?? "", syncedLoadGeneration)
         }
 
-        private func registerSnapshotTransition(
+        private func registerDeltaTransition(
             on textView: UITextView,
             actionName: String,
             targetGeneration: UInt64,
+            targetEolEpoch: UInt64,
             editLocation: Int,
-            fromText: String,
-            fromExceptions: [EolException],
-            fromSelection: NSRange,
             fromFragment: String,
-            toText: String,
-            toExceptions: [EolException],
+            toFragment: String,
+            fromSelection: NSRange,
             toSelection: NSRange,
-            toFragment: String
+            delta: EolExceptionDelta
         ) {
             let toFragLength = (toFragment as NSString).length
             textView.undoManager?.registerUndo(withTarget: self) { target in
                 MainActor.assumeIsolated {
                     guard target.syncedLoadGeneration == targetGeneration,
+                          target.syncedEolEpoch == targetEolEpoch,
                           let view = target.textView,
-                          let restoredRevision = target.parent.onRestoreSnapshot(
-                              fromText,
-                              fromExceptions,
-                              targetGeneration
+                          editLocation >= 0,
+                          editLocation + toFragLength <= view.textStorage.length,
+                          let restoredRevision = target.parent.onApplyUndoDelta(
+                              editLocation,
+                              toFragLength,
+                              fromFragment,
+                              delta,
+                              targetGeneration,
+                              targetEolEpoch
                           ) else {
                         return
                     }
-                    if editLocation >= 0 && editLocation + toFragLength <= view.textStorage.length {
-                        view.textStorage.replaceCharacters(
-                            in: NSRange(location: editLocation, length: toFragLength),
-                            with: fromFragment
-                        )
-                    } else {
-                        view.textStorage.replaceCharacters(
-                            in: NSRange(location: 0, length: view.textStorage.length),
-                            with: fromText
-                        )
-                    }
-                    let maxLoc = (fromText as NSString).length
+                    view.textStorage.replaceCharacters(
+                        in: NSRange(location: editLocation, length: toFragLength),
+                        with: fromFragment
+                    )
+                    let maxLoc = view.textStorage.length
                     let safeLoc = max(0, min(fromSelection.location, maxLoc))
                     let safeLen = max(0, min(fromSelection.length, maxLoc - safeLoc))
                     view.selectedRange = NSRange(location: safeLoc, length: safeLen)
                     target.syncedRevision = restoredRevision
-                    target.registerSnapshotTransition(
+                    target.registerDeltaTransition(
                         on: view,
                         actionName: actionName,
                         targetGeneration: targetGeneration,
+                        targetEolEpoch: targetEolEpoch,
                         editLocation: editLocation,
-                        fromText: toText,
-                        fromExceptions: toExceptions,
-                        fromSelection: toSelection,
                         fromFragment: toFragment,
-                        toText: fromText,
-                        toExceptions: fromExceptions,
+                        toFragment: fromFragment,
+                        fromSelection: toSelection,
                         toSelection: fromSelection,
-                        toFragment: fromFragment
+                        delta: delta.inverted
                     )
                 }
             }

@@ -48,12 +48,13 @@ struct BoundReadResult: Sendable {
 }
 
 struct RegexMatch: Sendable, Equatable, Identifiable {
+    let index: Int
     let utf16Start: Int
     let utf16End: Int
     let byteStart: Int
     let byteEnd: Int
 
-    var id: Int { byteStart }
+    var id: Int { index }
 }
 
 struct SearchResult: Sendable, Equatable {
@@ -409,12 +410,13 @@ enum TesseraCoreBridge {
         guard response.ok else {
             throw TesseraCoreError.coreFailure(response.error ?? "Invalid regular expression.")
         }
-        let matches = response.matches.map {
+        let matches = response.matches.enumerated().map { index, item in
             RegexMatch(
-                utf16Start: $0.utf16Start,
-                utf16End: $0.utf16End,
-                byteStart: $0.byteStart,
-                byteEnd: $0.byteEnd
+                index: index,
+                utf16Start: item.utf16Start,
+                utf16End: item.utf16End,
+                byteStart: item.byteStart,
+                byteEnd: item.byteEnd
             )
         }
         return SearchResult(matches: matches, truncated: response.truncated)

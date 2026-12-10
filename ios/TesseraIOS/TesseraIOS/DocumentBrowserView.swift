@@ -276,6 +276,32 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         presenter.present(alert, animated: true)
     }
 
+    nonisolated static func boundedExportFileName(for sourceURL: URL, maxUtf8Bytes: Int = 200) -> String {
+        let rawExt = sourceURL.pathExtension
+        let boundedExt = truncateUtf8Prefix(rawExt.isEmpty ? "txt" : rawExt, maxBytes: 32)
+        let suffix = boundedExt.isEmpty ? "" : ".\(boundedExt)"
+        let rawStem = sourceURL.deletingPathExtension().lastPathComponent
+        let stemBudget = max(1, maxUtf8Bytes - suffix.utf8.count)
+        let boundedStem = truncateUtf8Prefix(rawStem, maxBytes: stemBudget)
+        let safeStem = boundedStem.isEmpty ? "document" : boundedStem
+        return "\(safeStem)\(suffix)"
+    }
+
+    private nonisolated static func truncateUtf8Prefix(_ string: String, maxBytes: Int) -> String {
+        guard maxBytes > 0 else { return "" }
+        var byteCount = 0
+        var end = string.unicodeScalars.startIndex
+        for idx in string.unicodeScalars.indices {
+            let scalarLen = string.unicodeScalars[idx].utf8.count
+            if byteCount + scalarLen > maxBytes {
+                break
+            }
+            byteCount += scalarLen
+            end = string.unicodeScalars.index(after: idx)
+        }
+        return String(string.unicodeScalars[..<end])
+    }
+
     @MainActor
     private func exportCopy(
         box: DocumentBox,
@@ -284,14 +310,14 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         discardAndCloseOnSuccess: Bool
     ) {
         let document = box.value
-        let baseName = document.fileURL.deletingPathExtension().lastPathComponent
-        let ext = document.fileURL.pathExtension.isEmpty ? "txt" : document.fileURL.pathExtension
-        let copyURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(baseName)-copy-\(UUID().uuidString)")
-            .appendingPathExtension(ext)
+        let exportDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tessera-export-\(UUID().uuidString)", isDirectory: true)
+        let copyURL = exportDir.appendingPathComponent(Self.boundedExportFileName(for: document.fileURL))
         do {
+            try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
             try document.exportCopy(to: copyURL, convertToUtf8: convertToUtf8, allowLossy: allowLossy)
         } catch TesseraCoreError.lossyEncoding(let message) {
+            try? FileManager.default.removeItem(at: exportDir)
             presentLossyExportPrompt(
                 box: box,
                 message: message,
@@ -299,11 +325,12 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
             )
             return
         } catch {
+            try? FileManager.default.removeItem(at: exportDir)
             presentAlert(title: "Export Failed", message: error.localizedDescription)
             return
         }
 
-        pendingExportTempURL = copyURL
+        pendingExportTempURL = exportDir
         if discardAndCloseOnSuccess {
             pendingExportCompletion = { [weak self] in
                 Task { @MainActor [weak self] in

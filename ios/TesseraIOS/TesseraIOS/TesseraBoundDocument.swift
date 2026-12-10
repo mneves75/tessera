@@ -53,15 +53,58 @@ enum ReplaceApplyStatus: Sendable, Equatable {
     case staleRevision
 }
 
+struct EolExceptionDelta: Sendable, Equatable {
+    let byteStart: Int
+    let oldByteEnd: Int
+    let newByteEnd: Int
+    let removed: [EolException]
+    let added: [EolException]
+
+    static let empty = EolExceptionDelta(
+        byteStart: 0,
+        oldByteEnd: 0,
+        newByteEnd: 0,
+        removed: [],
+        added: []
+    )
+
+    var inverted: EolExceptionDelta {
+        EolExceptionDelta(
+            byteStart: byteStart,
+            oldByteEnd: newByteEnd,
+            newByteEnd: oldByteEnd,
+            removed: added,
+            added: removed
+        )
+    }
+
+    func applying(to current: [EolException]) -> [EolException] {
+        let shift = newByteEnd - oldByteEnd
+        if shift == 0 && removed.isEmpty && added.isEmpty {
+            return current
+        }
+        var next: [EolException] = []
+        next.reserveCapacity(max(0, current.count - removed.count + added.count))
+        for entry in current {
+            if entry.offset < byteStart {
+                next.append(entry)
+            } else if entry.offset >= oldByteEnd {
+                next.append(EolException(offset: entry.offset + shift, eol: entry.eol))
+            }
+        }
+        next.append(contentsOf: added)
+        next.sort { $0.offset < $1.offset }
+        return next
+    }
+}
+
 struct CanvasEditResult: Sendable, Equatable {
     let accepted: Bool
     let changed: Bool
     let widenedLocation: Int
     let widenedLength: Int
     let normalizedReplacement: String
-    let priorExceptions: [EolException]
-    let updatedText: String
-    let updatedExceptions: [EolException]
+    let exceptionDelta: EolExceptionDelta
     let updatedRevision: UInt64
     let requiresExplicitTextStorageSync: Bool
 
@@ -71,9 +114,7 @@ struct CanvasEditResult: Sendable, Equatable {
         widenedLocation: 0,
         widenedLength: 0,
         normalizedReplacement: "",
-        priorExceptions: [],
-        updatedText: "",
-        updatedExceptions: [],
+        exceptionDelta: .empty,
         updatedRevision: 0,
         requiresExplicitTextStorageSync: false
     )
@@ -210,6 +251,8 @@ private final class LockedDocumentState: @unchecked Sendable {
 @MainActor
 @Observable
 final class TesseraDocumentModel {
+    static let maxDocumentBytes = 16 * 1024 * 1024
+
     private(set) var text: String
     private(set) var encoding: String
     private(set) var eol: String
@@ -217,6 +260,7 @@ final class TesseraDocumentModel {
     private(set) var lossless: Bool
     private(set) var openedLossy: Bool
     private(set) var syncedLoadGeneration: UInt64
+    private(set) var eolEpoch: UInt64 = 0
     private(set) var revision: UInt64 = 0
     var isClosing = false
     var lastError: String?
@@ -285,8 +329,17 @@ final class TesseraDocumentModel {
             ) {
                 let prefixStr = String(decoding: oldUtf8[..<(prefix - transformed.widenBefore)], as: UTF8.self)
                 let suffixStr = String(decoding: oldUtf8[(endIdx + transformed.widenAfter)...], as: UTF8.self)
+                let candidateText = prefixStr + transformed.text + suffixStr
+                guard !exceedsSaveLimit(
+                    candidateText: candidateText,
+                    encoding: encoding,
+                    eol: eol,
+                    exceptions: transformed.exceptions
+                ) else {
+                    return false
+                }
                 return applyTextAndExceptions(
-                    text: prefixStr + transformed.text + suffixStr,
+                    text: candidateText,
                     exceptions: transformed.exceptions
                 )
             }
@@ -295,13 +348,25 @@ final class TesseraDocumentModel {
         guard !newText.utf8.elementsEqual(text.utf8) else {
             return false
         }
+        let nextExceptions: [EolException]
         if !exceptions.isEmpty {
-            exceptions = (try? TesseraCoreBridge.reconcileExceptions(
+            nextExceptions = (try? TesseraCoreBridge.reconcileExceptions(
                 from: text,
                 to: newText,
                 exceptions: exceptions
             )) ?? []
+        } else {
+            nextExceptions = []
         }
+        guard !exceedsSaveLimit(
+            candidateText: newText,
+            encoding: encoding,
+            eol: eol,
+            exceptions: nextExceptions
+        ) else {
+            return false
+        }
+        exceptions = nextExceptions
         text = newText
         revision &+= 1
         return true
@@ -332,12 +397,19 @@ final class TesseraDocumentModel {
                     widenedLocation: location,
                     widenedLength: length,
                     normalizedReplacement: replacement,
-                    priorExceptions: exceptions,
-                    updatedText: text,
-                    updatedExceptions: exceptions,
+                    exceptionDelta: .empty,
                     updatedRevision: revision,
                     requiresExplicitTextStorageSync: false
                 )
+            }
+            guard !wouldExceedSaveLimit(
+                replacing: start..<end,
+                with: replacement,
+                encoding: encoding,
+                eol: eol,
+                exceptions: exceptions
+            ) else {
+                return .rejected
             }
             text.replaceSubrange(start..<end, with: replacement)
             revision &+= 1
@@ -347,9 +419,7 @@ final class TesseraDocumentModel {
                 widenedLocation: location,
                 widenedLength: length,
                 normalizedReplacement: replacement,
-                priorExceptions: exceptions,
-                updatedText: text,
-                updatedExceptions: exceptions,
+                exceptionDelta: .empty,
                 updatedRevision: revision,
                 requiresExplicitTextStorageSync: false
             )
@@ -383,6 +453,31 @@ final class TesseraDocumentModel {
                 || outcome.widenAfter > 0
                 || replacement.containsCarriageReturnCodeUnit
             if sliceChanged || exceptionsChanged {
+                guard !wouldExceedSaveLimit(
+                    replacing: widenedStart..<widenedEnd,
+                    with: outcome.text,
+                    encoding: encoding,
+                    eol: eol,
+                    exceptions: outcome.exceptions
+                ) else {
+                    return .rejected
+                }
+                let widenedByteStart = byteStart - outcome.widenBefore
+                let oldByteEnd = byteEnd + outcome.widenAfter
+                let newByteEnd = widenedByteStart + outcome.text.utf8.count
+                let removed = priorExceptionsSnapshot.filter {
+                    $0.offset >= widenedByteStart && $0.offset < oldByteEnd
+                }
+                let added = outcome.exceptions.filter {
+                    $0.offset >= widenedByteStart && $0.offset < newByteEnd
+                }
+                let delta = EolExceptionDelta(
+                    byteStart: widenedByteStart,
+                    oldByteEnd: oldByteEnd,
+                    newByteEnd: newByteEnd,
+                    removed: removed,
+                    added: added
+                )
                 if sliceChanged {
                     text.replaceSubrange(widenedStart..<widenedEnd, with: outcome.text)
                 }
@@ -394,9 +489,7 @@ final class TesseraDocumentModel {
                     widenedLocation: widenedLocation,
                     widenedLength: widenedLength,
                     normalizedReplacement: outcome.text,
-                    priorExceptions: priorExceptionsSnapshot,
-                    updatedText: text,
-                    updatedExceptions: exceptions,
+                    exceptionDelta: delta,
                     updatedRevision: revision,
                     requiresExplicitTextStorageSync: needsExplicitSync
                 )
@@ -407,15 +500,173 @@ final class TesseraDocumentModel {
                 widenedLocation: widenedLocation,
                 widenedLength: widenedLength,
                 normalizedReplacement: outcome.text,
-                priorExceptions: priorExceptionsSnapshot,
-                updatedText: text,
-                updatedExceptions: exceptions,
+                exceptionDelta: .empty,
                 updatedRevision: revision,
                 requiresExplicitTextStorageSync: false
             )
         } catch {
             return .rejected
         }
+    }
+
+    func applyDeltaEdit(
+        location: Int,
+        replaceLength: Int,
+        fragment: String,
+        exceptionDelta: EolExceptionDelta
+    ) -> Bool {
+        guard lossless, location >= 0, replaceLength >= 0 else {
+            return false
+        }
+        guard let u16Start = text.utf16.index(text.utf16.startIndex, offsetBy: location, limitedBy: text.utf16.endIndex),
+              let u16End = text.utf16.index(u16Start, offsetBy: replaceLength, limitedBy: text.utf16.endIndex),
+              let start = u16Start.samePosition(in: text.unicodeScalars),
+              let end = u16End.samePosition(in: text.unicodeScalars) else {
+            return false
+        }
+        let updatedExceptions = exceptionDelta.applying(to: exceptions)
+        guard !wouldExceedSaveLimit(
+            replacing: start..<end,
+            with: fragment,
+            encoding: encoding,
+            eol: eol,
+            exceptions: updatedExceptions
+        ) else {
+            return false
+        }
+        text.replaceSubrange(start..<end, with: fragment)
+        exceptions = updatedExceptions
+        revision &+= 1
+        return true
+    }
+
+    private func wouldExceedSaveLimit(
+        replacing range: Range<String.Index>,
+        with replacement: String,
+        encoding targetEncoding: String,
+        eol targetEol: String,
+        exceptions targetExceptions: [EolException]
+    ) -> Bool {
+        let newUtf8Count = text.utf8.count - text[range].utf8.count + replacement.utf8.count
+        let newUtf16Count = text.utf16.count - text[range].utf16.count + replacement.utf16.count
+        if (targetEncoding == "UTF-8" || targetEncoding == "UTF-8 BOM")
+            && newUtf8Count < 8_000_000 {
+            return false
+        }
+        if targetEncoding.hasPrefix("UTF-16") && newUtf16Count < 4_000_000 {
+            return false
+        }
+        if !targetEncoding.hasPrefix("UTF-16")
+            && targetEncoding != "UTF-8"
+            && targetEncoding != "UTF-8 BOM" {
+            if newUtf8Count < 4_000_000 {
+                return false
+            }
+            var candidate = String()
+            candidate.reserveCapacity(newUtf8Count)
+            candidate.append(contentsOf: text[..<range.lowerBound])
+            candidate.append(contentsOf: replacement)
+            candidate.append(contentsOf: text[range.upperBound...])
+            return exceedsSaveLimit(
+                candidateText: candidate,
+                encoding: targetEncoding,
+                eol: targetEol,
+                exceptions: targetExceptions
+            )
+        }
+        let newlineCount = countNewlines(in: text[..<range.lowerBound].utf8)
+            + countNewlines(in: replacement.utf8)
+            + countNewlines(in: text[range.upperBound...].utf8)
+        let encodedBytes = exactUtfEncodedBytes(
+            utf8Count: newUtf8Count,
+            utf16Count: newUtf16Count,
+            newlineCount: newlineCount,
+            encoding: targetEncoding,
+            eol: targetEol,
+            exceptions: targetExceptions
+        )
+        if encodedBytes > Self.maxDocumentBytes {
+            recordSaveLimitError(for: targetEncoding)
+            return true
+        }
+        return false
+    }
+
+    private func exceedsSaveLimit(
+        candidateText: String,
+        encoding targetEncoding: String,
+        eol targetEol: String,
+        exceptions targetExceptions: [EolException]
+    ) -> Bool {
+        if targetEncoding == "UTF-8" || targetEncoding == "UTF-8 BOM" || targetEncoding.hasPrefix("UTF-16") {
+            let utf8Count = candidateText.utf8.count
+            let utf16Count = candidateText.utf16.count
+            if !targetEncoding.hasPrefix("UTF-16") && utf8Count < 8_000_000 {
+                return false
+            }
+            if targetEncoding.hasPrefix("UTF-16") && utf16Count < 4_000_000 {
+                return false
+            }
+            let newlineCount = countNewlines(in: candidateText.utf8)
+            let encodedBytes = exactUtfEncodedBytes(
+                utf8Count: utf8Count,
+                utf16Count: utf16Count,
+                newlineCount: newlineCount,
+                encoding: targetEncoding,
+                eol: targetEol,
+                exceptions: targetExceptions
+            )
+            if encodedBytes > Self.maxDocumentBytes {
+                recordSaveLimitError(for: targetEncoding)
+                return true
+            }
+            return false
+        }
+        if candidateText.utf8.count < 4_000_000 {
+            return false
+        }
+        let encodedCount = (try? TesseraCoreBridge.encode(
+            text: candidateText,
+            encoding: targetEncoding,
+            eol: targetEol,
+            exceptions: targetExceptions
+        ))?.count ?? (candidateText.utf8.count + countNewlines(in: candidateText.utf8))
+        if encodedCount > Self.maxDocumentBytes {
+            recordSaveLimitError(for: targetEncoding)
+            return true
+        }
+        return false
+    }
+
+    private func exactUtfEncodedBytes(
+        utf8Count: Int,
+        utf16Count: Int,
+        newlineCount: Int,
+        encoding targetEncoding: String,
+        eol targetEol: String,
+        exceptions targetExceptions: [EolException]
+    ) -> Int {
+        let crlfCount: Int
+        if targetEol == "CRLF" {
+            crlfCount = max(0, newlineCount - targetExceptions.count)
+        } else {
+            crlfCount = targetExceptions.reduce(0) { $0 + ($1.eol == "CRLF" ? 1 : 0) }
+        }
+        if targetEncoding == "UTF-8" || targetEncoding == "UTF-8 BOM" {
+            let bom = targetEncoding == "UTF-8 BOM" ? 3 : 0
+            return bom + utf8Count + crlfCount
+        }
+        let bom = targetEncoding.hasSuffix("No BOM") ? 0 : 2
+        return bom + 2 * (utf16Count + crlfCount)
+    }
+
+    private func countNewlines<S: Sequence>(in bytes: S) -> Int where S.Element == UInt8 {
+        bytes.reduce(0) { $0 + ($1 == 0x0A ? 1 : 0) }
+    }
+
+    private func recordSaveLimitError(for targetEncoding: String) {
+        lastError = "Edit exceeds the \(Self.maxDocumentBytes / (1024 * 1024)) MiB iOS save limit for \(targetEncoding)."
+        lastErrorWasLossy = false
     }
 
     private func isUtf8Boundary(_ bytes: [UInt8], at index: Int) -> Bool {
@@ -431,8 +682,17 @@ final class TesseraDocumentModel {
               (!updatedText.utf8.elementsEqual(text.utf8) || updatedExceptions != exceptions) else {
             return false
         }
+        guard !exceedsSaveLimit(
+            candidateText: updatedText,
+            encoding: encoding,
+            eol: eol,
+            exceptions: updatedExceptions
+        ) else {
+            return false
+        }
         text = updatedText
         exceptions = updatedExceptions
+        eolEpoch &+= 1
         revision &+= 1
         return true
     }
@@ -440,6 +700,14 @@ final class TesseraDocumentModel {
     @discardableResult
     func setEncoding(_ newEncoding: String) -> Bool {
         guard lossless, newEncoding != encoding else {
+            return false
+        }
+        guard !exceedsSaveLimit(
+            candidateText: text,
+            encoding: newEncoding,
+            eol: eol,
+            exceptions: exceptions
+        ) else {
             return false
         }
         encoding = newEncoding
@@ -452,8 +720,17 @@ final class TesseraDocumentModel {
         guard lossless, (newEol != eol || !exceptions.isEmpty) else {
             return false
         }
+        guard !exceedsSaveLimit(
+            candidateText: text,
+            encoding: encoding,
+            eol: newEol,
+            exceptions: []
+        ) else {
+            return false
+        }
         exceptions = []
         eol = newEol
+        eolEpoch &+= 1
         revision &+= 1
         return true
     }
@@ -489,6 +766,7 @@ final class TesseraDocumentModel {
         lossless = decoded.lossless
         openedLossy = !decoded.lossless
         syncedLoadGeneration = loadGeneration
+        eolEpoch &+= 1
         lastError = nil
         lastErrorWasLossy = false
         revision &+= 1
@@ -614,6 +892,34 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
             preserveBreaks: preserveBreaks,
             expectedLoadGeneration: expectedLoadGeneration
         ).accepted
+    }
+
+    @MainActor
+    @discardableResult
+    func applyUndoDelta(
+        location: Int,
+        replaceLength: Int,
+        fragment: String,
+        exceptionDelta: EolExceptionDelta,
+        expectedLoadGeneration: UInt64,
+        expectedEolEpoch: UInt64
+    ) -> UInt64? {
+        guard !model.isClosing,
+              expectedLoadGeneration == state.currentLoadGeneration(),
+              !syncIfReloaded(),
+              model.eolEpoch == expectedEolEpoch else {
+            return nil
+        }
+        guard model.applyDeltaEdit(
+            location: location,
+            replaceLength: replaceLength,
+            fragment: fragment,
+            exceptionDelta: exceptionDelta
+        ), commitSnapshotIfCurrent(expectedLoadGeneration) else {
+            return nil
+        }
+        updateChangeCount(.done)
+        return model.revision
     }
 
     @MainActor

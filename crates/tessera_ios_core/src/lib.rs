@@ -691,6 +691,8 @@ pub fn transform_lines(
     let newline_count = text.as_bytes().iter().filter(|&&b| b == b'\n').count();
     let total_lines = newline_count + usize::from(!text.is_empty() && !ends_with_newline);
 
+    let mut prev_emitted_brk: Option<Eol> = None;
+
     if matches!(op, "sort_asc" | "sort_desc" | "sort_ci_asc") {
         if total_lines > MAX_IOS_SORT_LINES {
             return Err(format!(
@@ -725,13 +727,16 @@ pub fn transform_lines(
         let count = order.len();
         for (out_idx, src_idx) in order.into_iter().enumerate() {
             let (line, brk) = lines[src_idx];
-            out_text.push_str(line);
-            if out_idx + 1 < count || ends_with_newline {
-                if brk != base_eol {
-                    out_exceptions.push((out_text.len(), brk));
-                }
-                out_text.push('\n');
-            }
+            let write_break = out_idx + 1 < count || ends_with_newline;
+            emit_transformed_line(
+                line,
+                brk,
+                write_break,
+                base_eol,
+                &mut prev_emitted_brk,
+                &mut out_text,
+                &mut out_exceptions,
+            );
         }
         ensure_encoded_within_ios_limit(&out_text, encoding, eol, &out_exceptions)?;
         return Ok(LineTransformOutcome {
@@ -762,6 +767,7 @@ pub fn transform_lines(
             base_eol,
             &mut prev_kept,
             &mut pending,
+            &mut prev_emitted_brk,
             &mut out_text,
             &mut out_exceptions,
         );
@@ -775,24 +781,53 @@ pub fn transform_lines(
             base_eol,
             &mut prev_kept,
             &mut pending,
+            &mut prev_emitted_brk,
             &mut out_text,
             &mut out_exceptions,
         );
     }
     if let Some((last_line, last_brk)) = pending {
-        out_text.push_str(last_line);
-        if ends_with_newline {
-            if last_brk != base_eol {
-                out_exceptions.push((out_text.len(), last_brk));
-            }
-            out_text.push('\n');
-        }
+        emit_transformed_line(
+            last_line,
+            last_brk,
+            ends_with_newline,
+            base_eol,
+            &mut prev_emitted_brk,
+            &mut out_text,
+            &mut out_exceptions,
+        );
     }
     ensure_encoded_within_ios_limit(&out_text, encoding, eol, &out_exceptions)?;
     Ok(LineTransformOutcome {
         text: out_text,
         exceptions: out_exceptions,
     })
+}
+
+fn emit_transformed_line(
+    line: &str,
+    mut brk: Eol,
+    write_break: bool,
+    base_eol: Eol,
+    prev_emitted_brk: &mut Option<Eol>,
+    out_text: &mut String,
+    out_exceptions: &mut Vec<(usize, Eol)>,
+) {
+    out_text.push_str(line);
+    if write_break {
+        // An empty line terminated by lone LF right after a lone CR would otherwise encode as
+        // `\r\n` on disk and collapse into one line upon reopen.
+        if line.is_empty() && *prev_emitted_brk == Some(Eol::Mac) && brk == Eol::Unix {
+            brk = Eol::Windows;
+        }
+        if brk != base_eol {
+            out_exceptions.push((out_text.len(), brk));
+        }
+        out_text.push('\n');
+        *prev_emitted_brk = Some(brk);
+    } else {
+        *prev_emitted_brk = None;
+    }
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -803,6 +838,7 @@ fn stream_line_op<'a>(
     base_eol: Eol,
     prev_kept: &mut Option<&'a str>,
     pending: &mut Option<(&'a str, Eol)>,
+    prev_emitted_brk: &mut Option<Eol>,
     out_text: &mut String,
     out_exceptions: &mut Vec<(usize, Eol)>,
 ) {
@@ -824,11 +860,15 @@ fn stream_line_op<'a>(
         _ => unreachable!(),
     };
     if let Some((line, prev_brk)) = pending.replace(next) {
-        out_text.push_str(line);
-        if prev_brk != base_eol {
-            out_exceptions.push((out_text.len(), prev_brk));
-        }
-        out_text.push('\n');
+        emit_transformed_line(
+            line,
+            prev_brk,
+            true,
+            base_eol,
+            prev_emitted_brk,
+            out_text,
+            out_exceptions,
+        );
     }
 }
 
@@ -2120,5 +2160,62 @@ mod tests {
         );
         assert!(binding.is_null());
         assert_eq!(fs::read(&file_path).expect("read"), original);
+    }
+
+    #[test]
+    fn line_transforms_preserve_blank_lines_across_cr_lf_adjacency_round_trip() {
+        let to_eols = |raw: &[(usize, &'static str)]| -> Vec<(usize, Eol)> {
+            raw.iter()
+                .map(|&(at, label)| (at, parse_eol(label).expect("valid eol")))
+                .collect()
+        };
+
+        // Trimming `"a\r \nb"` removes `" "` between `\r` and `\n`, which must emit an extra `\r`
+        // (promoting the empty line break to `\r\n`) so reloading preserves all 3 lines.
+        let trimmed_doc = decode_document_bytes(b"a\r \nb").expect("decode trim source");
+        let trimmed_eols = to_eols(&trimmed_doc.exceptions);
+        let trimmed = transform_lines(
+            &trimmed_doc.text,
+            "trim_trailing",
+            &trimmed_doc.encoding,
+            trimmed_doc.eol,
+            &trimmed_eols,
+        )
+        .expect("trim");
+        assert_eq!(trimmed.text, "a\n\nb");
+        let trimmed_bytes = encode_document_text(
+            &trimmed.text,
+            &trimmed_doc.encoding,
+            trimmed_doc.eol,
+            trimmed.exceptions,
+        )
+        .expect("encode trimmed");
+        assert_eq!(trimmed_bytes, b"a\r\r\nb");
+        let reloaded_trimmed = decode_document_bytes(&trimmed_bytes).expect("reload trimmed");
+        assert_eq!(reloaded_trimmed.text, "a\n\nb");
+
+        // Sorting `b"\n0\r1\n"` descending moves the trailing blank LF line immediately after `"0\r"`,
+        // which must promote its break to CRLF so the blank line survives encode -> decode.
+        let sort_doc = decode_document_bytes(b"\n0\r1\n").expect("decode sort source");
+        let sort_eols = to_eols(&sort_doc.exceptions);
+        let sorted = transform_lines(
+            &sort_doc.text,
+            "sort_desc",
+            &sort_doc.encoding,
+            sort_doc.eol,
+            &sort_eols,
+        )
+        .expect("sort desc");
+        assert_eq!(sorted.text, "1\n0\n\n");
+        let sorted_bytes = encode_document_text(
+            &sorted.text,
+            &sort_doc.encoding,
+            sort_doc.eol,
+            sorted.exceptions,
+        )
+        .expect("encode sorted");
+        assert_eq!(sorted_bytes, b"1\n0\r\r\n");
+        let reloaded_sorted = decode_document_bytes(&sorted_bytes).expect("reload sorted");
+        assert_eq!(reloaded_sorted.text, "1\n0\n\n");
     }
 }
