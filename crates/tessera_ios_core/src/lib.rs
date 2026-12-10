@@ -5,12 +5,13 @@
 
 use std::borrow::Cow;
 use std::ffi::{CStr, CString, c_char};
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::slice;
 
 use npp_core::codepage::CodePage;
-use npp_core::doc::{Applied, Encoding, Eol, Format, LoadOptions, UniMode, encode, load};
+use npp_core::doc::{Applied, Encoding, Eol, Format, LoadOptions, UniMode, encode, load, view};
 use npp_core::search::{
     Error as SearchError, Mode as SearchMode, Options as SearchOptions, Searcher,
 };
@@ -87,10 +88,11 @@ struct ReplaceResponse<'a> {
 }
 
 #[derive(Serialize)]
-struct TransformResponse {
+struct TransformResponse<'a> {
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
+    exceptions: Vec<(usize, &'a str)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -384,11 +386,49 @@ fn search_options(match_case: bool, dot_matches_newline: bool) -> SearchOptions 
     }
 }
 
+fn build_view_format(eol: &str, exceptions: &[(usize, Eol)]) -> Result<Format, String> {
+    Ok(Format {
+        mode: UniMode::Utf8NoBom,
+        code_page: None,
+        eol: Some(parse_eol(eol)?),
+        exceptions: exceptions.to_vec(),
+    })
+}
+
+fn parse_eol_and_exceptions(
+    eol: *const c_char,
+    exceptions_json: *const c_char,
+) -> Result<(String, Vec<(usize, Eol)>), String> {
+    let eol_label_str = if eol.is_null() {
+        "LF"
+    } else {
+        cstr_to_str(eol)?
+    };
+    let exceptions_raw = if exceptions_json.is_null() {
+        None
+    } else {
+        Some(cstr_to_str(exceptions_json)?)
+    };
+    Ok((
+        eol_label_str.to_owned(),
+        parse_exceptions_json(exceptions_raw)?,
+    ))
+}
+
+fn format_exceptions(exceptions: Vec<(usize, Eol)>) -> Vec<(usize, &'static str)> {
+    exceptions
+        .into_iter()
+        .map(|(offset, kind)| (offset, eol_label(Some(kind))))
+        .collect()
+}
+
 pub fn regex_search(
     text: &str,
     pattern: &str,
     match_case: bool,
     dot_matches_newline: bool,
+    eol: &str,
+    exceptions: &[(usize, Eol)],
 ) -> Result<RegexSearchOutcome, String> {
     if pattern.is_empty() {
         return Ok(RegexSearchOutcome {
@@ -396,7 +436,9 @@ pub fn regex_search(
             truncated: false,
         });
     }
-    let mut searcher = Searcher::new(text);
+    let format = build_view_format(eol, exceptions)?;
+    let doc_view = view(text, &format).map_err(|err| format!("{err:?}"))?;
+    let mut searcher = Searcher::new(doc_view.text());
     let (ranges, truncated) = searcher
         .find_up_to(
             pattern,
@@ -420,14 +462,16 @@ pub fn regex_search(
         }
     };
     let mut matches = Vec::with_capacity(ranges.len());
-    for range in ranges {
-        let utf16_start = advance_utf16(range.start);
-        let utf16_end = advance_utf16(range.end);
+    for view_range in ranges {
+        let byte_start = doc_view.to_lf(view_range.start);
+        let byte_end = doc_view.to_lf(view_range.end);
+        let utf16_start = advance_utf16(byte_start);
+        let utf16_end = advance_utf16(byte_end);
         matches.push(RegexMatchSpan {
             utf16_start,
             utf16_end,
-            byte_start: range.start,
-            byte_end: range.end,
+            byte_start,
+            byte_end,
         });
     }
     Ok(RegexSearchOutcome { matches, truncated })
@@ -439,6 +483,7 @@ pub fn regex_replace_all(
     replacement: &str,
     match_case: bool,
     dot_matches_newline: bool,
+    eol: &str,
     exceptions: &[(usize, Eol)],
 ) -> Result<RegexReplaceOutcome, String> {
     if pattern.is_empty() {
@@ -449,7 +494,9 @@ pub fn regex_replace_all(
             truncated: false,
         });
     }
-    let mut searcher = Searcher::new(text);
+    let format = build_view_format(eol, exceptions)?;
+    let doc_view = view(text, &format).map_err(|err| format!("{err:?}"))?;
+    let mut searcher = Searcher::new(doc_view.text());
     let outcome = searcher
         .replace_all(
             pattern,
@@ -463,61 +510,111 @@ pub fn regex_replace_all(
         Some(err) => return Err(err.to_string()),
         None => false,
     };
-    let updated_exceptions = Applied::of_edits(outcome.edits, exceptions).exceptions;
+    let view_edits: Vec<(Range<usize>, &str)> = outcome
+        .edits
+        .iter()
+        .map(|(range, rep)| (range.clone(), rep.as_str()))
+        .collect();
+    let applied = doc_view.apply(&view_edits).map_err(|err| err.to_string())?;
+    let mut updated = String::with_capacity(text.len());
+    let mut prev = 0usize;
+    for (range, rep) in &applied.edits {
+        updated.push_str(&text[prev..range.start]);
+        updated.push_str(rep);
+        prev = range.end;
+    }
+    updated.push_str(&text[prev..]);
     Ok(RegexReplaceOutcome {
-        text: searcher.text().to_owned(),
-        exceptions: updated_exceptions,
+        text: updated,
+        exceptions: applied.exceptions,
         count: outcome.count,
         truncated,
     })
 }
 
-pub fn transform_lines(text: &str, op: &str) -> Result<String, String> {
-    let ends_with_newline = text.ends_with('\n');
-    let body = text.strip_suffix('\n').unwrap_or(text);
-    let lines: Vec<&str> = if body.is_empty() && !ends_with_newline {
-        Vec::new()
-    } else {
-        body.split('\n').collect()
-    };
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineTransformOutcome {
+    pub text: String,
+    pub exceptions: Vec<(usize, Eol)>,
+}
 
-    let reassembled: Vec<String> = match op {
+pub fn transform_lines(
+    text: &str,
+    op: &str,
+    eol: &str,
+    exceptions: &[(usize, Eol)],
+) -> Result<LineTransformOutcome, String> {
+    let base_eol = parse_eol(eol)?;
+    let ends_with_newline = text.ends_with('\n');
+    let mut lines: Vec<(&str, Eol)> = Vec::new();
+    let mut exc_iter = exceptions.iter().peekable();
+    let mut line_start = 0usize;
+    for (nl_idx, _) in text.match_indices('\n') {
+        let ending = match exc_iter.next_if(|&&(at, _)| at == nl_idx) {
+            Some(&(_, kind)) => kind,
+            None => base_eol,
+        };
+        lines.push((&text[line_start..nl_idx], ending));
+        line_start = nl_idx + 1;
+    }
+    if line_start < text.len() {
+        lines.push((&text[line_start..], base_eol));
+    }
+
+    let kept: Vec<(String, Eol)> = match op {
         "sort_asc" | "sort_desc" | "sort_ci_asc" => {
             let (kind, desc) = match op {
                 "sort_desc" => (SortKind::Lexicographic, true),
                 "sort_ci_asc" => (SortKind::LexicographicIgnoreCase, false),
                 _ => (SortKind::Lexicographic, false),
             };
-            let order = sort_order(&lines, kind, desc, Columns::default())
+            let strs: Vec<&str> = lines.iter().map(|&(s, _)| s).collect();
+            let order = sort_order(&strs, kind, desc, Columns::default())
                 .map_err(|err| format!("sort error at line {}", err.0 + 1))?;
-            order.into_iter().map(|idx| lines[idx].to_owned()).collect()
+            order
+                .into_iter()
+                .map(|idx| (lines[idx].0.to_owned(), lines[idx].1))
+                .collect()
         }
         "trim_trailing" => lines
             .into_iter()
-            .map(|line| line.trim_end_matches([' ', '\t', '\r']).to_owned())
+            .map(|(line, brk)| (line.trim_end_matches([' ', '\t', '\r']).to_owned(), brk))
             .collect(),
         "dedup_consecutive" => {
-            let mut out = Vec::with_capacity(lines.len());
-            for line in lines {
-                if out.last().map(String::as_str) != Some(line) {
-                    out.push(line.to_owned());
+            let mut out: Vec<(String, Eol)> = Vec::with_capacity(lines.len());
+            for (line, brk) in lines {
+                if out.last().map(|(s, _)| s.as_str()) != Some(line) {
+                    out.push((line.to_owned(), brk));
                 }
             }
             out
         }
         "remove_empty" => lines
             .into_iter()
-            .filter(|line| !line.trim().is_empty())
-            .map(ToOwned::to_owned)
+            .filter(|(line, _)| !line.trim().is_empty())
+            .map(|(line, brk)| (line.to_owned(), brk))
             .collect(),
         other => return Err(format!("unknown line transform: {other}")),
     };
 
-    let mut joined = reassembled.join("\n");
-    if ends_with_newline && !reassembled.is_empty() {
-        joined.push('\n');
+    let mut out_text = String::with_capacity(text.len());
+    let mut out_exceptions = Vec::new();
+    let count = kept.len();
+    for (idx, (line, brk)) in kept.into_iter().enumerate() {
+        out_text.push_str(&line);
+        let is_last = idx + 1 == count;
+        if !is_last || ends_with_newline {
+            let break_offset = out_text.len();
+            if brk != base_eol {
+                out_exceptions.push((break_offset, brk));
+            }
+            out_text.push('\n');
+        }
     }
-    Ok(joined)
+    Ok(LineTransformOutcome {
+        text: out_text,
+        exceptions: out_exceptions,
+    })
 }
 
 /// # Safety
@@ -913,13 +1010,15 @@ pub unsafe extern "C" fn tessera_ios_reconcile_exceptions_json(
 
 /// # Safety
 /// `text_bytes`/`text_len` and `pattern_bytes`/`pattern_len` must point to readable UTF-8 bytes
-/// when non-empty.
+/// when non-empty; `eol` and optional `exceptions_json` must be valid NUL-terminated UTF-8 strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tessera_ios_regex_search_json(
     text_bytes: *const u8,
     text_len: usize,
     pattern_bytes: *const u8,
     pattern_len: usize,
+    eol: *const c_char,
+    exceptions_json: *const c_char,
     match_case: bool,
     dot_matches_newline: bool,
 ) -> *mut c_char {
@@ -938,7 +1037,25 @@ pub unsafe extern "C" fn tessera_ios_regex_search_json(
                 error: Some("invalid UTF-8 buffer".to_owned()),
             };
         };
-        match regex_search(text, pattern, match_case, dot_matches_newline) {
+        let (eol_str, exceptions) = match parse_eol_and_exceptions(eol, exceptions_json) {
+            Ok(pair) => pair,
+            Err(error) => {
+                return SearchResponse {
+                    ok: false,
+                    matches: Vec::new(),
+                    truncated: false,
+                    error: Some(error),
+                };
+            }
+        };
+        match regex_search(
+            text,
+            pattern,
+            match_case,
+            dot_matches_newline,
+            &eol_str,
+            &exceptions,
+        ) {
             Ok(outcome) => SearchResponse {
                 ok: true,
                 matches: outcome
@@ -976,7 +1093,8 @@ pub unsafe extern "C" fn tessera_ios_regex_search_json(
 
 /// # Safety
 /// `text_bytes`/`text_len`, `pattern_bytes`/`pattern_len`, and `replacement_bytes`/`replacement_len`
-/// must point to readable UTF-8 bytes when non-empty.
+/// must point to readable UTF-8 bytes when non-empty; `eol` and optional `exceptions_json` must be
+/// valid NUL-terminated UTF-8 strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tessera_ios_regex_replace_json(
     text_bytes: *const u8,
@@ -985,6 +1103,7 @@ pub unsafe extern "C" fn tessera_ios_regex_replace_json(
     pattern_len: usize,
     replacement_bytes: *const u8,
     replacement_len: usize,
+    eol: *const c_char,
     exceptions_json: *const c_char,
     match_case: bool,
     dot_matches_newline: bool,
@@ -1007,33 +1126,16 @@ pub unsafe extern "C" fn tessera_ios_regex_replace_json(
                 error: Some("invalid UTF-8 buffer".to_owned()),
             };
         };
-        let exceptions_raw = if exceptions_json.is_null() {
-            None
-        } else {
-            match cstr_to_str(exceptions_json) {
-                Ok(s) => Some(s),
-                Err(err) => {
-                    return ReplaceResponse {
-                        ok: false,
-                        text: None,
-                        exceptions: Vec::new(),
-                        count: 0,
-                        truncated: false,
-                        error: Some(err.to_owned()),
-                    };
-                }
-            }
-        };
-        let exceptions = match parse_exceptions_json(exceptions_raw) {
-            Ok(exc) => exc,
-            Err(err) => {
+        let (eol_str, exceptions) = match parse_eol_and_exceptions(eol, exceptions_json) {
+            Ok(pair) => pair,
+            Err(error) => {
                 return ReplaceResponse {
                     ok: false,
                     text: None,
                     exceptions: Vec::new(),
                     count: 0,
                     truncated: false,
-                    error: Some(err),
+                    error: Some(error),
                 };
             }
         };
@@ -1043,16 +1145,13 @@ pub unsafe extern "C" fn tessera_ios_regex_replace_json(
             replacement,
             match_case,
             dot_matches_newline,
+            &eol_str,
             &exceptions,
         ) {
             Ok(outcome) => ReplaceResponse {
                 ok: true,
                 text: Some(outcome.text),
-                exceptions: outcome
-                    .exceptions
-                    .into_iter()
-                    .map(|(offset, kind)| (offset, eol_label(Some(kind))))
-                    .collect(),
+                exceptions: format_exceptions(outcome.exceptions),
                 count: outcome.count,
                 truncated: outcome.truncated,
                 error: None,
@@ -1082,13 +1181,15 @@ pub unsafe extern "C" fn tessera_ios_regex_replace_json(
 }
 
 /// # Safety
-/// When `text_len > 0`, `text_bytes` must point to readable UTF-8 bytes; `op` must be a valid
-/// NUL-terminated UTF-8 string.
+/// When `text_len > 0`, `text_bytes` must point to readable UTF-8 bytes; `op`, `eol`, and
+/// optional `exceptions_json` must be valid NUL-terminated UTF-8 strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tessera_ios_transform_lines_json(
     text_bytes: *const u8,
     text_len: usize,
     op: *const c_char,
+    eol: *const c_char,
+    exceptions_json: *const c_char,
 ) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: Caller guarantees `text_bytes` covers `text_len` bytes for this call.
@@ -1099,18 +1200,32 @@ pub unsafe extern "C" fn tessera_ios_transform_lines_json(
             return TransformResponse {
                 ok: false,
                 text: None,
+                exceptions: Vec::new(),
                 error: Some("invalid string pointer or UTF-8".to_owned()),
             };
         };
-        match transform_lines(text, op) {
-            Ok(updated) => TransformResponse {
+        let (eol_str, exceptions) = match parse_eol_and_exceptions(eol, exceptions_json) {
+            Ok(pair) => pair,
+            Err(error) => {
+                return TransformResponse {
+                    ok: false,
+                    text: None,
+                    exceptions: Vec::new(),
+                    error: Some(error),
+                };
+            }
+        };
+        match transform_lines(text, op, &eol_str, &exceptions) {
+            Ok(outcome) => TransformResponse {
                 ok: true,
-                text: Some(updated),
+                text: Some(outcome.text),
+                exceptions: format_exceptions(outcome.exceptions),
                 error: None,
             },
             Err(error) => TransformResponse {
                 ok: false,
                 text: None,
+                exceptions: Vec::new(),
                 error: Some(error),
             },
         }
@@ -1121,6 +1236,7 @@ pub unsafe extern "C" fn tessera_ios_transform_lines_json(
         Err(_) => to_c_json(&TransformResponse {
             ok: false,
             text: None,
+            exceptions: Vec::new(),
             error: Some("internal transform panic".to_owned()),
         }),
     }
@@ -1170,7 +1286,8 @@ mod tests {
 
     #[test]
     fn boost_regex_search_and_replace_captures_unicode_and_preserves_nul() {
-        let outcome = regex_search("café 42 foo\0 99", r"([0-9]+)", true, false).expect("search");
+        let outcome =
+            regex_search("café 42 foo\0 99", r"([0-9]+)", true, false, "LF", &[]).expect("search");
         assert!(!outcome.truncated);
         assert_eq!(outcome.matches.len(), 2);
         assert_eq!(
@@ -1183,9 +1300,16 @@ mod tests {
             }
         );
 
-        let replaced =
-            regex_replace_all("a=1\0b=2", r"([a-z])=([0-9])", r"$1:$2", true, false, &[])
-                .expect("replace");
+        let replaced = regex_replace_all(
+            "a=1\0b=2",
+            r"([a-z])=([0-9])",
+            r"$1:$2",
+            true,
+            false,
+            "LF",
+            &[],
+        )
+        .expect("replace");
         assert!(!replaced.truncated);
         assert_eq!(replaced.count, 2);
         assert_eq!(replaced.text, "a:1\0b:2");
@@ -1193,7 +1317,8 @@ mod tests {
 
     #[test]
     fn replace_all_stops_revisiting_zero_width_lookahead() {
-        let outcome = regex_replace_all("a", "(?=a)", "x", true, false, &[]).expect("replace");
+        let outcome =
+            regex_replace_all("a", "(?=a)", "x", true, false, "LF", &[]).expect("replace");
         assert!(!outcome.truncated);
         assert_eq!(outcome.count, 1);
         assert_eq!(outcome.text, "xa");
@@ -1207,8 +1332,16 @@ mod tests {
             .iter()
             .map(|(off, label)| (*off, parse_eol(label).expect("eol")))
             .collect();
-        let outcome =
-            regex_replace_all(&decoded.text, "x", "YY", true, false, &exceptions).expect("replace");
+        let outcome = regex_replace_all(
+            &decoded.text,
+            "x",
+            "YY",
+            true,
+            false,
+            decoded.eol,
+            &exceptions,
+        )
+        .expect("replace");
         assert_eq!(outcome.count, 2);
         let reencoded = encode_document_text(
             &outcome.text,
@@ -1221,9 +1354,26 @@ mod tests {
     }
 
     #[test]
+    fn regex_search_and_replace_use_real_document_eols() {
+        let search = regex_search("a\nb\n", r"\r\n", true, false, "CRLF", &[]).expect("search");
+        assert_eq!(search.matches.len(), 2);
+        assert_eq!(search.matches[0].utf16_start, 1);
+        assert_eq!(search.matches[0].utf16_end, 2);
+
+        let replaced =
+            regex_replace_all("foo", "foo", r"a\r\nb", true, false, "LF", &[]).expect("replace");
+        assert_eq!(replaced.count, 1);
+        assert_eq!(replaced.text, "a\nb");
+        assert_eq!(replaced.exceptions, vec![(1, Eol::Windows)]);
+        let encoded = encode_document_text(&replaced.text, "UTF-8", "LF", replaced.exceptions)
+            .expect("encode cleanly without raw CR");
+        assert_eq!(encoded, b"a\r\nb");
+    }
+
+    #[test]
     fn regex_search_enforces_limit_early() {
         let big = "a".repeat(MAX_REGEX_MATCHES + 250);
-        let outcome = regex_search(&big, "a", true, false).expect("search");
+        let outcome = regex_search(&big, "a", true, false, "LF", &[]).expect("search");
         assert!(outcome.truncated);
         assert_eq!(outcome.matches.len(), MAX_REGEX_MATCHES);
         assert_eq!(outcome.matches[0].utf16_start, 0);
@@ -1474,20 +1624,36 @@ mod tests {
     #[test]
     fn line_transforms_sort_trim_dedup_and_strip_blank() {
         assert_eq!(
-            transform_lines("b  \na\t\na\n\n", "trim_trailing").expect("trim"),
+            transform_lines("b  \na\t\na\n\n", "trim_trailing", "LF", &[])
+                .expect("trim")
+                .text,
             "b\na\na\n\n"
         );
         assert_eq!(
-            transform_lines("c\na\nb\n", "sort_asc").expect("sort"),
+            transform_lines("c\na\nb\n", "sort_asc", "LF", &[])
+                .expect("sort")
+                .text,
             "a\nb\nc\n"
         );
         assert_eq!(
-            transform_lines("a\na\nb\n", "dedup_consecutive").expect("dedup"),
+            transform_lines("a\na\nb\n", "dedup_consecutive", "LF", &[])
+                .expect("dedup")
+                .text,
             "a\nb\n"
         );
         assert_eq!(
-            transform_lines("a\n\n  \nb\n", "remove_empty").expect("remove"),
+            transform_lines("a\n\n  \nb\n", "remove_empty", "LF", &[])
+                .expect("remove")
+                .text,
             "a\nb\n"
         );
+
+        let mixed = transform_lines("a \nb\nc ", "trim_trailing", "CRLF", &[(4, Eol::Unix)])
+            .expect("mixed trim");
+        assert_eq!(mixed.text, "a\nb\nc");
+        assert_eq!(mixed.exceptions, vec![(3, Eol::Unix)]);
+        let bytes =
+            encode_document_text(&mixed.text, "UTF-8", "CRLF", mixed.exceptions).expect("encode");
+        assert_eq!(bytes, b"a\r\nb\nc");
     }
 }

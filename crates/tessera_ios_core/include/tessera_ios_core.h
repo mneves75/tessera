@@ -77,7 +77,8 @@ char *tessera_ios_reconcile_exceptions_json(
     const char *exceptions_json
 );
 
-/// Searches length-delimited UTF-8 `text_bytes` with Notepad++'s Boost regex engine (`npp_regex`).
+/// Searches length-delimited UTF-8 `text_bytes` using Notepad++'s EOL-aware view (`npp_core::doc::view`)
+/// and Boost regex engine (`npp_regex`), mapping matched byte spans back to LF UTF-16 offsets.
 /// Returns JSON `{ "ok": true, "matches": [...], "truncated": bool }`
 /// or `{ "ok": false, "error": ... }`. Caller must free with `tessera_ios_string_free`.
 char *tessera_ios_regex_search_json(
@@ -85,12 +86,14 @@ char *tessera_ios_regex_search_json(
     size_t text_len,
     const uint8_t *pattern_bytes,
     size_t pattern_len,
+    const char *eol,
+    const char *exceptions_json,
     bool match_case,
     bool dot_matches_newline
 );
 
-/// Replaces Boost regex matches of `pattern_bytes` in `text_bytes` using `npp_core::search::Searcher`,
-/// reconciling `exceptions_json` over exact edit spans so untouched mixed line endings survive.
+/// Replaces Boost regex matches of `pattern_bytes` in `text_bytes` over `npp_core::doc::view`,
+/// keeping untouched mixed line endings and mapping replacement CRLF/CR breaks into LF + `exceptions`.
 /// Returns JSON `{ "ok": true, "text": ..., "exceptions": [[off, eol], ...], "count": N, "truncated": bool }`
 /// or `{ "ok": false, "error": ... }`. Caller must free with `tessera_ios_string_free`.
 char *tessera_ios_regex_replace_json(
@@ -100,18 +103,22 @@ char *tessera_ios_regex_replace_json(
     size_t pattern_len,
     const uint8_t *replacement_bytes,
     size_t replacement_len,
+    const char *eol,
     const char *exceptions_json,
     bool match_case,
     bool dot_matches_newline
 );
 
 /// Applies a Notepad++-compatible line transformation (`sort_asc`, `sort_desc`, `sort_ci_asc`,
-/// `trim_trailing`, `dedup_consecutive`, `remove_empty`) on length-delimited UTF-8 bytes.
-/// Returns JSON `{ "ok": true, "text": ... }` or `{ "ok": false, "error": ... }`.
+/// `trim_trailing`, `dedup_consecutive`, `remove_empty`) on length-delimited UTF-8 bytes while
+/// preserving unaffected mixed EOL exceptions (`eol`, `exceptions_json`).
+/// Returns JSON `{ "ok": true, "text": ..., "exceptions": [[off, eol], ...] }` or `{ "ok": false, "error": ... }`.
 char *tessera_ios_transform_lines_json(
     const uint8_t *text_bytes,
     size_t text_len,
-    const char *op
+    const char *op,
+    const char *eol,
+    const char *exceptions_json
 );
 
 /// Computes text statistics `{ "lines": N, "words": N, "chars": N, "bytes": N }` on UTF-8 bytes.

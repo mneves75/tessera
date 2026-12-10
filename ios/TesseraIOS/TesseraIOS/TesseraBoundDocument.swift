@@ -129,6 +129,8 @@ final class TesseraDocumentModel {
     private(set) var eol: String
     private(set) var exceptions: [EolException]
     private(set) var lossless: Bool
+    private(set) var openedLossy: Bool
+    private(set) var revision: UInt64 = 0
     var lastError: String?
     var lastErrorWasLossy = false
 
@@ -138,6 +140,7 @@ final class TesseraDocumentModel {
         self.eol = snapshot.eol
         self.exceptions = snapshot.exceptions
         self.lossless = snapshot.lossless
+        self.openedLossy = !snapshot.lossless
     }
 
     var snapshot: DocumentSnapshot {
@@ -163,17 +166,22 @@ final class TesseraDocumentModel {
             )) ?? []
         }
         text = newText
+        revision &+= 1
         return true
     }
 
     @discardableResult
-    func applyReplaceAll(text updatedText: String, exceptions updatedExceptions: [EolException]) -> Bool {
+    func applyTextAndExceptions(
+        text updatedText: String,
+        exceptions updatedExceptions: [EolException]
+    ) -> Bool {
         guard lossless,
               (!updatedText.utf8.elementsEqual(text.utf8) || updatedExceptions != exceptions) else {
             return false
         }
         text = updatedText
         exceptions = updatedExceptions
+        revision &+= 1
         return true
     }
 
@@ -183,6 +191,7 @@ final class TesseraDocumentModel {
             return false
         }
         encoding = newEncoding
+        revision &+= 1
         return true
     }
 
@@ -193,15 +202,31 @@ final class TesseraDocumentModel {
         }
         exceptions = []
         eol = newEol
+        revision &+= 1
         return true
     }
 
-    func convertToUtf8() {
+    /// Converts character encoding to UTF-8 while keeping existing line breaks and initial lossy-decode lock.
+    func convertToUtf8PreservingEols() -> Bool {
+        guard !openedLossy else {
+            return false
+        }
         encoding = "UTF-8"
-        exceptions = []
         lossless = true
         lastError = nil
         lastErrorWasLossy = false
+        revision &+= 1
+        return true
+    }
+
+    /// Unlocks overwriting a document that decoded lossily after explicit user confirmation.
+    func confirmLossyDecodeOverwriteToUtf8() {
+        encoding = "UTF-8"
+        lossless = true
+        openedLossy = false
+        lastError = nil
+        lastErrorWasLossy = false
+        revision &+= 1
     }
 
     func applyLoaded(_ decoded: DecodedDocument) {
@@ -210,8 +235,10 @@ final class TesseraDocumentModel {
         eol = decoded.eol
         exceptions = decoded.exceptions
         lossless = decoded.lossless
+        openedLossy = !decoded.lossless
         lastError = nil
         lastErrorWasLossy = false
+        revision &+= 1
     }
 }
 
@@ -258,8 +285,29 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
 
     @MainActor
     @discardableResult
-    func applyReplaceAll(text: String, exceptions: [EolException]) -> Bool {
-        guard model.applyReplaceAll(text: text, exceptions: exceptions) else {
+    func applyReplaceAll(
+        text: String,
+        exceptions: [EolException],
+        expectedRevision: UInt64
+    ) -> Bool {
+        guard model.revision == expectedRevision,
+              model.applyTextAndExceptions(text: text, exceptions: exceptions) else {
+            return false
+        }
+        state.setSnapshot(model.snapshot)
+        updateChangeCount(.done)
+        return true
+    }
+
+    @MainActor
+    @discardableResult
+    func applyLineTransform(
+        text: String,
+        exceptions: [EolException],
+        expectedRevision: UInt64
+    ) -> Bool {
+        guard model.revision == expectedRevision,
+              model.applyTextAndExceptions(text: text, exceptions: exceptions) else {
             return false
         }
         state.setSnapshot(model.snapshot)
@@ -296,8 +344,19 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     }
 
     @MainActor
-    func convertToUtf8() {
-        model.convertToUtf8()
+    @discardableResult
+    func convertToUtf8() -> Bool {
+        guard model.convertToUtf8PreservingEols() else {
+            return false
+        }
+        state.setSnapshot(model.snapshot)
+        updateChangeCount(.done)
+        return true
+    }
+
+    @MainActor
+    func confirmLossyDecodeOverwriteToUtf8() {
+        model.confirmLossyDecodeOverwriteToUtf8()
         state.setSnapshot(model.snapshot)
         updateChangeCount(.done)
     }
@@ -317,16 +376,17 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     }
 
     @MainActor
-    func exportUnsavedCopy(to url: URL, allowLossy: Bool) throws {
+    func exportCopy(to url: URL, convertToUtf8: Bool, allowLossy: Bool) throws {
         let current = model.snapshot
+        let targetEncoding = convertToUtf8 ? "UTF-8" : current.encoding
         _ = try TesseraCoreBridge.writeBound(
             url: url,
             binding: nil,
             text: current.text,
-            encoding: current.encoding,
+            encoding: targetEncoding,
             eol: current.eol,
             exceptions: current.exceptions,
-            allowLossy: allowLossy
+            allowLossy: convertToUtf8 ? false : allowLossy
         )
     }
 
@@ -345,7 +405,7 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
         let current = state.readSnapshot()
         guard current.lossless else {
             throw TesseraCoreError.coreFailure(
-                "Lossy-decoded document (\(current.encoding)) cannot overwrite original bytes; convert to UTF-8 first."
+                "Lossy-decoded document (\(current.encoding)) cannot overwrite original bytes; save a UTF-8 copy or confirm overwrite first."
             )
         }
         return current
@@ -360,7 +420,7 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
         let payload = (contents as? DocumentSnapshot) ?? state.readSnapshot()
         guard payload.lossless else {
             throw TesseraCoreError.coreFailure(
-                "Lossy-decoded document (\(payload.encoding)) cannot overwrite original bytes; convert to UTF-8 first."
+                "Lossy-decoded document (\(payload.encoding)) cannot overwrite original bytes; save a UTF-8 copy or confirm overwrite first."
             )
         }
 

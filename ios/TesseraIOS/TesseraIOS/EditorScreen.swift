@@ -2,11 +2,13 @@ import SwiftUI
 
 struct EditorScreen: View {
     let document: TesseraBoundDocument
+    let onExportUtf8Copy: () -> Void
     let onSaveAndClose: () -> Void
 
     @State private var showFindSheet = false
     @State private var showFormatSheet = false
     @State private var showLineToolsSheet = false
+    @State private var showLossyUnlockDialog = false
     @State private var wrapLines = true
     @State private var statusBanner: String?
     @State private var stats = TextStats(lines: 1, words: 0, chars: 0, bytes: 0)
@@ -28,9 +30,8 @@ struct EditorScreen: View {
             if isReadOnly {
                 LosslessWarningBanner(
                     encoding: model.encoding,
-                    onConvertToUtf8: {
-                        document.convertToUtf8()
-                        statusBanner = "Converted document format to lossless UTF-8."
+                    onRequestUnlock: {
+                        showLossyUnlockDialog = true
                     }
                 )
             }
@@ -75,6 +76,22 @@ struct EditorScreen: View {
             guard !Task.isCancelled else { return }
             stats = computed
         }
+        .confirmationDialog(
+            "Convert Lossy-Decoded File to UTF-8?",
+            isPresented: $showLossyUnlockDialog,
+            titleVisibility: .visible
+        ) {
+            Button("Save UTF-8 Copy…") {
+                onExportUtf8Copy()
+            }
+            Button("Unlock & Allow Overwriting Original", role: .destructive) {
+                document.confirmLossyDecodeOverwriteToUtf8()
+                statusBanner = "Unlocked for UTF-8 editing; saving will replace the original file."
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Saving a lossy-decoded \(model.encoding) file in place can permanently replace undecodable bytes.")
+        }
         .safeAreaInset(edge: .bottom) {
             EditorGlassBar(
                 wrapLines: $wrapLines,
@@ -96,10 +113,16 @@ struct EditorScreen: View {
         .sheet(isPresented: $showFindSheet) {
             FindReplaceSheet(
                 text: model.text,
+                eol: model.eol,
                 exceptions: model.exceptions,
+                documentRevision: model.revision,
                 isReadOnly: isReadOnly,
-                onApplyReplace: { updatedText, updatedExceptions in
-                    _ = document.applyReplaceAll(text: updatedText, exceptions: updatedExceptions)
+                onApplyReplace: { updatedText, updatedExceptions, expectedRevision in
+                    document.applyReplaceAll(
+                        text: updatedText,
+                        exceptions: updatedExceptions,
+                        expectedRevision: expectedRevision
+                    )
                 },
                 onComplete: { message in
                     statusBanner = message
@@ -122,19 +145,27 @@ struct EditorScreen: View {
                     _ = document.normalizeLineEndings()
                     statusBanner = "Normalized all line breaks to \(model.eol)."
                 },
-                onConvertToUtf8: {
-                    document.convertToUtf8()
-                    statusBanner = "Converted document format to lossless UTF-8."
+                onSaveUtf8Copy: onExportUtf8Copy,
+                onConfirmLossyOverwrite: {
+                    document.confirmLossyDecodeOverwriteToUtf8()
+                    statusBanner = "Unlocked for UTF-8 editing; saving will replace the original file."
                 }
             )
         }
         .sheet(isPresented: $showLineToolsSheet) {
             LineToolsSheet(
-                text: Binding(
-                    get: { model.text },
-                    set: { _ = document.updateText($0) }
-                ),
+                text: model.text,
+                eol: model.eol,
+                exceptions: model.exceptions,
+                documentRevision: model.revision,
                 isReadOnly: isReadOnly,
+                onApplyTransform: { updatedText, updatedExceptions, expectedRevision in
+                    document.applyLineTransform(
+                        text: updatedText,
+                        exceptions: updatedExceptions,
+                        expectedRevision: expectedRevision
+                    )
+                },
                 onComplete: { message in
                     statusBanner = message
                 }
@@ -145,17 +176,17 @@ struct EditorScreen: View {
 
 private struct LosslessWarningBanner: View {
     let encoding: String
-    let onConvertToUtf8: () -> Void
+    let onRequestUnlock: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
-            Text("Lossy decode (\(encoding)); read-only until converted.")
+            Text("Lossy decode (\(encoding)); read-only to protect original bytes.")
                 .font(.footnote)
                 .lineLimit(2)
             Spacer(minLength: 4)
-            Button("Convert to UTF-8", action: onConvertToUtf8)
+            Button("Convert…", action: onRequestUnlock)
                 .font(.footnote.weight(.semibold))
         }
         .padding(.horizontal, 14)
@@ -358,9 +389,11 @@ private struct EditorGlassBar: View {
 
 private struct FindReplaceSheet: View {
     let text: String
+    let eol: String
     let exceptions: [EolException]
+    let documentRevision: UInt64
     let isReadOnly: Bool
-    let onApplyReplace: (String, [EolException]) -> Void
+    let onApplyReplace: (String, [EolException], UInt64) -> Bool
     let onComplete: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -370,8 +403,12 @@ private struct FindReplaceSheet: View {
     @State private var dotMatchesNewline = false
     @State private var matches: [RegexMatch] = []
     @State private var truncated = false
-    @State private var isRunning = false
+    @State private var activeTask: Task<Void, Never>?
     @State private var errorMessage: String?
+
+    private var isRunning: Bool {
+        activeTask != nil
+    }
 
     var body: some View {
         NavigationStack {
@@ -439,8 +476,16 @@ private struct FindReplaceSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
+                    Button("Close") {
+                        activeTask?.cancel()
+                        activeTask = nil
+                        dismiss()
+                    }
                 }
+            }
+            .onDisappear {
+                activeTask?.cancel()
+                activeTask = nil
             }
         }
     }
@@ -450,24 +495,30 @@ private struct FindReplaceSheet: View {
         let pat = pattern
         let mc = matchCase
         let dot = dotMatchesNewline
-        isRunning = true
-        Task {
+        let currentEol = eol
+        let currentExceptions = exceptions
+        activeTask?.cancel()
+        activeTask = Task {
+            defer { activeTask = nil }
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
                     try TesseraCoreBridge.regexSearch(
                         text: source,
                         pattern: pat,
                         matchCase: mc,
-                        dotMatchesNewline: dot
+                        dotMatchesNewline: dot,
+                        eol: currentEol,
+                        exceptions: currentExceptions
                     )
                 }.value
+                guard !Task.isCancelled else { return }
                 matches = result.matches
                 truncated = result.truncated
                 errorMessage = nil
             } catch {
+                guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
             }
-            isRunning = false
         }
     }
 
@@ -478,9 +529,12 @@ private struct FindReplaceSheet: View {
         let rep = replacement
         let mc = matchCase
         let dot = dotMatchesNewline
+        let currentEol = eol
         let currentExceptions = exceptions
-        isRunning = true
-        Task {
+        let targetRevision = documentRevision
+        activeTask?.cancel()
+        activeTask = Task {
+            defer { activeTask = nil }
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
                     try TesseraCoreBridge.regexReplaceAll(
@@ -489,10 +543,20 @@ private struct FindReplaceSheet: View {
                         replacement: rep,
                         matchCase: mc,
                         dotMatchesNewline: dot,
+                        eol: currentEol,
                         exceptions: currentExceptions
                     )
                 }.value
-                onApplyReplace(result.text, result.exceptions)
+                guard !Task.isCancelled else { return }
+                guard result.count > 0 || result.truncated else {
+                    onComplete("Replaced 0 matches.")
+                    dismiss()
+                    return
+                }
+                guard onApplyReplace(result.text, result.exceptions, targetRevision) else {
+                    errorMessage = "Document changed while Replace All was running; results discarded."
+                    return
+                }
                 errorMessage = nil
                 if result.truncated {
                     onComplete("Replaced \(result.count) match(es); stopped at limit.")
@@ -501,9 +565,9 @@ private struct FindReplaceSheet: View {
                 }
                 dismiss()
             } catch {
+                guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
             }
-            isRunning = false
         }
     }
 }
@@ -514,9 +578,11 @@ private struct FormatSheet: View {
     let hasMixedEols: Bool
     let isReadOnly: Bool
     let onNormalizeEols: () -> Void
-    let onConvertToUtf8: () -> Void
+    let onSaveUtf8Copy: () -> Void
+    let onConfirmLossyOverwrite: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmOverwrite = false
 
     private var pickerEncodings: [String] {
         TesseraCoreBridge.formatPickerEncodings(including: encoding)
@@ -527,12 +593,15 @@ private struct FormatSheet: View {
             Form {
                 if isReadOnly {
                     Section {
-                        Text("This file was lossy-decoded. Convert to UTF-8 to enable editing and format changes.")
+                        Text("This file was lossy-decoded. Save a UTF-8 copy to keep the original intact, or confirm unlocking it for in-place overwrite.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                        Button("Convert to UTF-8 (Enable Editing)") {
-                            onConvertToUtf8()
+                        Button("Save UTF-8 Copy…") {
                             dismiss()
+                            onSaveUtf8Copy()
+                        }
+                        Button("Unlock & Allow Overwriting Original", role: .destructive) {
+                            confirmOverwrite = true
                         }
                     }
                 }
@@ -564,6 +633,19 @@ private struct FormatSheet: View {
                     }
                 }
             }
+            .confirmationDialog(
+                "Unlock Lossy File for Overwriting?",
+                isPresented: $confirmOverwrite,
+                titleVisibility: .visible
+            ) {
+                Button("Unlock & Allow Overwriting Original", role: .destructive) {
+                    onConfirmLossyOverwrite()
+                    dismiss()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Undecodable bytes from the original file were replaced when loading.")
+            }
             .navigationTitle("Encoding & EOL")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -576,8 +658,12 @@ private struct FormatSheet: View {
 }
 
 private struct LineToolsSheet: View {
-    @Binding var text: String
+    let text: String
+    let eol: String
+    let exceptions: [EolException]
+    let documentRevision: UInt64
     let isReadOnly: Bool
+    let onApplyTransform: (String, [EolException], UInt64) -> Bool
     let onComplete: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -625,7 +711,21 @@ private struct LineToolsSheet: View {
     private func apply(_ operation: String, label: String) {
         guard !isReadOnly else { return }
         do {
-            text = try TesseraCoreBridge.transformLines(text: text, operation: operation)
+            let result = try TesseraCoreBridge.transformLines(
+                text: text,
+                operation: operation,
+                eol: eol,
+                exceptions: exceptions
+            )
+            if result.text == text && result.exceptions == exceptions {
+                onComplete(label)
+                dismiss()
+                return
+            }
+            guard onApplyTransform(result.text, result.exceptions, documentRevision) else {
+                errorMessage = "Document changed; transform cancelled."
+                return
+            }
             errorMessage = nil
             onComplete(label)
             dismiss()

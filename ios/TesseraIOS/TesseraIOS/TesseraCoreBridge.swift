@@ -39,6 +39,11 @@ struct ReplaceResult: Sendable, Equatable {
     let truncated: Bool
 }
 
+struct TransformResult: Sendable, Equatable {
+    let text: String
+    let exceptions: [EolException]
+}
+
 struct TextStats: Sendable, Equatable {
     let lines: Int
     let words: Int
@@ -146,6 +151,7 @@ private struct ReplaceEnvelope: Decodable {
 private struct TransformEnvelope: Decodable {
     let ok: Bool
     let text: String?
+    let exceptions: [DecodeEnvelope.RawException]?
     let error: String?
 }
 
@@ -214,34 +220,20 @@ enum TesseraCoreBridge {
                 try withUtf8Bytes(text) { textPtr, textLen in
                     try encoding.withCString { cEncoding in
                         try eol.withCString { cEol in
-                            if let exceptionsJson {
-                                return try exceptionsJson.withCString { cExc in
-                                    let cJson = tessera_ios_write_bound_json(
-                                        pathPtr,
-                                        pathLen,
-                                        &rawSlot,
-                                        textPtr,
-                                        textLen,
-                                        cEncoding,
-                                        cEol,
-                                        cExc,
-                                        allowLossy
-                                    )
-                                    return try takeOwnedJsonData(cJson)
-                                }
+                            return try withOptionalCString(exceptionsJson) { cExc in
+                                let cJson = tessera_ios_write_bound_json(
+                                    pathPtr,
+                                    pathLen,
+                                    &rawSlot,
+                                    textPtr,
+                                    textLen,
+                                    cEncoding,
+                                    cEol,
+                                    cExc,
+                                    allowLossy
+                                )
+                                return try takeOwnedJsonData(cJson)
                             }
-                            let cJson = tessera_ios_write_bound_json(
-                                pathPtr,
-                                pathLen,
-                                &rawSlot,
-                                textPtr,
-                                textLen,
-                                cEncoding,
-                                cEol,
-                                nil,
-                                allowLossy
-                            )
-                            return try takeOwnedJsonData(cJson)
                         }
                     }
                 }
@@ -283,26 +275,16 @@ enum TesseraCoreBridge {
         let exceptionsJson = try encodeExceptionsJson(exceptions)
         let jsonData: Data = try withUtf8Bytes(oldText) { oldPtr, oldLen in
             try withUtf8Bytes(newText) { newPtr, newLen in
-                if let exceptionsJson {
-                    return try exceptionsJson.withCString { cExc in
-                        let cJson = tessera_ios_reconcile_exceptions_json(
-                            oldPtr,
-                            oldLen,
-                            newPtr,
-                            newLen,
-                            cExc
-                        )
-                        return try takeOwnedJsonData(cJson)
-                    }
+                try withOptionalCString(exceptionsJson) { cExc in
+                    let cJson = tessera_ios_reconcile_exceptions_json(
+                        oldPtr,
+                        oldLen,
+                        newPtr,
+                        newLen,
+                        cExc
+                    )
+                    return try takeOwnedJsonData(cJson)
                 }
-                let cJson = tessera_ios_reconcile_exceptions_json(
-                    oldPtr,
-                    oldLen,
-                    newPtr,
-                    newLen,
-                    nil
-                )
-                return try takeOwnedJsonData(cJson)
             }
         }
         let response = try JSONDecoder().decode(ReconcileEnvelope.self, from: jsonData)
@@ -326,12 +308,9 @@ enum TesseraCoreBridge {
         let ptr: UnsafeMutablePointer<UInt8>? = withUtf8Bytes(text) { textPtr, textLen in
             encoding.withCString { cEncoding in
                 eol.withCString { cEol in
-                    if let exceptionsJson {
-                        return exceptionsJson.withCString { cExc in
-                            tessera_ios_encode(textPtr, textLen, cEncoding, cEol, cExc, &outLen)
-                        }
+                    withOptionalCString(exceptionsJson) { cExc in
+                        tessera_ios_encode(textPtr, textLen, cEncoding, cEol, cExc, &outLen)
                     }
-                    return tessera_ios_encode(textPtr, textLen, cEncoding, cEol, nil, &outLen)
                 }
             }
         }
@@ -348,19 +327,28 @@ enum TesseraCoreBridge {
         text: String,
         pattern: String,
         matchCase: Bool,
-        dotMatchesNewline: Bool
+        dotMatchesNewline: Bool,
+        eol: String = "LF",
+        exceptions: [EolException] = []
     ) throws -> SearchResult {
+        let exceptionsJson = try encodeExceptionsJson(exceptions)
         let jsonData: Data = try withUtf8Bytes(text) { textPtr, textLen in
             try withUtf8Bytes(pattern) { patPtr, patLen in
-                let cJson = tessera_ios_regex_search_json(
-                    textPtr,
-                    textLen,
-                    patPtr,
-                    patLen,
-                    matchCase,
-                    dotMatchesNewline
-                )
-                return try takeOwnedJsonData(cJson)
+                try eol.withCString { cEol in
+                    try withOptionalCString(exceptionsJson) { cExc in
+                        let cJson = tessera_ios_regex_search_json(
+                            textPtr,
+                            textLen,
+                            patPtr,
+                            patLen,
+                            cEol,
+                            cExc,
+                            matchCase,
+                            dotMatchesNewline
+                        )
+                        return try takeOwnedJsonData(cJson)
+                    }
+                }
             }
         }
         let response = try JSONDecoder().decode(SearchEnvelope.self, from: jsonData)
@@ -384,14 +372,15 @@ enum TesseraCoreBridge {
         replacement: String,
         matchCase: Bool,
         dotMatchesNewline: Bool,
+        eol: String = "LF",
         exceptions: [EolException] = []
     ) throws -> ReplaceResult {
         let exceptionsJson = try encodeExceptionsJson(exceptions)
         let jsonData: Data = try withUtf8Bytes(text) { textPtr, textLen in
             try withUtf8Bytes(pattern) { patPtr, patLen in
                 try withUtf8Bytes(replacement) { repPtr, repLen in
-                    if let exceptionsJson {
-                        return try exceptionsJson.withCString { cExc in
+                    try eol.withCString { cEol in
+                        try withOptionalCString(exceptionsJson) { cExc in
                             let cJson = tessera_ios_regex_replace_json(
                                 textPtr,
                                 textLen,
@@ -399,6 +388,7 @@ enum TesseraCoreBridge {
                                 patLen,
                                 repPtr,
                                 repLen,
+                                cEol,
                                 cExc,
                                 matchCase,
                                 dotMatchesNewline
@@ -406,18 +396,6 @@ enum TesseraCoreBridge {
                             return try takeOwnedJsonData(cJson)
                         }
                     }
-                    let cJson = tessera_ios_regex_replace_json(
-                        textPtr,
-                        textLen,
-                        patPtr,
-                        patLen,
-                        repPtr,
-                        repLen,
-                        nil,
-                        matchCase,
-                        dotMatchesNewline
-                    )
-                    return try takeOwnedJsonData(cJson)
                 }
             }
         }
@@ -436,18 +414,37 @@ enum TesseraCoreBridge {
         )
     }
 
-    static func transformLines(text: String, operation: String) throws -> String {
+    static func transformLines(
+        text: String,
+        operation: String,
+        eol: String = "LF",
+        exceptions: [EolException] = []
+    ) throws -> TransformResult {
+        let exceptionsJson = try encodeExceptionsJson(exceptions)
         let jsonData: Data = try withUtf8Bytes(text) { textPtr, textLen in
             try operation.withCString { cOp in
-                let cJson = tessera_ios_transform_lines_json(textPtr, textLen, cOp)
-                return try takeOwnedJsonData(cJson)
+                try eol.withCString { cEol in
+                    try withOptionalCString(exceptionsJson) { cExc in
+                        let cJson = tessera_ios_transform_lines_json(
+                            textPtr,
+                            textLen,
+                            cOp,
+                            cEol,
+                            cExc
+                        )
+                        return try takeOwnedJsonData(cJson)
+                    }
+                }
             }
         }
         let response = try JSONDecoder().decode(TransformEnvelope.self, from: jsonData)
         guard response.ok, let updated = response.text else {
             throw TesseraCoreError.coreFailure(response.error ?? "Line transform failed.")
         }
-        return updated
+        let updatedExceptions = (response.exceptions ?? []).map {
+            EolException(offset: $0.offset, eol: $0.eol)
+        }
+        return TransformResult(text: updated, exceptions: updatedExceptions)
     }
 
     static func stats(for text: String) -> TextStats {
@@ -495,6 +492,18 @@ enum TesseraCoreBridge {
         let payload: [[Any]] = exceptions.map { [$0.offset, $0.eol] }
         let data = try JSONSerialization.data(withJSONObject: payload)
         return String(data: data, encoding: .utf8)
+    }
+
+    private static func withOptionalCString<R>(
+        _ string: String?,
+        _ body: (UnsafePointer<CChar>?) throws -> R
+    ) rethrows -> R {
+        guard let string else {
+            return try body(nil)
+        }
+        return try string.withCString { ptr in
+            try body(ptr)
+        }
     }
 
     private static func withUtf8Bytes<R>(

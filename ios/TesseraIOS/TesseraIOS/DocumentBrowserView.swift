@@ -22,8 +22,9 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     UIDocumentBrowserViewControllerDelegate,
     UIDocumentPickerDelegate
 {
-    private var pendingConflictClose: (@MainActor () -> Void)?
+    private var pendingExportCompletion: (@MainActor () -> Void)?
     private var pendingExportTempURL: URL?
+    private var queuedExternalURLs: [URL] = []
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -34,6 +35,12 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
 
     @MainActor
     func openExternalURL(_ url: URL) {
+        if presentedViewController != nil {
+            if !queuedExternalURLs.contains(url) {
+                queuedExternalURLs.append(url)
+            }
+            return
+        }
         revealDocument(at: url, importIfNeeded: true) { [weak self] revealedURL, error in
             let target = revealedURL ?? url
             let errorMessage = error?.localizedDescription
@@ -106,8 +113,8 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     ) {
         Task { @MainActor [weak self] in
             self?.cleanupExportTempFile()
-            let onDone = self?.pendingConflictClose
-            self?.pendingConflictClose = nil
+            let onDone = self?.pendingExportCompletion
+            self?.pendingExportCompletion = nil
             onDone?()
         }
     }
@@ -115,7 +122,7 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     nonisolated func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         Task { @MainActor [weak self] in
             self?.cleanupExportTempFile()
-            self?.pendingConflictClose = nil
+            self?.pendingExportCompletion = nil
         }
     }
 
@@ -125,6 +132,13 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
 
     @MainActor
     private func presentDocument(at url: URL) async {
+        if presentedViewController != nil {
+            if !queuedExternalURLs.contains(url) {
+                queuedExternalURLs.append(url)
+            }
+            return
+        }
+
         let document = TesseraBoundDocument(fileURL: url)
         let opened = await document.open()
         document.syncFromState()
@@ -139,6 +153,16 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         let docBox = DocumentBox(value: document)
         let editor = EditorScreen(
             document: document,
+            onExportUtf8Copy: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.exportCopy(
+                        box: docBox,
+                        convertToUtf8: true,
+                        allowLossy: false,
+                        discardAndCloseOnSuccess: false
+                    )
+                }
+            },
             onSaveAndClose: { [weak self] in
                 Task { @MainActor [weak self] in
                     await self?.closeDocument(docBox)
@@ -173,7 +197,7 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
             presentConflictRecovery(for: box)
             return
         }
-        dismiss(animated: true)
+        dismissEditorAndDrainQueue()
     }
 
     @MainActor
@@ -187,8 +211,9 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         )
         alert.addAction(UIAlertAction(title: "Convert to UTF-8 & Save", style: .default) { [weak self] _ in
             Task { @MainActor [weak self] in
-                document.convertToUtf8()
-                await self?.closeDocument(box)
+                if document.convertToUtf8() {
+                    await self?.closeDocument(box)
+                }
             }
         })
         alert.addAction(UIAlertAction(title: "Save Anyway (Lossy)", style: .destructive) { [weak self] _ in
@@ -212,14 +237,19 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         )
         alert.addAction(UIAlertAction(title: "Save a Copy…", style: .default) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.exportCopyAndClose(box: box)
+                self?.exportCopy(
+                    box: box,
+                    convertToUtf8: false,
+                    allowLossy: false,
+                    discardAndCloseOnSuccess: true
+                )
             }
         })
         alert.addAction(UIAlertAction(title: "Discard Changes & Close", style: .destructive) { [weak self] _ in
             Task { @MainActor [weak self] in
                 document.discardChangesForClose()
                 _ = await box.value.close()
-                self?.dismiss(animated: true)
+                self?.dismissEditorAndDrainQueue()
             }
         })
         alert.addAction(UIAlertAction(title: "Keep Editing", style: .cancel))
@@ -227,7 +257,12 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     }
 
     @MainActor
-    private func exportCopyAndClose(box: DocumentBox) {
+    private func exportCopy(
+        box: DocumentBox,
+        convertToUtf8: Bool,
+        allowLossy: Bool,
+        discardAndCloseOnSuccess: Bool
+    ) {
         let document = box.value
         let baseName = document.fileURL.deletingPathExtension().lastPathComponent
         let ext = document.fileURL.pathExtension.isEmpty ? "txt" : document.fileURL.pathExtension
@@ -235,23 +270,81 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
             .appendingPathComponent("\(baseName)-copy-\(UUID().uuidString)")
             .appendingPathExtension(ext)
         do {
-            try document.exportUnsavedCopy(to: copyURL, allowLossy: true)
+            try document.exportCopy(to: copyURL, convertToUtf8: convertToUtf8, allowLossy: allowLossy)
+        } catch TesseraCoreError.lossyEncoding(let message) {
+            presentLossyExportPrompt(
+                box: box,
+                message: message,
+                discardAndCloseOnSuccess: discardAndCloseOnSuccess
+            )
+            return
         } catch {
             presentAlert(title: "Export Failed", message: error.localizedDescription)
             return
         }
 
         pendingExportTempURL = copyURL
-        pendingConflictClose = { [weak self] in
-            Task { @MainActor [weak self] in
-                document.discardChangesForClose()
-                _ = await box.value.close()
-                self?.dismiss(animated: true)
+        if discardAndCloseOnSuccess {
+            pendingExportCompletion = { [weak self] in
+                Task { @MainActor [weak self] in
+                    box.value.discardChangesForClose()
+                    _ = await box.value.close()
+                    self?.dismissEditorAndDrainQueue()
+                }
             }
+        } else {
+            pendingExportCompletion = nil
         }
         let picker = UIDocumentPickerViewController(forExporting: [copyURL], asCopy: true)
         picker.delegate = self
         (presentedViewController ?? self).present(picker, animated: true)
+    }
+
+    @MainActor
+    private func presentLossyExportPrompt(
+        box: DocumentBox,
+        message: String,
+        discardAndCloseOnSuccess: Bool
+    ) {
+        let presenter = presentedViewController ?? self
+        let alert = UIAlertController(
+            title: "Save Copy as UTF-8?",
+            message: "\(message) Exporting in UTF-8 preserves all characters and line endings.",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Save Copy as UTF-8", style: .default) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.exportCopy(
+                    box: box,
+                    convertToUtf8: true,
+                    allowLossy: false,
+                    discardAndCloseOnSuccess: discardAndCloseOnSuccess
+                )
+            }
+        })
+        alert.addAction(UIAlertAction(title: "Save Copy Anyway (Lossy)", style: .destructive) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.exportCopy(
+                    box: box,
+                    convertToUtf8: false,
+                    allowLossy: true,
+                    discardAndCloseOnSuccess: discardAndCloseOnSuccess
+                )
+            }
+        })
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        presenter.present(alert, animated: true)
+    }
+
+    @MainActor
+    private func dismissEditorAndDrainQueue() {
+        dismiss(animated: true) { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, !self.queuedExternalURLs.isEmpty else { return }
+                let nextURL = self.queuedExternalURLs.removeFirst()
+                self.openExternalURL(nextURL)
+            }
+        }
     }
 
     @MainActor

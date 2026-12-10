@@ -54,7 +54,7 @@ final class TesseraIOSTests: XCTestCase {
     }
 
     @MainActor
-    func testReplaceAllPreservesUntouchedMixedEols() throws {
+    func testReplaceAllUsesRealEolsAndPreservesUntouchedMixedEols() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -66,19 +66,92 @@ final class TesseraIOSTests: XCTestCase {
         try doc.read(from: fileURL)
         doc.syncFromState()
 
+        let crlfSearch = try TesseraCoreBridge.regexSearch(
+            text: doc.model.text,
+            pattern: #"keep\n"#,
+            matchCase: true,
+            dotMatchesNewline: false,
+            eol: doc.model.eol,
+            exceptions: doc.model.exceptions
+        )
+        XCTAssertEqual(crlfSearch.matches.count, 1)
+
+        let startRevision = doc.model.revision
         let replaced = try TesseraCoreBridge.regexReplaceAll(
             text: doc.model.text,
             pattern: "x",
             replacement: "Y",
             matchCase: true,
             dotMatchesNewline: false,
+            eol: doc.model.eol,
             exceptions: doc.model.exceptions
         )
-        XCTAssertTrue(doc.applyReplaceAll(text: replaced.text, exceptions: replaced.exceptions))
+        XCTAssertTrue(
+            doc.applyReplaceAll(
+                text: replaced.text,
+                exceptions: replaced.exceptions,
+                expectedRevision: startRevision
+            )
+        )
 
         let snapshot = try doc.contents(forType: "public.plain-text")
         try doc.writeContents(snapshot, andAttributes: nil, safelyTo: fileURL, for: .forOverwriting)
         XCTAssertEqual(try Data(contentsOf: fileURL), Data("Y\r\nkeep\nY\r\n".utf8))
+    }
+
+    @MainActor
+    func testStaleReplaceAllRevisionIsRejected() throws {
+        let doc = TesseraBoundDocument(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("stale.txt"))
+        doc.applyDecoded(DecodedDocument(
+            text: "one two\n",
+            encoding: "UTF-8",
+            eol: "LF",
+            exceptions: [],
+            lossless: true
+        ))
+        let staleRevision = doc.model.revision
+        XCTAssertTrue(doc.updateText("user edit happened\n"))
+        XCTAssertFalse(
+            doc.applyReplaceAll(
+                text: "stale replace\n",
+                exceptions: [],
+                expectedRevision: staleRevision
+            )
+        )
+        XCTAssertEqual(doc.model.text, "user edit happened\n")
+    }
+
+    @MainActor
+    func testTrimTrailingPreservesMixedLineEndings() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("trim-mixed.txt")
+        try Data("a \r\nb\nc ".utf8).write(to: fileURL)
+
+        let doc = TesseraBoundDocument(fileURL: fileURL)
+        try doc.read(from: fileURL)
+        doc.syncFromState()
+        let rev = doc.model.revision
+
+        let transformed = try TesseraCoreBridge.transformLines(
+            text: doc.model.text,
+            operation: "trim_trailing",
+            eol: doc.model.eol,
+            exceptions: doc.model.exceptions
+        )
+        XCTAssertTrue(
+            doc.applyLineTransform(
+                text: transformed.text,
+                exceptions: transformed.exceptions,
+                expectedRevision: rev
+            )
+        )
+
+        let snapshot = try doc.contents(forType: "public.plain-text")
+        try doc.writeContents(snapshot, andAttributes: nil, safelyTo: fileURL, for: .forOverwriting)
+        XCTAssertEqual(try Data(contentsOf: fileURL), Data("a\r\nb\nc".utf8))
     }
 
     @MainActor
@@ -101,6 +174,28 @@ final class TesseraIOSTests: XCTestCase {
         let snapshot = try doc.contents(forType: "public.plain-text")
         try doc.writeContents(snapshot, andAttributes: nil, safelyTo: fileURL, for: .forOverwriting)
         XCTAssertEqual(try Data(contentsOf: fileURL), Data("one\r\ntwo\r\nthree\r\n".utf8))
+    }
+
+    @MainActor
+    func testConvertToUtf8PreservesMixedLineEndings() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("convert-mixed.txt")
+        try Data("café\r\nplain\nend\r".utf8).write(to: fileURL)
+
+        let doc = TesseraBoundDocument(fileURL: fileURL)
+        try doc.read(from: fileURL)
+        doc.syncFromState()
+        XCTAssertTrue(doc.updateEncoding("Windows-1252"))
+        XCTAssertTrue(doc.updateText("hello 😀\nplain\nend\n"))
+        XCTAssertFalse(doc.model.exceptions.isEmpty)
+
+        XCTAssertTrue(doc.convertToUtf8())
+        let snapshot = try doc.contents(forType: "public.plain-text")
+        try doc.writeContents(snapshot, andAttributes: nil, safelyTo: fileURL, for: .forOverwriting)
+        XCTAssertEqual(try Data(contentsOf: fileURL), Data("hello 😀\r\nplain\nend\r".utf8))
     }
 
     @MainActor
@@ -141,7 +236,6 @@ final class TesseraIOSTests: XCTestCase {
         try doc.writeContents(firstSnapshot, andAttributes: nil, safelyTo: fileURL, for: .forOverwriting)
         XCTAssertEqual(try Data(contentsOf: fileURL), Data("first save\n".utf8))
 
-        // Replace file with a different inode behind the document's back.
         let replacementURL = dir.appendingPathComponent("replacement.txt")
         try Data("external-writer\n".utf8).write(to: replacementURL)
         _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: replacementURL)
@@ -160,7 +254,7 @@ final class TesseraIOSTests: XCTestCase {
     }
 
     @MainActor
-    func testLossyEncodingOnSaveRefusedUntilConfirmed() throws {
+    func testLossyEncodingAndExportCopyRefusedUntilConfirmed() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -184,6 +278,18 @@ final class TesseraIOSTests: XCTestCase {
             }
         }
         XCTAssertEqual(try Data(contentsOf: fileURL), Data("hello\n".utf8))
+
+        let copyURL = dir.appendingPathComponent("copy.txt")
+        XCTAssertThrowsError(
+            try doc.exportCopy(to: copyURL, convertToUtf8: false, allowLossy: false)
+        ) { error in
+            guard case TesseraCoreError.lossyEncoding = error else {
+                XCTFail("Expected TesseraCoreError.lossyEncoding on copy, got \(error)")
+                return
+            }
+        }
+        try doc.exportCopy(to: copyURL, convertToUtf8: true, allowLossy: false)
+        XCTAssertEqual(try Data(contentsOf: copyURL), Data("hello 😀\n".utf8))
 
         doc.allowLossySaveOnce()
         try doc.writeContents(snapshot, andAttributes: nil, safelyTo: fileURL, for: .forOverwriting)
@@ -233,17 +339,17 @@ final class TesseraIOSTests: XCTestCase {
             text: "zeta\nalpha\nbeta\n",
             operation: "sort_asc"
         )
-        XCTAssertEqual(sorted, "alpha\nbeta\nzeta\n")
+        XCTAssertEqual(sorted.text, "alpha\nbeta\nzeta\n")
 
         let trimmed = try TesseraCoreBridge.transformLines(
             text: "one  \ntwo\t\n",
             operation: "trim_trailing"
         )
-        XCTAssertEqual(trimmed, "one\ntwo\n")
+        XCTAssertEqual(trimmed.text, "one\ntwo\n")
     }
 
     @MainActor
-    func testLossyDecodeBlocksMutationsAndOverwrite() throws {
+    func testLossyDecodeRequiresExplicitConfirmAndPreservesOriginalOnCopy() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -263,11 +369,19 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertFalse(doc.updateText("mutated"))
         XCTAssertFalse(doc.updateEncoding("UTF-8 BOM"))
         XCTAssertFalse(doc.updateEol("CRLF"))
+        XCTAssertFalse(doc.convertToUtf8())
+        XCTAssertTrue(doc.model.openedLossy)
         XCTAssertEqual(doc.model.text, "bad\u{FFFD}byte")
         XCTAssertThrowsError(try doc.contents(forType: "public.plain-text"))
 
-        doc.convertToUtf8()
+        let copyURL = dir.appendingPathComponent("lossy-copy.txt")
+        try doc.exportCopy(to: copyURL, convertToUtf8: true, allowLossy: false)
+        XCTAssertEqual(try Data(contentsOf: copyURL), Data("bad\u{FFFD}byte".utf8))
+        XCTAssertEqual(try Data(contentsOf: fileURL), Data("ok\n".utf8))
+
+        doc.confirmLossyDecodeOverwriteToUtf8()
         XCTAssertTrue(doc.model.lossless)
+        XCTAssertFalse(doc.model.openedLossy)
         XCTAssertEqual(doc.model.encoding, "UTF-8")
         XCTAssertTrue(doc.updateText("clean utf8\n"))
         let snapshot = try doc.contents(forType: "public.plain-text")
