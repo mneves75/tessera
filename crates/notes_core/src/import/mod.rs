@@ -407,7 +407,7 @@ pub fn import_notes(
         }
     }
 
-    let (writes, images) = plan_note_writes(
+    let PlannedImport { writes, images } = plan_note_writes(
         root,
         active,
         &import_map,
@@ -537,6 +537,11 @@ fn prepare_import_candidates<'a>(
     Ok(active)
 }
 
+struct PlannedImport {
+    writes: Vec<NoteWrite>,
+    images: Vec<(usize, ExtractedImage)>,
+}
+
 fn plan_note_writes(
     root: &Path,
     active: Vec<PreparedImport<'_>>,
@@ -544,7 +549,7 @@ fn plan_note_writes(
     used_paths: &mut HashSet<String>,
     agent_exclude: &mut PathList,
     report: &mut ImportReport,
-) -> Result<(Vec<NoteWrite>, Vec<(usize, ExtractedImage)>), ImportError> {
+) -> Result<PlannedImport, ImportError> {
     let mut planned_images: HashSet<String> = HashSet::new();
     let mut images: Vec<(usize, ExtractedImage)> = Vec::new();
     let mut writes: Vec<NoteWrite> = Vec::new();
@@ -648,7 +653,7 @@ fn plan_note_writes(
         });
     }
 
-    Ok((writes, images))
+    Ok(PlannedImport { writes, images })
 }
 
 #[expect(clippy::too_many_arguments)]

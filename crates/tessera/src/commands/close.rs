@@ -1518,8 +1518,7 @@ mod tests {
         let (window, workspace) =
             window_with_files(cx, &[("a.txt", "a\n"), ("b.txt", "b\n")]).await;
         let pane = workspace.read_with(cx, |w, _| w.active_pane().clone());
-        let active_item = pane
-            .read_with(cx, |p, _| p.active_item().expect("active").item_id());
+        let active_item = pane.read_with(cx, |p, _| p.active_item().expect("active").item_id());
         let background_item = pane.read_with(cx, |p, _| {
             p.items()
                 .find(|item| item.item_id() != active_item)

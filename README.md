@@ -1,19 +1,19 @@
-# Tessera (`1.0.0-beta.4`)
+# Tessera (`1.0.0-beta.5`)
 
 A native macOS text editor compatible with Notepad++ v8.9.9 (working name; GPL-3.0-or-later),
 together with **Agents Notes**, a cross-platform (macOS & Linux) Markdown notes app built on the
-same engine.
+same engine, and **TesseraIOS**, a native SwiftUI companion for iOS/iPadOS.
 
 Tessera is a Rust app built on [Zed](https://github.com/zed-industries/zed)'s editor and workspace
-crates (**v1.31.0**), with Notepad++'s menu bar and behavior on top, and opt-in AI requests through
+crates (**v1.32.0**), with Notepad++'s menu bar and behavior on top, and opt-in AI requests through
 [pi](https://pi.dev) or sandboxed ACP agents. It reads and writes Notepad++'s settings, themes,
 user-defined languages, shortcuts, macros and sessions, and edits, searches and converts encodings
 as Notepad++ does.
 
-> **Status:** `1.0.0-beta.4` — feature-complete public beta. See [CHANGELOG.md](CHANGELOG.md) and
+> **Status:** `1.0.0-beta.5` — feature-complete public beta. See [CHANGELOG.md](CHANGELOG.md) and
 > [docs/SECURITY.md](docs/SECURITY.md) for verified boundaries and known residuals.
 
-## What Tessera does (`1.0.0-beta.4`)
+## What Tessera does (`1.0.0-beta.5`)
 
 - **Commands:** 478 of Notepad++'s 480 main-menu commands are performed (58 by a Zed action, 420
   by Tessera code that follows Notepad++'s source). `View › View Current File in › IE` is adapted
@@ -55,7 +55,7 @@ as Notepad++ does.
 - **Local by default:** editing and search stay completely local. Asking `pi` or an ACP agent,
   opening a link, or launching a user command are the only actions that can reach external services.
 
-## Agents Notes (`1.0.0-beta.4`)
+## Agents Notes (`1.0.0-beta.5`)
 
 `crates/agentnotes` is the companion app in this workspace for **macOS and Linux**: a Markdown
 notes app on Tessera's engine with MiaoYan's library, editor and preview, Tessera's search and text

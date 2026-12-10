@@ -2,6 +2,50 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.0.0-beta.5 — 2026-12-10
+
+Native **iOS/iPadOS companion (`TesseraIOS`)**, **Zed `v1.32.0` upgrade**, empirical **Hillclimb**
+hot-path optimizations, expanded **TLA+ formal verification (106 checks)**, **SSRF/archive
+security hardening**, and **cognitive complexity (`cccc`) refactoring** on **Rust 1.100.0**.
+
+### Upstream Upgrades & Parity
+- **Zed `v1.32.0` & GPUI `gpui#291` backport:** Rebased all 10 `vendor/zed/*.patch` files onto
+  Zed `v1.32.0`, updated yanked crates (`async-tar 0.7`, `resvg 0.49`), added `Fs::is_symlink`,
+  and enforced image decode dimension limits in GPUI (`docs/spec/16-upstream-tracking.md`).
+- **Notepad++ `v8.9.9.1` & Nextpad++ `v1.1.4` parity:** Preserved manual `Capability::Read`
+  across external file reloads (`documents/external_change.rs`), added `Highlight all matches`
+  in the Find window (`find_window.rs`), and kept active tab focus when closing background clean
+  tabs (`commands/close.rs`).
+
+### Performance (Empirical Hillclimb)
+- **`npp_core::url::find`:** `memchr(b':')` early-exit and `OnceLock` default scheme caching
+  reduced scan cost from `4964.12 us` to `27.92 us` (`177x` on microbenchmark).
+- **`npp_core::xml_tags` & `inspect`:** `find_byte` / angle-bracket guard reduced XML tag matching
+  from `13803.54 us` to `4970.25 us` (`-64.0%`), and zero-alloc `classify_kind` reduced
+  diagnostic parsing from `229.79 us` to `175.04 us` (`-23.8%`).
+- **`bench.py` workspace comparison:** `idle_instructions_m_per_s` improved `-10.1%` to `-13.0%`
+  and `log idle_cpu_ms_per_s` improved `-15.1%` (`inet_sockets = 0`).
+
+### Formal Verification, Security & Complexity
+- **Formal state machines (`docs/formal/FINDINGS-v12.md`):** Formalized `install-proxy`,
+  `find-session`, and `preview-sync` (`everystate 0.4.1`, **106/106** checks); fixed a 1-time
+  teardown race in `EgressProxy::drop` (`install.rs`).
+- **Security hardening (`docs/security/audit-28-checklist.md`):** Enforced global-IP routing
+  (`is_global_ip`, blocking loopback, RFC 1918, CGNAT, RFC 1122 `0.0.0.0/8`, link-local, ULA, and
+  IPv4-mapped IPv6 bypasses), HTTPS port `443`, and zero-userinfo URLs in the ACP install proxy;
+  added traversal/protocol link tests and image magic-byte mismatch rejection tests.
+- **Complexity & `proptest` coverage:** Split top `cccc` cognitive-complexity functions
+  (`parse_slide_chunk`, `import_notes`, `render_svg`, `indent_each`, `tokenize_counting`,
+  `render_markdown_to_pages`), lowering non-upstream cognitive sum from `21,045` to `20,837`,
+  and added `proptest!` suites for `is_global_ip` and `url::find`.
+
+### CI & iOS Companion
+- **CI & `init.sh --app`:** Eliminated duplicate thin-LTO compilation of `tessera` under
+  `./init.sh --app` and split non-Cargo macOS checks in `.github/workflows/ci.yml`.
+- **TesseraIOS (`crates/tessera_ios_core`, `ios/TesseraIOS`):** Added a panic-safe C ABI core
+  for `npp_core` encodings/EOLs, `npp_regex` Boost regex search/replace, and line tools, paired
+  with a native Swift 6 SwiftUI `DocumentGroup` app with iOS 26+ Liquid Glass controls.
+
 ## 1.0.0-beta.4 — 2026-12-07
 
 Comprehensive **Agents Notes** runtime stability, macOS integration, and live preview rendering

@@ -488,7 +488,11 @@ async fn reload(
         let read = buffer.read(cx);
         let version = read.version();
         let was_read_only = read.capability() == Capability::Read;
-        (buffer.update(cx, |buffer, cx| buffer.reload(cx)), version, was_read_only)
+        (
+            buffer.update(cx, |buffer, cx| buffer.reload(cx)),
+            version,
+            was_read_only,
+        )
     }) else {
         return false;
     };

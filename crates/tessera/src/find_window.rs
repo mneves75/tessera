@@ -125,7 +125,7 @@ impl ReplaceSessionGuard {
         if self.active {
             self.active = false;
             let state = self.state.clone();
-            let _ = self.app.update(|cx| {
+            self.app.update(|cx| {
                 state.update(cx, |state, _| {
                     if state.session == FilesSession::ReplacingInFiles {
                         state.session = FilesSession::Idle;
@@ -1544,7 +1544,11 @@ impl FindWindow {
         let state = self.state.clone();
         let (enabled, text, options) = {
             let s = state.read(cx);
-            (s.highlight_matches, s.text.clone(), s.dialog.options.clone())
+            (
+                s.highlight_matches,
+                s.text.clone(),
+                s.dialog.options.clone(),
+            )
         };
         on_owner(&state, cx, |editor, window, cx| {
             if !enabled || text.is_empty() {
@@ -2058,17 +2062,14 @@ impl Render for FindWindow {
                             .when(!mark_tab && !files_tab, |this| {
                                 let checked = self.state.read(cx).highlight_matches;
                                 this.child(
-                                    Checkbox::new(
-                                        "highlight-matches",
-                                        ToggleState::from(checked),
-                                    )
-                                    .label("Highlight all matches")
-                                    .on_click(cx.listener(|this, toggled, _, cx| {
-                                        this.toggle_highlight_matches(
-                                            *toggled == ToggleState::Selected,
-                                            cx,
-                                        );
-                                    })),
+                                    Checkbox::new("highlight-matches", ToggleState::from(checked))
+                                        .label("Highlight all matches")
+                                        .on_click(cx.listener(|this, toggled, _, cx| {
+                                            this.toggle_highlight_matches(
+                                                *toggled == ToggleState::Selected,
+                                                cx,
+                                            );
+                                        })),
                                 )
                             }),
                     )

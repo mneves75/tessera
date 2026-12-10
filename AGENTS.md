@@ -1,9 +1,9 @@
-# AGENTS.md — Tessera (`1.0.0-beta.4`)
+# AGENTS.md — Tessera (`1.0.0-beta.5`)
 
 Tessera (working name) is a GPL-3.0-or-later native macOS text editor compatible with Notepad++
 v8.9.9: it reads and writes Notepad++'s configuration and data formats and matches its editing,
 search and encoding behavior. It is a Rust app built on Zed's editor and workspace crates
-(**v1.31.0**, [ADR 0011](docs/adr/0011-rust-on-zed.md)), with AI calls through `pi` over RPC
+(**v1.32.0**, [ADR 0011](docs/adr/0011-rust-on-zed.md)), with AI calls through `pi` over RPC
 ([ADR 0012](docs/adr/0012-pi-over-rpc.md)), opt-in BBEdit-inspired macOS power tools under
 `Tools › Tessera`, a lag probe (`perf-probe` feature) and live menu sweep (`tools/sweep/`), and
 the companion cross-platform Markdown notes app **Agents Notes** (`crates/agentnotes`, macOS and
@@ -11,9 +11,9 @@ Linux, with its own [AGENTS.md](crates/agentnotes/AGENTS.md)) plus sandboxed ACP
 ([ADR 0022](docs/adr/0022-acp-agents.md), [docs/SECURITY.md](docs/SECURITY.md)).
 The product name never contains "Notepad++" (a trademark).
 
-## Release status (`1.0.0-beta.4`)
+## Release status (`1.0.0-beta.5`)
 
-Tessera and Agents Notes are at public beta **`1.0.0-beta.4`**. Compatibility with
+Tessera and Agents Notes are at public beta **`1.0.0-beta.5`** (with `TesseraIOS` SwiftUI companion via `crates/tessera_ios_core`). Compatibility with
 *Notepad++ v8.9.9* formats is the product contract and is strictly preserved; internal crate
 interfaces may evolve cleanly when all workspace callers are migrated together.
 

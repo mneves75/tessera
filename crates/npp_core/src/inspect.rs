@@ -88,7 +88,8 @@ fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
 fn classify_kind(tag: &str) -> DiagnosticKind {
     let trimmed = tag.trim();
     let first = trimmed.as_bytes().first().copied();
-    if first.is_some_and(|b| b.eq_ignore_ascii_case(&b'e')) || contains_ascii_ci(trimmed, b"error") {
+    if first.is_some_and(|b| b.eq_ignore_ascii_case(&b'e')) || contains_ascii_ci(trimmed, b"error")
+    {
         DiagnosticKind::Error
     } else if first.is_some_and(|b| b.eq_ignore_ascii_case(&b'w'))
         || contains_ascii_ci(trimmed, b"warn")
