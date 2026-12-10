@@ -11,7 +11,10 @@ use std::path::Path;
 use std::slice;
 
 use npp_core::codepage::CodePage;
-use npp_core::doc::{Applied, Encoding, Eol, Format, LoadOptions, UniMode, encode, load, view};
+use npp_core::doc::{
+    Applied, Encoding, Eol, Format, LoadOptions, UniMode, bom_mode, determine_encoding, encode,
+    load, view,
+};
 use npp_core::search::{
     Error as SearchError, Mode as SearchMode, Options as SearchOptions, Searcher,
 };
@@ -26,6 +29,8 @@ const MAX_REGEX_MATCHES: usize = 10_000;
 const MAX_IOS_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_IOS_REPLACE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_IOS_SORT_LINES: usize = 200_000;
+const MAX_IOS_LINE_BREAKS: usize = 500_000;
+const MAX_IOS_EOL_EXCEPTIONS: usize = 200_000;
 
 /// Opaque handle holding `safe_save::FileBinding` for a document opened or saved from iOS.
 pub struct TesseraBoundFile(FileBinding);
@@ -52,13 +57,6 @@ struct WriteResponse {
     ok: bool,
     lossy_encoding: bool,
     directory_not_writable: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
-}
-
-#[derive(Serialize)]
-struct StatusResponse {
-    ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -265,9 +263,109 @@ pub struct DecodedDocument {
     pub lossless: bool,
 }
 
+fn ensure_raw_line_breaks_within_ios_limit(bytes: &[u8]) -> Result<(), String> {
+    let too_many = || {
+        Err(format!(
+            "document exceeds the {MAX_IOS_LINE_BREAKS} line break iOS memory limit"
+        ))
+    };
+    let mut breaks = 0usize;
+    let wide = match bom_mode(bytes) {
+        UniMode::Utf16Be => Some((&bytes[2..], true)),
+        UniMode::Utf16Le => Some((&bytes[2..], false)),
+        UniMode::Utf8 => None,
+        _ => match determine_encoding(&bytes[..bytes.len().min(65_536)]) {
+            UniMode::Utf16LeNoBom => Some((bytes, false)),
+            _ => None,
+        },
+    };
+    if let Some((slice, big_endian)) = wide {
+        let mut units = slice.as_chunks::<2>().0.iter().map(|&pair| {
+            if big_endian {
+                u16::from_be_bytes(pair)
+            } else {
+                u16::from_le_bytes(pair)
+            }
+        });
+        let mut pending = units.next();
+        while let Some(unit) = pending {
+            if unit == 0x000D {
+                let next = units.next();
+                pending = if next == Some(0x000A) {
+                    units.next()
+                } else {
+                    next
+                };
+                breaks += 1;
+            } else {
+                if unit == 0x000A {
+                    breaks += 1;
+                }
+                pending = units.next();
+            }
+            if breaks > MAX_IOS_LINE_BREAKS {
+                return too_many();
+            }
+        }
+    } else {
+        let mut i = 0usize;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\r' => {
+                    if bytes.get(i + 1) == Some(&b'\n') {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                    breaks += 1;
+                }
+                b'\n' => {
+                    i += 1;
+                    breaks += 1;
+                }
+                _ => i += 1,
+            }
+            if breaks > MAX_IOS_LINE_BREAKS {
+                return too_many();
+            }
+        }
+    }
+    Ok(())
+}
+
+fn ensure_exceptions_within_ios_limit(count: usize) -> Result<(), String> {
+    if count > MAX_IOS_EOL_EXCEPTIONS {
+        return Err(format!(
+            "document exceeds the {MAX_IOS_EOL_EXCEPTIONS} mixed line-ending iOS memory limit ({count})"
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_text_and_exceptions_within_ios_limit(
+    text: &str,
+    exceptions_len: usize,
+) -> Result<(), String> {
+    ensure_exceptions_within_ios_limit(exceptions_len)?;
+    let mut breaks = 0usize;
+    for &b in text.as_bytes() {
+        if b == b'\n' {
+            breaks += 1;
+            if breaks > MAX_IOS_LINE_BREAKS {
+                return Err(format!(
+                    "document exceeds the {MAX_IOS_LINE_BREAKS} line break iOS memory limit"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn decode_document_bytes(bytes: &[u8]) -> Result<DecodedDocument, String> {
+    ensure_raw_line_breaks_within_ios_limit(bytes)?;
     let options = default_load_options()?;
     let loaded = load(bytes, &options).map_err(|err| format!("{err:?}"))?;
+    ensure_exceptions_within_ios_limit(loaded.format.exceptions.len())?;
     let encoding = encoding_label(loaded.format.mode, loaded.format.code_page);
     let eol = eol_label(loaded.format.eol);
     let exceptions = loaded
@@ -317,6 +415,7 @@ fn parse_exceptions_json(raw: Option<&str>) -> Result<Vec<(usize, Eol)>, String>
     }
     let items: Vec<RawException> =
         serde_json::from_str(trimmed).map_err(|err| format!("invalid exceptions JSON: {err}"))?;
+    ensure_exceptions_within_ios_limit(items.len())?;
     let mut out = Vec::with_capacity(items.len());
     for RawException(offset, label) in items {
         out.push((offset, parse_eol(&label)?));
@@ -573,6 +672,7 @@ pub fn regex_replace_all(
         prev = range.end;
     }
     updated.push_str(&text[prev..]);
+    ensure_text_and_exceptions_within_ios_limit(&updated, applied.exceptions.len())?;
     ensure_encoded_within_ios_limit(&updated, encoding, eol, &applied.exceptions)?;
     Ok(RegexReplaceOutcome {
         text: updated,
@@ -699,6 +799,7 @@ pub fn reconcile_range_edit(
         .next()
         .map(|(_, rep)| rep)
         .unwrap_or_default();
+    ensure_exceptions_within_ios_limit(applied.exceptions.len())?;
     Ok(RangeEditOutcome {
         widen_before,
         widen_after,
@@ -869,79 +970,12 @@ pub fn reconcile_multi_range_edit(
         }
     }
     out_exceptions.extend(old_iter.map(|&(at, ending)| ((at as isize + delta) as usize, ending)));
+    ensure_exceptions_within_ios_limit(out_exceptions.len())?;
 
     Ok(MultiRangeEditOutcome {
         segments: out_segments,
         exceptions: out_exceptions,
     })
-}
-
-/// Verifies `path` is not a symlink and still matches `binding`'s identity and modification revision
-/// without creating temporary files in the parent directory.
-pub fn verify_bound_target(path: &Path, binding: Option<&FileBinding>) -> Result<(), String> {
-    if let Ok(meta) = std::fs::symlink_metadata(path)
-        && meta.file_type().is_symlink()
-    {
-        return Err("Refusing fallback save through symbolic link.".to_owned());
-    }
-    let current = FileBinding::destination(path).map_err(|err| err.to_string())?;
-    let Some(expected) = binding else {
-        return Ok(());
-    };
-    match (expected, &current) {
-        (
-            FileBinding::File {
-                folder,
-                file,
-                name,
-                revision,
-                ..
-            },
-            FileBinding::File {
-                folder: cur_folder,
-                file: cur_file,
-                name: cur_name,
-                revision: cur_revision,
-                ..
-            },
-        ) => {
-            if folder != cur_folder || file != cur_file || name != cur_name {
-                return Err(SaveError::FileChangedOnDisk {
-                    path: path.to_path_buf(),
-                }
-                .to_string());
-            }
-            if revision != cur_revision {
-                return Err(SaveError::FileModifiedOnDisk {
-                    path: path.to_path_buf(),
-                }
-                .to_string());
-            }
-            Ok(())
-        }
-        (
-            FileBinding::Absent {
-                folder: expected_folder,
-                ..
-            },
-            FileBinding::Absent {
-                folder: cur_folder, ..
-            },
-        ) => {
-            if expected_folder.is_some() && expected_folder != cur_folder {
-                return Err(SaveError::FileChangedOnDisk {
-                    path: path.to_path_buf(),
-                }
-                .to_string());
-            }
-            Ok(())
-        }
-        (FileBinding::Unknown, _) => Ok(()),
-        _ => Err(SaveError::FileChangedOnDisk {
-            path: path.to_path_buf(),
-        }
-        .to_string()),
-    }
 }
 
 pub fn transform_lines(
@@ -1003,6 +1037,7 @@ pub fn transform_lines(
                 &mut out_exceptions,
             );
         }
+        ensure_text_and_exceptions_within_ios_limit(&out_text, out_exceptions.len())?;
         ensure_encoded_within_ios_limit(&out_text, encoding, eol, &out_exceptions)?;
         return Ok(LineTransformOutcome {
             text: out_text,
@@ -1062,6 +1097,7 @@ pub fn transform_lines(
             &mut out_exceptions,
         );
     }
+    ensure_text_and_exceptions_within_ios_limit(&out_text, out_exceptions.len())?;
     ensure_encoded_within_ios_limit(&out_text, encoding, eol, &out_exceptions)?;
     Ok(LineTransformOutcome {
         text: out_text,
@@ -1501,98 +1537,6 @@ pub unsafe extern "C" fn tessera_ios_write_bound_json(
             lossy_encoding: false,
             directory_not_writable: false,
             error: Some("internal bound write panic".to_owned()),
-        }),
-    }
-}
-
-/// # Safety
-/// `path_bytes`/`path_len` must point to readable UTF-8 bytes when non-empty; `binding` may be
-/// null or a valid borrowed pointer produced by `tessera_ios_*`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tessera_ios_verify_bound_json(
-    path_bytes: *const u8,
-    path_len: usize,
-    binding: *const TesseraBoundFile,
-) -> *mut c_char {
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: Caller guarantees `path_bytes` covers `path_len` bytes for this call.
-        let path_str = unsafe { bytes_to_str(path_bytes, path_len) }.map_err(str::to_owned)?;
-        let expected = if binding.is_null() {
-            None
-        } else {
-            // SAFETY: Caller passes a valid shared reference to `TesseraBoundFile`.
-            Some(unsafe { &(&*binding).0 })
-        };
-        verify_bound_target(Path::new(path_str), expected)
-    }));
-
-    match result {
-        Ok(Ok(())) => to_c_json(&StatusResponse {
-            ok: true,
-            error: None,
-        }),
-        Ok(Err(error)) => to_c_json(&StatusResponse {
-            ok: false,
-            error: Some(error),
-        }),
-        Err(_) => to_c_json(&StatusResponse {
-            ok: false,
-            error: Some("internal bound verify panic".to_owned()),
-        }),
-    }
-}
-
-/// # Safety
-/// `path_bytes`/`path_len` must point to readable UTF-8 bytes when non-empty; `out_binding` must
-/// be non-null writable storage for `TesseraBoundFile *`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tessera_ios_capture_binding_json(
-    path_bytes: *const u8,
-    path_len: usize,
-    require_file: bool,
-    out_binding: *mut *mut TesseraBoundFile,
-) -> *mut c_char {
-    if !out_binding.is_null() {
-        // SAFETY: Caller provides writable `out_binding` storage initialized before work.
-        unsafe {
-            *out_binding = std::ptr::null_mut();
-        }
-    }
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        if out_binding.is_null() {
-            return Err("null out_binding pointer".to_owned());
-        }
-        // SAFETY: Caller guarantees `path_bytes` covers `path_len` bytes for this call.
-        let path_str = unsafe { bytes_to_str(path_bytes, path_len) }.map_err(str::to_owned)?;
-        let path = Path::new(path_str);
-        if let Ok(meta) = std::fs::symlink_metadata(path)
-            && meta.file_type().is_symlink()
-        {
-            return Err("Refusing to bind symbolic link destination.".to_owned());
-        }
-        let binding = FileBinding::destination(path).map_err(|err| err.to_string())?;
-        if require_file && !matches!(binding, FileBinding::File { .. }) {
-            return Err("Target file does not exist after save.".to_owned());
-        }
-        // SAFETY: `out_binding` was checked non-null and transfers ownership cleanly to caller.
-        unsafe {
-            *out_binding = Box::into_raw(Box::new(TesseraBoundFile(binding)));
-        }
-        Ok(())
-    }));
-
-    match result {
-        Ok(Ok(())) => to_c_json(&StatusResponse {
-            ok: true,
-            error: None,
-        }),
-        Ok(Err(error)) => to_c_json(&StatusResponse {
-            ok: false,
-            error: Some(error),
-        }),
-        Err(_) => to_c_json(&StatusResponse {
-            ok: false,
-            error: Some("internal capture binding panic".to_owned()),
         }),
     }
 }
@@ -2762,27 +2706,12 @@ mod tests {
     }
 
     #[test]
-    fn verify_bound_target_and_directory_not_writable_behavior() {
+    fn write_bound_reports_directory_not_writable_in_read_only_dir() {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = tempdir().expect("tempdir");
         let file_path = dir.path().join("doc.txt");
         fs::write(&file_path, b"hello\n").expect("seed");
-        let (_, binding) = read_bound_at_most(&file_path, MAX_IOS_DOCUMENT_BYTES).expect("read");
-        verify_bound_target(&file_path, Some(&binding)).expect("matches unchanged");
-
-        // Replace with a different inode -> changed on disk.
-        let alt_path = dir.path().join("alt.txt");
-        fs::write(&alt_path, b"hello\n").expect("alt");
-        fs::rename(&alt_path, &file_path).expect("replace");
-        let changed_err =
-            verify_bound_target(&file_path, Some(&binding)).expect_err("expected changed error");
-        assert!(
-            changed_err.contains("replaced on disk"),
-            "unexpected error: {changed_err}"
-        );
-
-        // Re-bind, chmod parent dir read-only (0o555), and confirm write_bound returns directoryNotWritable.
         let mut cur_binding: *mut TesseraBoundFile = std::ptr::null_mut();
         let path_str = file_path.to_str().expect("utf8 path");
         // SAFETY: Valid pointers for read_bound.
@@ -2823,14 +2752,29 @@ mod tests {
         }
         assert_eq!(parsed["ok"], false);
         assert_eq!(parsed["directoryNotWritable"], true);
+        assert_eq!(fs::read(&file_path).expect("read"), b"hello\n");
+    }
 
-        // Symlink target is refused.
-        let sym_path = dir.path().join("link.txt");
-        std::os::unix::fs::symlink(&file_path, &sym_path).expect("symlink");
-        let sym_err = verify_bound_target(&sym_path, None).expect_err("refuses symlink");
+    #[test]
+    fn decode_rejects_excessive_line_breaks_before_allocating_metadata() {
+        let too_many_breaks = vec![b'\n'; MAX_IOS_LINE_BREAKS + 10];
+        let err = decode_document_bytes(&too_many_breaks).expect_err("rejects break flood");
+        assert!(err.contains("line break"), "unexpected error: {err}");
+
+        // Alternating `\r\n` + `\n` keeps total breaks below MAX_IOS_LINE_BREAKS while producing
+        // `> MAX_IOS_EOL_EXCEPTIONS` mixed-EOL exception records.
+        let mut mixed = b"\r\n".to_vec();
+        for i in 0..=MAX_IOS_EOL_EXCEPTIONS {
+            if i % 2 == 0 {
+                mixed.extend_from_slice(b"a\n");
+            } else {
+                mixed.extend_from_slice(b"b\r");
+            }
+        }
+        let exc_err = decode_document_bytes(&mixed).expect_err("rejects excessive exceptions");
         assert!(
-            sym_err.contains("symbolic link"),
-            "unexpected symlink error: {sym_err}"
+            exc_err.contains("mixed line-ending"),
+            "unexpected exception limit error: {exc_err}"
         );
     }
 }

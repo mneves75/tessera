@@ -301,9 +301,16 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     private func presentConflictRecovery(for box: DocumentBox) {
         let document = box.value
         let presenter = presentedViewController ?? self
+        let isDirNotWritable = document.model.lastErrorWasDirectoryNotWritable
+        let title = isDirNotWritable
+            ? "Folder Does Not Allow Safe Save"
+            : "Unable to Overwrite Original File"
+        let defaultMessage = isDirNotWritable
+            ? "This location does not allow creating a safe staging file. Save a copy elsewhere to keep your edits."
+            : "The file changed on disk since it was opened."
         let alert = UIAlertController(
-            title: "Unable to Overwrite Original File",
-            message: document.model.lastError ?? "The file changed on disk since it was opened.",
+            title: title,
+            message: document.model.lastError ?? defaultMessage,
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "Save a Copy…", style: .default) { [weak self] _ in

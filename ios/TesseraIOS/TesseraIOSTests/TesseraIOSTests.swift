@@ -1457,59 +1457,49 @@ final class TesseraIOSTests: XCTestCase {
         }
     }
 
-    func testItemReplacementDirectoryFallbackReplacesAndRebindsAndRefusesExternalChange() throws {
+    @MainActor
+    func testDirectoryNotWritablePreservesOriginalAndAllowsSafeExportCopy() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let exportDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: exportDir)
+        }
 
-        let fileURL = dir.appendingPathComponent("item-replace.txt")
+        let fileURL = dir.appendingPathComponent("file-scoped.txt")
         try Data("original\n".utf8).write(to: fileURL)
-        let initial = try TesseraCoreBridge.readBound(url: fileURL)
 
-        let updatedBinding = try TesseraBoundDocument.writeViaItemReplacementDirectory(
-            url: fileURL,
-            binding: initial.binding,
-            snapshot: DocumentSnapshot(text: "via-replacement\n", encoding: "UTF-8", eol: "LF"),
-            allowLossy: false
-        )
-        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "via-replacement\n")
+        let doc = TesseraBoundDocument(fileURL: fileURL)
+        try doc.read(from: fileURL)
+        doc.syncFromState()
+        XCTAssertTrue(doc.updateText("edited-in-memory\n"))
 
-        // The returned binding must match the newly swapped inode/revision on disk.
-        let followUpBinding = try TesseraCoreBridge.writeBound(
-            url: fileURL,
-            binding: updatedBinding,
-            text: "direct-follow-up\n",
-            encoding: "UTF-8",
-            eol: "LF"
-        )
-        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "direct-follow-up\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        let payload = try doc.contents(forType: "public.plain-text")
+        var thrownError: Error?
+        do {
+            try doc.writeContents(payload, andAttributes: nil, safelyTo: fileURL, for: .forOverwriting)
+            XCTFail("Expected writeContents to fail with DirectoryNotWritable")
+        } catch {
+            thrownError = error
+            doc.handleError(error, userInteractionPermitted: false)
+        }
+        guard case .directoryNotWritable = thrownError as? TesseraCoreError else {
+            XCTFail("Expected TesseraCoreError.directoryNotWritable, got \(String(describing: thrownError))")
+            return
+        }
+        doc.syncFromState()
+        XCTAssertTrue(doc.model.lastErrorWasDirectoryNotWritable)
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "original\n")
 
-        // External replacement before swap must abort without clobbering external content.
-        XCTAssertThrowsError(try TesseraBoundDocument.writeViaItemReplacementDirectory(
-            url: fileURL,
-            binding: followUpBinding,
-            snapshot: DocumentSnapshot(text: "should-not-overwrite\n", encoding: "UTF-8", eol: "LF"),
-            allowLossy: false,
-            beforeReplace: {
-                let raced = dir.appendingPathComponent("racer.tmp")
-                try Data("external-winner\n".utf8).write(to: raced)
-                _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: raced)
-            }
-        ))
-        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "external-winner\n")
-
-        // Symlink destination must be refused before replacement.
-        let targetURL = dir.appendingPathComponent("target.txt")
-        let linkURL = dir.appendingPathComponent("alias.txt")
-        try Data("target-untouched\n".utf8).write(to: targetURL)
-        try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: targetURL)
-        XCTAssertThrowsError(try TesseraBoundDocument.writeViaItemReplacementDirectory(
-            url: linkURL,
-            binding: nil,
-            snapshot: DocumentSnapshot(text: "evil\n", encoding: "UTF-8", eol: "LF"),
-            allowLossy: false
-        ))
-        XCTAssertEqual(try String(contentsOf: targetURL, encoding: .utf8), "target-untouched\n")
+        // "Save a Copy…" exports cleanly via safe_save into another writable folder without altering original.
+        let copyURL = exportDir.appendingPathComponent("file-scoped-copy.txt")
+        try doc.exportCopy(to: copyURL, convertToUtf8: false, allowLossy: false)
+        XCTAssertEqual(try String(contentsOf: copyURL, encoding: .utf8), "edited-in-memory\n")
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "original\n")
     }
 
     @MainActor
@@ -1697,5 +1687,127 @@ final class TesseraIOSTests: XCTestCase {
 
     private nonisolated static func waitForSemaphore(_ sem: DispatchSemaphore) {
         sem.wait()
+    }
+
+    @MainActor
+    func testEncodingChangeInvalidatesPriorUndoAndRejectedUndoClearsStack() async throws {
+        let doc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("enc-undo.txt")
+        )
+        doc.applyDecoded(try TesseraCoreBridge.decode(data: Data("a\rb\nc\n".utf8)))
+        let gen = doc.model.syncedLoadGeneration
+        let epochBefore = doc.model.eolEpoch
+        var rejectUndo = false
+
+        func makeRepresentable() -> TesseraTextView {
+            TesseraTextView(
+                text: doc.model.text,
+                revision: doc.model.revision,
+                loadGeneration: gen,
+                eolEpoch: doc.model.eolEpoch,
+                latestBulkEdit: doc.model.latestBulkEdit,
+                wrapLines: true,
+                isEditable: true,
+                onApplyMultiRangeEdit: { ranges, rep, preserveBreaks, expectedGen in
+                    doc.applyMultiRangeCanvasEdit(
+                        ranges: ranges,
+                        replacement: rep,
+                        preserveBreaks: preserveBreaks,
+                        expectedLoadGeneration: expectedGen
+                    )
+                },
+                onApplyCanvasEdit: { loc, len, rep, preserveBreaks, expectedGen in
+                    doc.applyCanvasEdit(
+                        location: loc,
+                        length: len,
+                        replacement: rep,
+                        preserveBreaks: preserveBreaks,
+                        expectedLoadGeneration: expectedGen
+                    )
+                },
+                onApplyUndoDelta: { loc, repLen, fragment, delta, expectedGen, expectedEpoch in
+                    guard !rejectUndo else { return nil }
+                    return doc.applyUndoDelta(
+                        location: loc,
+                        replaceLength: repLen,
+                        fragment: fragment,
+                        exceptionDelta: delta,
+                        expectedLoadGeneration: expectedGen,
+                        expectedEolEpoch: expectedEpoch
+                    )
+                },
+                onConsumeBulkEdit: { doc.clearBulkEditIfMatching($0) },
+                onFallbackTextChange: { updated, expectedGen in
+                    _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
+                }
+            )
+        }
+        let coordinator = makeRepresentable().makeCoordinator()
+        let textView = UITextView()
+        textView.text = doc.model.text
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        coordinator.syncedLoadGeneration = gen
+        coordinator.syncedEolEpoch = epochBefore
+        coordinator.syncedRevision = doc.model.revision
+        let undoManager = try XCTUnwrap(textView.undoManager)
+        undoManager.groupsByEvent = false
+        undoManager.removeAllActions()
+
+        // Edit 1 & Edit 2 in a mixed-EOL doc register delta undo groups.
+        undoManager.beginUndoGrouping()
+        XCTAssertFalse(coordinator.textView(textView, shouldChangeTextIn: NSRange(location: 0, length: 0), replacementText: "A"))
+        undoManager.endUndoGrouping()
+        undoManager.beginUndoGrouping()
+        XCTAssertFalse(coordinator.textView(textView, shouldChangeTextIn: NSRange(location: 1, length: 0), replacementText: "B"))
+        undoManager.endUndoGrouping()
+        XCTAssertEqual(doc.model.text, "ABa\nb\nc\n")
+        XCTAssertTrue(undoManager.canUndo)
+
+        // Switching encoding bumps eolEpoch so pre-conversion undo frames are invalidated.
+        XCTAssertTrue(doc.updateEncoding("UTF-16 LE"))
+        XCTAssertNotEqual(doc.model.eolEpoch, epochBefore)
+
+        // Firing Undo against the stale epoch fails cleanly without reverting text or allowing older frames.
+        undoManager.undo()
+        undoManager.undo()
+        XCTAssertEqual(doc.model.text, "ABa\nb\nc\n")
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertFalse(undoManager.canUndo)
+
+        // Sync coordinator & representable to new epoch and test direct rejected-undo clearing when an older frame sits below it.
+        coordinator.parent = makeRepresentable()
+        coordinator.syncedEolEpoch = doc.model.eolEpoch
+        undoManager.beginUndoGrouping()
+        XCTAssertFalse(coordinator.textView(textView, shouldChangeTextIn: NSRange(location: 0, length: 0), replacementText: "C"))
+        undoManager.endUndoGrouping()
+        undoManager.beginUndoGrouping()
+        XCTAssertFalse(coordinator.textView(textView, shouldChangeTextIn: NSRange(location: 1, length: 0), replacementText: "D"))
+        undoManager.endUndoGrouping()
+        XCTAssertEqual(doc.model.text, "CDABa\nb\nc\n")
+
+        rejectUndo = true
+        undoManager.undo()
+        // Even a second synchronous undo before the deferred stack clear must not expose "C".
+        undoManager.undo()
+        XCTAssertEqual(doc.model.text, "CDABa\nb\nc\n")
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertFalse(undoManager.canUndo)
+    }
+
+    func testDecodeRejectsPathologicalLineBreakAndExceptionCounts() {
+        let tooManyBreaks = Data(repeating: 0x0A, count: 500_005)
+        XCTAssertThrowsError(try TesseraCoreBridge.decode(data: tooManyBreaks))
+
+        var mixedBytes = Data([0x0D, 0x0A])
+        mixedBytes.reserveCapacity(400_010)
+        for i in 0...200_000 {
+            if i.isMultiple(of: 2) {
+                mixedBytes.append(contentsOf: [0x61, 0x0A])
+            } else {
+                mixedBytes.append(contentsOf: [0x62, 0x0D])
+            }
+        }
+        XCTAssertThrowsError(try TesseraCoreBridge.decode(data: mixedBytes))
     }
 }

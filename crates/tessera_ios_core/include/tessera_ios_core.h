@@ -67,24 +67,6 @@ char *tessera_ios_write_bound_json(
     bool allow_lossy
 );
 
-/// Verifies `path_bytes` is not a symlink and still matches optional `binding` (folder, file inode, name, revision).
-/// Returns JSON `{ "ok": true }` or `{ "ok": false, "error": ... }`. Caller must free with `tessera_ios_string_free`.
-char *tessera_ios_verify_bound_json(
-    const uint8_t *path_bytes,
-    size_t path_len,
-    const TesseraBoundFile *binding
-);
-
-/// Captures the current `safe_save::FileBinding` for `path_bytes` without modifying disk.
-/// When `require_file` is true, fails unless `path_bytes` exists as a regular non-symlink file.
-/// Returns JSON `{ "ok": true }` or `{ "ok": false, "error": ... }`. Caller must free string and `*out_binding`.
-char *tessera_ios_capture_binding_json(
-    const uint8_t *path_bytes,
-    size_t path_len,
-    bool require_file,
-    TesseraBoundFile **out_binding
-);
-
 /// Reconciles mixed-EOL `exceptions_json` after an ordinary edit from `old_text_bytes` to `new_text_bytes`
 /// so untouched line breaks keep their original EOL exceptions while breaks overwritten by the edit drop.
 /// Returns JSON `{ "ok": true, "exceptions": [[off, eol], ...] }` or `{ "ok": false, "error": ... }`.

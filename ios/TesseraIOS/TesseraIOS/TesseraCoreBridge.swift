@@ -179,11 +179,6 @@ private struct WriteEnvelope: Decodable {
     let error: String?
 }
 
-private struct StatusEnvelope: Decodable {
-    let ok: Bool
-    let error: String?
-}
-
 private struct ReconcileEnvelope: Decodable {
     let ok: Bool
     let exceptions: [DecodeEnvelope.RawException]?
@@ -362,47 +357,6 @@ enum TesseraCoreBridge {
             throw TesseraCoreError.coreFailure(message)
         }
         return targetBinding
-    }
-
-    static func verifyBound(url: URL, binding: SafeSaveBinding?) throws {
-        let path = url.path(percentEncoded: false)
-        let invokeVerify: (OpaquePointer?) throws -> Data = { raw in
-            try withUtf8Bytes(path) { pathPtr, pathLen in
-                let cJson = tessera_ios_verify_bound_json(pathPtr, pathLen, raw)
-                return try takeOwnedJsonData(cJson)
-            }
-        }
-        let jsonData: Data
-        if let binding {
-            jsonData = try binding.withRawPointer { rawSlot in
-                try invokeVerify(rawSlot)
-            }
-        } else {
-            jsonData = try invokeVerify(nil)
-        }
-        let response = try JSONDecoder().decode(StatusEnvelope.self, from: jsonData)
-        guard response.ok else {
-            throw TesseraCoreError.coreFailure(
-                response.error ?? "Document changed on disk; save aborted."
-            )
-        }
-    }
-
-    static func captureBinding(url: URL, requireFile: Bool) throws -> SafeSaveBinding {
-        let path = url.path(percentEncoded: false)
-        var rawPtr: OpaquePointer?
-        let jsonData: Data = try withUtf8Bytes(path) { pathPtr, pathLen in
-            let cJson = tessera_ios_capture_binding_json(pathPtr, pathLen, requireFile, &rawPtr)
-            return try takeOwnedJsonData(cJson)
-        }
-        let binding = SafeSaveBinding(raw: rawPtr)
-        let response = try JSONDecoder().decode(StatusEnvelope.self, from: jsonData)
-        guard response.ok else {
-            throw TesseraCoreError.coreFailure(
-                response.error ?? "Failed to bind destination file."
-            )
-        }
-        return binding
     }
 
     static func reconcileExceptions(

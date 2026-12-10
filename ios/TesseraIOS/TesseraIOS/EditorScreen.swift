@@ -48,6 +48,7 @@ struct EditorScreen: View {
                 ErrorBanner(message: errorMessage) {
                     model.lastError = nil
                     model.lastErrorWasLossy = false
+                    model.lastErrorWasDirectoryNotWritable = false
                 }
             }
 
@@ -541,6 +542,7 @@ struct TesseraTextView: UIViewRepresentable {
         var syncedLoadGeneration: UInt64 = 0
         var syncedEolEpoch: UInt64 = 0
         var lastAppliedBulkEditId: UInt64 = 0
+        var undoInvalidationToken: UInt64 = 0
         var lastWrapLines: Bool = true
         var pendingDelegateSync = false
 
@@ -784,9 +786,11 @@ struct TesseraTextView: UIViewRepresentable {
             delta: EolExceptionDelta
         ) {
             let toFragLength = (toFragment as NSString).length
+            let expectedUndoToken = undoInvalidationToken
             textView.undoManager?.registerUndo(withTarget: self) { target in
                 MainActor.assumeIsolated {
-                    guard target.syncedLoadGeneration == targetGeneration,
+                    guard target.undoInvalidationToken == expectedUndoToken,
+                          target.syncedLoadGeneration == targetGeneration,
                           target.syncedEolEpoch == targetEolEpoch,
                           let view = target.textView,
                           editLocation >= 0,
@@ -799,6 +803,11 @@ struct TesseraTextView: UIViewRepresentable {
                               targetGeneration,
                               targetEolEpoch
                           ) else {
+                        target.undoInvalidationToken &+= 1
+                        let liveView = target.textView
+                        Task { @MainActor in
+                            liveView?.undoManager?.removeAllActions()
+                        }
                         return
                     }
                     view.textStorage.replaceCharacters(
@@ -1039,6 +1048,26 @@ private struct FindReplaceSheet: View {
                     }
                 }
             }
+            .onChange(of: pattern) {
+                matches = []
+                truncated = false
+                errorMessage = nil
+            }
+            .onChange(of: matchCase) {
+                matches = []
+                truncated = false
+                errorMessage = nil
+            }
+            .onChange(of: dotMatchesNewline) {
+                matches = []
+                truncated = false
+                errorMessage = nil
+            }
+            .onChange(of: documentRevision) {
+                matches = []
+                truncated = false
+                errorMessage = nil
+            }
             .onDisappear {
                 activeTask?.cancel()
                 activeTask = nil
@@ -1054,6 +1083,7 @@ private struct FindReplaceSheet: View {
         let dot = dotMatchesNewline
         let currentEol = eol
         let currentExceptions = exceptions
+        let targetRevision = documentRevision
         activeTask?.cancel()
         activeTask = Task {
             defer { activeTask = nil }
@@ -1069,7 +1099,13 @@ private struct FindReplaceSheet: View {
                     errorMessage = "Previous document operation is still finishing."
                     return
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled,
+                      pat == pattern,
+                      mc == matchCase,
+                      dot == dotMatchesNewline,
+                      targetRevision == documentRevision else {
+                    return
+                }
                 matches = result.matches
                 truncated = result.truncated
                 errorMessage = nil

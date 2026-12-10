@@ -171,6 +171,7 @@ private final class LockedDocumentState: @unchecked Sendable {
     private var allowLossyOnce = false
     private var lastError: String?
     private var lastErrorWasLossy = false
+    private var lastErrorWasDirectoryNotWritable = false
 
     func readSnapshot() -> DocumentSnapshot {
         lock.withLock { snapshot }
@@ -211,6 +212,7 @@ private final class LockedDocumentState: @unchecked Sendable {
             allowLossyOnce = false
             lastError = nil
             lastErrorWasLossy = false
+            lastErrorWasDirectoryNotWritable = false
         }
     }
 
@@ -261,24 +263,34 @@ private final class LockedDocumentState: @unchecked Sendable {
     func recordError(_ error: Error) {
         let message = error.localizedDescription
         let isLossy: Bool
-        if case .lossyEncoding = (error as? TesseraCoreError) {
+        let isDirNotWritable: Bool
+        switch error as? TesseraCoreError {
+        case .lossyEncoding:
             isLossy = true
-        } else {
+            isDirNotWritable = false
+        case .directoryNotWritable:
             isLossy = false
+            isDirNotWritable = true
+        default:
+            isLossy = false
+            isDirNotWritable = false
         }
         lock.withLock {
             lastError = message
             lastErrorWasLossy = isLossy
+            lastErrorWasDirectoryNotWritable = isDirNotWritable
         }
     }
 
-    func drainError() -> (String, Bool)? {
+    func drainError() -> (message: String, wasLossy: Bool, wasDirectoryNotWritable: Bool)? {
         lock.withLock {
             guard let current = lastError else { return nil }
             let wasLossy = lastErrorWasLossy
+            let wasDir = lastErrorWasDirectoryNotWritable
             lastError = nil
             lastErrorWasLossy = false
-            return (current, wasLossy)
+            lastErrorWasDirectoryNotWritable = false
+            return (current, wasLossy, wasDir)
         }
     }
 }
@@ -303,6 +315,7 @@ final class TesseraDocumentModel {
     var isBackgroundOperationRunning = false
     var lastError: String?
     var lastErrorWasLossy = false
+    var lastErrorWasDirectoryNotWritable = false
 
     init(snapshot: DocumentSnapshot = DocumentSnapshot(), loadGeneration: UInt64 = 0) {
         self.text = snapshot.text
@@ -930,6 +943,7 @@ final class TesseraDocumentModel {
     private func recordSaveLimitError(for targetEncoding: String) {
         lastError = "Edit exceeds the \(Self.maxDocumentBytes / (1024 * 1024)) MiB iOS save limit for \(targetEncoding)."
         lastErrorWasLossy = false
+        lastErrorWasDirectoryNotWritable = false
     }
 
     private func isUtf8Boundary(_ bytes: [UInt8], at index: Int) -> Bool {
@@ -1136,6 +1150,8 @@ final class TesseraDocumentModel {
             return false
         }
         encoding = newEncoding
+        eolEpoch &+= 1
+        latestBulkEdit = nil
         revision &+= 1
         return true
     }
@@ -1175,8 +1191,11 @@ final class TesseraDocumentModel {
         }
         encoding = "UTF-8"
         lossless = true
+        eolEpoch &+= 1
+        latestBulkEdit = nil
         lastError = nil
         lastErrorWasLossy = false
+        lastErrorWasDirectoryNotWritable = false
         revision &+= 1
         return true
     }
@@ -1195,8 +1214,11 @@ final class TesseraDocumentModel {
         encoding = "UTF-8"
         lossless = true
         openedLossy = false
+        eolEpoch &+= 1
+        latestBulkEdit = nil
         lastError = nil
         lastErrorWasLossy = false
+        lastErrorWasDirectoryNotWritable = false
         revision &+= 1
         return true
     }
@@ -1213,6 +1235,7 @@ final class TesseraDocumentModel {
         latestBulkEdit = nil
         lastError = nil
         lastErrorWasLossy = false
+        lastErrorWasDirectoryNotWritable = false
         revision &+= 1
     }
 }
@@ -1270,9 +1293,10 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
         if loaded.generation != model.syncedLoadGeneration {
             model.applyLoaded(loaded.snapshot.asDecoded, loadGeneration: loaded.generation)
         }
-        if let (error, wasLossy) = state.drainError() {
-            model.lastError = error
-            model.lastErrorWasLossy = wasLossy
+        if let drained = state.drainError() {
+            model.lastError = drained.message
+            model.lastErrorWasLossy = drained.wasLossy
+            model.lastErrorWasDirectoryNotWritable = drained.wasDirectoryNotWritable
         }
         refreshDocumentState()
     }
@@ -1578,6 +1602,7 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
         state.requestLossySaveOnce()
         model.lastError = nil
         model.lastErrorWasLossy = false
+        model.lastErrorWasDirectoryNotWritable = false
     }
 
     @MainActor
@@ -1585,6 +1610,7 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
         updateChangeCount(.cleared)
         model.lastError = nil
         model.lastErrorWasLossy = false
+        model.lastErrorWasDirectoryNotWritable = false
     }
 
     @MainActor
@@ -1654,9 +1680,8 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
                 "Document reloaded from disk while save was pending; save aborted to preserve external changes."
             )
         }
-        let updated: SafeSaveBinding
         do {
-            updated = try TesseraCoreBridge.writeBound(
+            let updated = try TesseraCoreBridge.writeBound(
                 url: url,
                 binding: saveCtx.binding,
                 text: payload.snapshot.text,
@@ -1665,62 +1690,12 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
                 exceptions: payload.snapshot.exceptions,
                 allowLossy: saveCtx.allowLossy
             )
+            state.setBinding(updated, expectedLoadGeneration: payload.loadGeneration)
         } catch TesseraCoreError.directoryNotWritable {
-            updated = try Self.writeViaItemReplacementDirectory(
-                url: url,
-                binding: saveCtx.binding,
-                snapshot: payload.snapshot,
-                allowLossy: saveCtx.allowLossy
+            throw TesseraCoreError.directoryNotWritable(
+                "This folder does not allow creating a temporary staging file for safe atomic save. Use “Save a Copy…” to save your changes elsewhere."
             )
         }
-        state.setBinding(updated, expectedLoadGeneration: payload.loadGeneration)
-    }
-
-    nonisolated static func writeViaItemReplacementDirectory(
-        url: URL,
-        binding: SafeSaveBinding?,
-        snapshot: DocumentSnapshot,
-        allowLossy: Bool,
-        beforeReplace: (() throws -> Void)? = nil
-    ) throws -> SafeSaveBinding {
-        let expectedBinding: SafeSaveBinding = if let binding {
-            binding
-        } else {
-            try TesseraCoreBridge.captureBinding(url: url, requireFile: false)
-        }
-        try TesseraCoreBridge.verifyBound(url: url, binding: expectedBinding)
-
-        let replacementDir = try FileManager.default.url(
-            for: .itemReplacementDirectory,
-            in: .userDomainMask,
-            appropriateFor: url,
-            create: true
-        )
-        defer {
-            try? FileManager.default.removeItem(at: replacementDir)
-        }
-
-        let stagedName = url.lastPathComponent.isEmpty ? "staged-document" : url.lastPathComponent
-        let stagedURL = replacementDir.appendingPathComponent(stagedName, isDirectory: false)
-        _ = try TesseraCoreBridge.writeBound(
-            url: stagedURL,
-            binding: nil,
-            text: snapshot.text,
-            encoding: snapshot.encoding,
-            eol: snapshot.eol,
-            exceptions: snapshot.exceptions,
-            allowLossy: allowLossy
-        )
-
-        try beforeReplace?()
-        try TesseraCoreBridge.verifyBound(url: url, binding: expectedBinding)
-        let resultingURL = try FileManager.default.replaceItemAt(
-            url,
-            withItemAt: stagedURL,
-            backupItemName: nil,
-            options: []
-        ) ?? url
-        return try TesseraCoreBridge.captureBinding(url: resultingURL, requireFile: true)
     }
 
     nonisolated override func handleError(_ error: Error, userInteractionPermitted: Bool) {
