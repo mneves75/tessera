@@ -440,7 +440,7 @@ final class TesseraDocumentModel {
                     location,
                     length,
                     replacement,
-                    location,
+                    location + (replacement as NSString).length,
                     .empty,
                     sourceExceptions,
                     false
@@ -500,6 +500,21 @@ final class TesseraDocumentModel {
             || outcome.widenBefore > 0
             || outcome.widenAfter > 0
             || replacement.containsCarriageReturnCodeUnit
+        let trailingCoalescedWithCR: Bool
+        if replacement.isEmpty {
+            trailingCoalescedWithCR = outcome.widenBefore == 1
+        } else if preserveBreaks {
+            trailingCoalescedWithCR = replacement.utf8.last == 0x0D
+        } else {
+            trailingCoalescedWithCR = (eol == "CR")
+                && (replacement.utf8.last == 0x0A || replacement.utf8.last == 0x0D)
+        }
+        let trailingBreakPreserved = (outcome.widenAfter == 1) && !trailingCoalescedWithCR
+        let normalizedUtf16Len = (outcome.text as NSString).length
+        let selectionLocation = max(
+            widenedLocation,
+            widenedLocation + normalizedUtf16Len - (trailingBreakPreserved ? 1 : 0)
+        )
         guard sliceChanged || exceptionsChanged else {
             return (
                 false,
@@ -508,7 +523,7 @@ final class TesseraDocumentModel {
                 widenedLocation,
                 widenedLength,
                 outcome.text,
-                location,
+                selectionLocation,
                 .empty,
                 sourceExceptions,
                 false
@@ -529,21 +544,6 @@ final class TesseraDocumentModel {
             newByteEnd: newByteEnd,
             removed: removed,
             added: added
-        )
-        let trailingCoalescedWithCR: Bool
-        if replacement.isEmpty {
-            trailingCoalescedWithCR = outcome.widenBefore == 1
-        } else if preserveBreaks {
-            trailingCoalescedWithCR = replacement.utf8.last == 0x0D
-        } else {
-            trailingCoalescedWithCR = (eol == "CR")
-                && (replacement.utf8.last == 0x0A || replacement.utf8.last == 0x0D)
-        }
-        let trailingBreakPreserved = (outcome.widenAfter == 1) && !trailingCoalescedWithCR
-        let normalizedUtf16Len = (outcome.text as NSString).length
-        let selectionLocation = max(
-            widenedLocation,
-            widenedLocation + normalizedUtf16Len - (trailingBreakPreserved ? 1 : 0)
         )
         return (
             true,
@@ -1795,9 +1795,15 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     }
 
     @MainActor
-    func exportCopy(to url: URL, convertToUtf8: Bool, allowLossy: Bool) throws {
+    func exportCopy(
+        to url: URL,
+        convertToUtf8: Bool,
+        allowLossy: Bool,
+        encodingOverride: String? = nil
+    ) throws {
         let current = model.snapshot
-        let targetEncoding = convertToUtf8 ? "UTF-8" : current.encoding
+        let targetEncoding = encodingOverride ?? (convertToUtf8 ? "UTF-8" : current.encoding)
+        let effectiveAllowLossy = (encodingOverride != nil || convertToUtf8) ? false : allowLossy
         _ = try TesseraCoreBridge.writeBound(
             url: url,
             binding: nil,
@@ -1805,7 +1811,7 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
             encoding: targetEncoding,
             eol: current.eol,
             exceptions: current.exceptions,
-            allowLossy: convertToUtf8 ? false : allowLossy
+            allowLossy: effectiveAllowLossy
         )
     }
 

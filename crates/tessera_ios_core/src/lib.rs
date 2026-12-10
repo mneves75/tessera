@@ -633,29 +633,42 @@ pub fn regex_search(
             MAX_REGEX_MATCHES,
         )
         .map_err(|err| err.to_string())?;
+    let lf_spans: Vec<(usize, usize)> = ranges
+        .into_iter()
+        .map(|view_range| {
+            (
+                doc_view.to_lf(view_range.start),
+                doc_view.to_lf(view_range.end),
+            )
+        })
+        .collect();
+    let mut endpoints = Vec::with_capacity(lf_spans.len() * 2);
+    for &(byte_start, byte_end) in &lf_spans {
+        endpoints.push(byte_start);
+        endpoints.push(byte_end);
+    }
+    endpoints.sort_unstable();
+    endpoints.dedup();
+
+    let mut utf16_by_endpoint = Vec::with_capacity(endpoints.len());
     let mut cursor_byte = 0usize;
     let mut cursor_utf16 = 0usize;
-    let mut advance_utf16 = |target: usize| -> usize {
-        if target >= cursor_byte {
-            cursor_utf16 += text[cursor_byte..target]
-                .chars()
-                .map(char::len_utf16)
-                .sum::<usize>();
-            cursor_byte = target;
-            cursor_utf16
-        } else {
-            text[..target].chars().map(char::len_utf16).sum()
-        }
-    };
-    let mut matches = Vec::with_capacity(ranges.len());
-    for view_range in ranges {
-        let byte_start = doc_view.to_lf(view_range.start);
-        let byte_end = doc_view.to_lf(view_range.end);
-        let utf16_start = advance_utf16(byte_start);
-        let utf16_end = advance_utf16(byte_end);
+    for &target in &endpoints {
+        cursor_utf16 += text[cursor_byte..target]
+            .chars()
+            .map(char::len_utf16)
+            .sum::<usize>();
+        cursor_byte = target;
+        utf16_by_endpoint.push(cursor_utf16);
+    }
+
+    let mut matches = Vec::with_capacity(lf_spans.len());
+    for (byte_start, byte_end) in lf_spans {
+        let start_idx = endpoints.binary_search(&byte_start).unwrap_or(0);
+        let end_idx = endpoints.binary_search(&byte_end).unwrap_or(0);
         matches.push(RegexMatchSpan {
-            utf16_start,
-            utf16_end,
+            utf16_start: utf16_by_endpoint[start_idx],
+            utf16_end: utf16_by_endpoint[end_idx],
             byte_start,
             byte_end,
         });
@@ -3104,5 +3117,21 @@ mod tests {
         let reopened_legacy =
             decode_document_bytes(&fs::read(&legacy_path).expect("read utf8")).expect("reopen");
         assert_eq!(reopened_legacy.text, ambiguous);
+    }
+
+    #[test]
+    fn regex_search_handles_overlapping_backward_lookbehind_matches() {
+        let text = "😀 aaaa";
+        let outcome =
+            regex_search(text, r"(?<=\Ka)a", false, false, "LF", &[]).expect("search succeeds");
+        assert!(!outcome.truncated);
+        assert_eq!(outcome.matches.len(), 3);
+        let utf16_ranges: Vec<(usize, usize)> = outcome
+            .matches
+            .iter()
+            .map(|m| (m.utf16_start, m.utf16_end))
+            .collect();
+        // `😀` (2 UTF-16 units) + `' '` (1) => `(?<=\Ka)a` emits overlapping 2-unit spans starting at UTF-16 index 3.
+        assert_eq!(utf16_ranges, vec![(3, 5), (4, 6), (5, 7)]);
     }
 }

@@ -185,7 +185,9 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     ) {
         let message = error?.localizedDescription ?? "An unknown file error occurred."
         Task { @MainActor [weak self] in
-            self?.presentAlert(title: "Unable to Open Document", message: message)
+            self?.presentAlert(title: "Unable to Open Document", message: message) { [weak self] in
+                self?.drainQueuedExternalURLs()
+            }
         }
     }
 
@@ -411,7 +413,8 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         box: DocumentBox,
         convertToUtf8: Bool,
         allowLossy: Bool,
-        discardAndCloseOnSuccess: Bool
+        discardAndCloseOnSuccess: Bool,
+        encodingOverride: String? = nil
     ) {
         let document = box.value
         let exportDir = FileManager.default.temporaryDirectory
@@ -419,12 +422,19 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         let copyURL = exportDir.appendingPathComponent(Self.boundedExportFileName(for: document.fileURL))
         do {
             try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
-            try document.exportCopy(to: copyURL, convertToUtf8: convertToUtf8, allowLossy: allowLossy)
+            try document.exportCopy(
+                to: copyURL,
+                convertToUtf8: convertToUtf8,
+                allowLossy: allowLossy,
+                encodingOverride: encodingOverride
+            )
         } catch TesseraCoreError.lossyEncoding(let message) {
             try? FileManager.default.removeItem(at: exportDir)
+            let failedEncoding = encodingOverride ?? (convertToUtf8 ? "UTF-8" : document.model.encoding)
             presentLossyExportPrompt(
                 box: box,
                 message: message,
+                failedEncoding: failedEncoding,
                 discardAndCloseOnSuccess: discardAndCloseOnSuccess
             )
             return
@@ -455,21 +465,29 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     private func presentLossyExportPrompt(
         box: DocumentBox,
         message: String,
+        failedEncoding: String,
         discardAndCloseOnSuccess: Bool
     ) {
         let presenter = presentedViewController ?? self
+        let useUtf8Bom = failedEncoding == "UTF-8"
         let alert = UIAlertController(
-            title: "Save Copy as UTF-8?",
-            message: "\(message) Exporting in UTF-8 preserves all characters and line endings.",
+            title: useUtf8Bom ? "Save Copy as UTF-8 BOM?" : "Save Copy as UTF-8?",
+            message: useUtf8Bom
+                ? "\(message) Exporting with a UTF-8 BOM preserves exact text on reopen."
+                : "\(message) Exporting in UTF-8 preserves all characters and line endings.",
             preferredStyle: .alert
         )
-        alert.addAction(UIAlertAction(title: "Save Copy as UTF-8", style: .default) { [weak self] _ in
+        alert.addAction(UIAlertAction(
+            title: useUtf8Bom ? "Save Copy as UTF-8 BOM" : "Save Copy as UTF-8",
+            style: .default
+        ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.exportCopy(
                     box: box,
-                    convertToUtf8: true,
+                    convertToUtf8: !useUtf8Bom,
                     allowLossy: false,
-                    discardAndCloseOnSuccess: discardAndCloseOnSuccess
+                    discardAndCloseOnSuccess: discardAndCloseOnSuccess,
+                    encodingOverride: useUtf8Bom ? "UTF-8 BOM" : nil
                 )
             }
         })

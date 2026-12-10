@@ -2332,17 +2332,50 @@ final class TesseraIOSTests: XCTestCase {
         coordinator.syncedEolEpoch = epochBefore
         coordinator.syncedRevision = doc.model.revision
 
-        // Pasting `\r\n` over the existing LF-normalized `\n` at 2..<3 is a model no-op: UIKit must suppress raw insertion.
+        // Pasting `\r\n` over the existing selected `\n` at 2..<3 is a model no-op:
+        // UIKit suppresses raw insertion and collapses selection past the pasted break.
+        textView.selectedRange = NSRange(location: 2, length: 1)
         XCTAssertFalse(coordinator.textView(textView, shouldChangeTextIn: NSRange(location: 2, length: 1), replacementText: "\r\n"))
         XCTAssertEqual(textView.text, "ab\ncd")
         XCTAssertEqual(doc.model.text, "ab\ncd")
+        XCTAssertEqual(textView.selectedRange, NSRange(location: 3, length: 0))
 
         // Subsequent edit right after `\n` (offset 3) stays synchronized between UIKit and model.
-        let typingRange = NSRange(location: 3, length: 0)
+        let typingRange = textView.selectedRange
         XCTAssertTrue(coordinator.textView(textView, shouldChangeTextIn: typingRange, replacementText: "X"))
         textView.textStorage.replaceCharacters(in: typingRange, with: "X")
         coordinator.textViewDidChange(textView)
         XCTAssertEqual(textView.text, "ab\nXcd")
         XCTAssertEqual(doc.model.text, "ab\nXcd")
+    }
+
+    @MainActor
+    func testExportCopyUtf8BomPreservesLeadingFeff() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("feff.txt")
+        let doc = TesseraBoundDocument(fileURL: fileURL)
+        doc.applyDecoded(DecodedDocument(
+            text: "\u{FEFF}hello",
+            encoding: "UTF-8",
+            eol: "LF",
+            exceptions: [],
+            lossless: true
+        ))
+
+        let copyURL = dir.appendingPathComponent("feff-copy.txt")
+        XCTAssertThrowsError(try doc.exportCopy(to: copyURL, convertToUtf8: true, allowLossy: false)) { error in
+            guard case TesseraCoreError.lossyEncoding = error else {
+                XCTFail("Expected lossyEncoding when BOM-less UTF-8 copy starts with U+FEFF, got \(error)")
+                return
+            }
+        }
+        try doc.exportCopy(to: copyURL, convertToUtf8: false, allowLossy: false, encodingOverride: "UTF-8 BOM")
+        let reopened = try TesseraCoreBridge.decode(data: Data(contentsOf: copyURL))
+        XCTAssertEqual(reopened.encoding, "UTF-8 BOM")
+        XCTAssertEqual(reopened.text, "\u{FEFF}hello")
+        XCTAssertTrue(reopened.lossless)
     }
 }

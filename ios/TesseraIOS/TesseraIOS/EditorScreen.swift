@@ -649,6 +649,8 @@ struct TesseraTextView: UIViewRepresentable {
                 return false
             }
             guard editOutcome.changed else {
+                let clampedSelection = max(0, min(editOutcome.selectionLocation, textView.textStorage.length))
+                textView.selectedRange = NSRange(location: clampedSelection, length: 0)
                 syncedRevision = editOutcome.updatedRevision
                 pendingDelegateSync = false
                 return false
