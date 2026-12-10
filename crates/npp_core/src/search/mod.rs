@@ -214,6 +214,36 @@ impl From<npp_regex::Error> for Error {
     }
 }
 
+/// Resource-budgeted failure from [`Searcher::replace_up_to`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplaceBudgetError {
+    Search(Error),
+    MatchLimit(usize),
+    OutputSizeLimit(usize),
+}
+
+impl fmt::Display for ReplaceBudgetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ReplaceBudgetError::Search(err) => err.fmt(f),
+            ReplaceBudgetError::MatchLimit(max_matches) => {
+                write!(f, "replace all exceeded {max_matches} match limit")
+            }
+            ReplaceBudgetError::OutputSizeLimit(max_bytes) => {
+                write!(f, "replace all exceeded {max_bytes} byte output limit")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ReplaceBudgetError {}
+
+impl From<Error> for ReplaceBudgetError {
+    fn from(error: Error) -> Self {
+        Self::Search(error)
+    }
+}
+
 /// The query as `searchInTarget` hands it to Scintilla (`ScintillaEditView.cpp:2901-2909`).
 enum Query {
     /// Normal and Extended: UTF-8 bytes, `max(n, s)` long, where `n` is the query's UTF-16
@@ -662,8 +692,52 @@ impl Searcher {
         options: &Options,
         selection: Range<usize>,
     ) -> Result<ReplaceAll, Error> {
+        match self.replace_with_limits(query, replacement, options, selection, None, None) {
+            Ok(outcome) => Ok(outcome),
+            Err(ReplaceBudgetError::Search(err)) => Err(err),
+            Err(ReplaceBudgetError::MatchLimit(_) | ReplaceBudgetError::OutputSizeLimit(_)) => {
+                unreachable!("uncapped replace_all never triggers budget limits")
+            }
+        }
+    }
+
+    /// Replace All bounded by `max_matches` and `max_bytes` document length. Aborts and returns
+    /// `Err` without returning partial edits if either budget would be exceeded.
+    pub fn replace_up_to(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        options: &Options,
+        selection: Range<usize>,
+        max_matches: usize,
+        max_bytes: usize,
+    ) -> Result<ReplaceAll, ReplaceBudgetError> {
+        self.replace_with_limits(
+            query,
+            replacement,
+            options,
+            selection,
+            Some(max_matches),
+            Some(max_bytes),
+        )
+    }
+
+    fn replace_with_limits(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        options: &Options,
+        selection: Range<usize>,
+        max_matches: Option<usize>,
+        max_bytes: Option<usize>,
+    ) -> Result<ReplaceAll, ReplaceBudgetError> {
         let range = self.process_all_range(options, selection);
         let old_len = self.len();
+        if let Some(limit) = max_bytes
+            && old_len > limit
+        {
+            return Err(ReplaceBudgetError::OutputSizeLimit(limit));
+        }
         let Some(query) = Query::new(query, options.mode) else {
             return Ok(ReplaceAll {
                 count: 0,
@@ -675,13 +749,30 @@ impl Searcher {
         let replacement = replacement_text(replacement, options.mode);
         let regex = options.mode == Mode::Regex;
         let mut edits = Composed::default();
-        let (count, stopped) =
-            self.process_range(&query, options, range.clone(), |searcher, found| {
+        let mut budget_error: Option<ReplaceBudgetError> = None;
+        let (count, stopped, truncated) = self.process_range_limited(
+            &query,
+            options,
+            range.clone(),
+            max_matches,
+            |searcher, found| {
                 let text = if regex {
                     searcher.doc.format_all(&replacement)?
                 } else {
                     replacement.clone()
                 };
+                let delta = text.len() as isize - found.len() as isize;
+                if let Some(limit) = max_bytes
+                    && searcher
+                        .len()
+                        .checked_add_signed(delta)
+                        .is_none_or(|next_len| next_len > limit)
+                {
+                    budget_error = Some(ReplaceBudgetError::OutputSizeLimit(limit));
+                    return Err(Error::Search(format!(
+                        "replace all exceeded {limit} byte output limit"
+                    )));
+                }
                 let current = searcher.doc.parts();
                 if !current.is_char_boundary(found.start) || !current.is_char_boundary(found.end) {
                     return Err(Error::SplitsCharacter(found));
@@ -691,12 +782,19 @@ impl Searcher {
                     .doc
                     .replace(found.clone(), &text, EditSource::User)
                     .map_err(Error::from)?;
-                Ok(text.len() as isize - found.len() as isize)
-            });
+                Ok(delta)
+            },
+        );
+        if let Some(err) = budget_error {
+            return Err(err);
+        }
+        if truncated && let Some(limit) = max_matches {
+            return Err(ReplaceBudgetError::MatchLimit(limit));
+        }
         if count == 0
             && let Some(error) = stopped
         {
-            return Err(error);
+            return Err(ReplaceBudgetError::Search(error));
         }
         let selection = (options.in_selection && count > 0).then(|| {
             let end = range.end as isize + self.len() as isize - old_len as isize;

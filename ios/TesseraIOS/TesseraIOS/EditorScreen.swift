@@ -25,6 +25,10 @@ struct EditorScreen: View {
         !model.lossless
     }
 
+    private var isEditingDisabled: Bool {
+        isReadOnly || model.isClosing
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if isReadOnly {
@@ -34,6 +38,7 @@ struct EditorScreen: View {
                         showLossyUnlockDialog = true
                     }
                 )
+                .disabled(model.isClosing)
             }
 
             if let errorMessage = model.lastError {
@@ -50,12 +55,16 @@ struct EditorScreen: View {
             }
 
             EditorCanvas(
-                text: Binding(
-                    get: { model.text },
-                    set: { _ = document.updateText($0) }
-                ),
+                text: model.text,
+                revision: model.revision,
                 wrapLines: wrapLines,
-                isReadOnly: isReadOnly
+                isReadOnly: isEditingDisabled,
+                onApplyUtf16Edit: { location, length, replacement in
+                    document.applyUtf16Edit(location: location, length: length, replacement: replacement)
+                },
+                onFallbackTextChange: { updatedText in
+                    _ = document.updateText(updatedText)
+                }
             )
 
             EditorStatusBar(
@@ -95,7 +104,8 @@ struct EditorScreen: View {
         .safeAreaInset(edge: .bottom) {
             EditorGlassBar(
                 wrapLines: $wrapLines,
-                isReadOnly: isReadOnly,
+                isReadOnly: isEditingDisabled,
+                isClosing: model.isClosing,
                 onFind: { showFindSheet = true },
                 onFormat: { showFormatSheet = true },
                 onLineTools: { showLineToolsSheet = true }
@@ -108,6 +118,7 @@ struct EditorScreen: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Done", action: onSaveAndClose)
+                    .disabled(model.isClosing)
             }
         }
         .sheet(isPresented: $showFindSheet) {
@@ -116,7 +127,7 @@ struct EditorScreen: View {
                 eol: model.eol,
                 exceptions: model.exceptions,
                 documentRevision: model.revision,
-                isReadOnly: isReadOnly,
+                isReadOnly: isEditingDisabled,
                 onApplyReplace: { updatedText, updatedExceptions, expectedRevision in
                     document.applyReplaceAll(
                         text: updatedText,
@@ -140,7 +151,7 @@ struct EditorScreen: View {
                     set: { _ = document.updateEol($0) }
                 ),
                 hasMixedEols: !model.exceptions.isEmpty,
-                isReadOnly: isReadOnly,
+                isReadOnly: isEditingDisabled,
                 onNormalizeEols: {
                     _ = document.normalizeLineEndings()
                     statusBanner = "Normalized all line breaks to \(model.eol)."
@@ -158,7 +169,7 @@ struct EditorScreen: View {
                 eol: model.eol,
                 exceptions: model.exceptions,
                 documentRevision: model.revision,
-                isReadOnly: isReadOnly,
+                isReadOnly: isEditingDisabled,
                 onApplyTransform: { updatedText, updatedExceptions, expectedRevision in
                     document.applyLineTransform(
                         text: updatedText,
@@ -246,29 +257,26 @@ private struct StatusFeedbackBanner: View {
 }
 
 private struct EditorCanvas: View {
-    @Binding var text: String
+    let text: String
+    let revision: UInt64
     let wrapLines: Bool
     let isReadOnly: Bool
+    let onApplyUtf16Edit: (Int, Int, String) -> Bool
+    let onFallbackTextChange: (String) -> Void
 
     var body: some View {
         Group {
             if isReadOnly {
                 readOnlyCanvas
-            } else if wrapLines {
-                TextEditor(text: $text)
-                    .font(.system(.body, design: .monospaced))
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .padding(.horizontal, 8)
             } else {
-                ScrollView(.horizontal) {
-                    TextEditor(text: $text)
-                        .font(.system(.body, design: .monospaced))
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .frame(minWidth: 960, maxHeight: .infinity)
-                        .padding(.horizontal, 8)
-                }
+                TesseraTextView(
+                    text: text,
+                    revision: revision,
+                    wrapLines: wrapLines,
+                    isEditable: !isReadOnly,
+                    onApplyUtf16Edit: onApplyUtf16Edit,
+                    onFallbackTextChange: onFallbackTextChange
+                )
             }
         }
     }
@@ -291,6 +299,126 @@ private struct EditorCanvas: View {
                     .textSelection(.enabled)
                     .padding(12)
             }
+        }
+    }
+}
+
+private struct TesseraTextView: UIViewRepresentable {
+    let text: String
+    let revision: UInt64
+    let wrapLines: Bool
+    let isEditable: Bool
+    let onApplyUtf16Edit: (Int, Int, String) -> Bool
+    let onFallbackTextChange: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        let fontSize = UIFont.preferredFont(forTextStyle: .body).pointSize
+        view.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        view.autocorrectionType = .no
+        view.autocapitalizationType = .none
+        view.smartDashesType = .no
+        view.smartQuotesType = .no
+        view.smartInsertDeleteType = .no
+        view.alwaysBounceVertical = true
+        view.backgroundColor = .clear
+        view.textContainerInset = UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8)
+        view.delegate = context.coordinator
+        applyWrapConfiguration(to: view, wrapLines: wrapLines)
+        view.text = text
+        context.coordinator.syncedRevision = revision
+        context.coordinator.lastWrapLines = wrapLines
+        return view
+    }
+
+    func updateUIView(_ uiView: UITextView, context: Context) {
+        context.coordinator.parent = self
+        if uiView.isEditable != isEditable {
+            uiView.isEditable = isEditable
+        }
+        if context.coordinator.lastWrapLines != wrapLines {
+            applyWrapConfiguration(to: uiView, wrapLines: wrapLines)
+            context.coordinator.lastWrapLines = wrapLines
+        }
+        if uiView.markedTextRange == nil && (uiView.text ?? "") != text {
+            let previousSelection = uiView.selectedRange
+            uiView.text = text
+            let maxLoc = (text as NSString).length
+            let safeLoc = min(previousSelection.location, maxLoc)
+            let safeLen = min(previousSelection.length, maxLoc - safeLoc)
+            uiView.selectedRange = NSRange(location: safeLoc, length: safeLen)
+            context.coordinator.syncedRevision = revision
+        }
+    }
+
+    private func applyWrapConfiguration(to view: UITextView, wrapLines: Bool) {
+        if wrapLines {
+            view.textContainer.widthTracksTextView = true
+            view.textContainer.size = CGSize(width: max(view.bounds.width, 320), height: CGFloat.greatestFiniteMagnitude)
+            view.alwaysBounceHorizontal = false
+        } else {
+            view.textContainer.widthTracksTextView = false
+            view.textContainer.size = CGSize(width: 10_000, height: CGFloat.greatestFiniteMagnitude)
+            view.alwaysBounceHorizontal = true
+        }
+        view.setNeedsLayout()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: TesseraTextView
+        var syncedRevision: UInt64 = 0
+        var lastWrapLines: Bool = true
+        private var pendingDelegateSync = false
+
+        init(parent: TesseraTextView) {
+            self.parent = parent
+        }
+
+        func textView(
+            _ textView: UITextView,
+            shouldChangeTextIn range: NSRange,
+            replacementText text: String
+        ) -> Bool {
+            if textView.markedTextRange != nil {
+                pendingDelegateSync = false
+                return true
+            }
+            guard range.location != NSNotFound else {
+                return false
+            }
+            guard parent.onApplyUtf16Edit(range.location, range.length, text) else {
+                return false
+            }
+            if text.contains("\r") {
+                let normalized = text
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
+                let current = (textView.text ?? "") as NSString
+                if range.location + range.length <= current.length {
+                    textView.text = current.replacingCharacters(in: range, with: normalized)
+                    let caret = range.location + (normalized as NSString).length
+                    textView.selectedRange = NSRange(location: caret, length: 0)
+                }
+                syncedRevision = parent.revision
+                pendingDelegateSync = false
+                return false
+            }
+            pendingDelegateSync = true
+            return true
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            if pendingDelegateSync {
+                pendingDelegateSync = false
+                syncedRevision = parent.revision
+                return
+            }
+            parent.onFallbackTextChange(textView.text ?? "")
         }
     }
 }
@@ -325,6 +453,7 @@ private struct EditorStatusBar: View {
 private struct EditorGlassBar: View {
     @Binding var wrapLines: Bool
     let isReadOnly: Bool
+    let isClosing: Bool
     let onFind: () -> Void
     let onFormat: () -> Void
     let onLineTools: () -> Void
@@ -337,6 +466,7 @@ private struct EditorGlassBar: View {
                         Label("Find", systemImage: "magnifyingglass")
                     }
                     .buttonStyle(.glass)
+                    .disabled(isClosing)
 
                     Button(action: onLineTools) {
                         Label("Lines", systemImage: "text.alignleft")
@@ -351,11 +481,13 @@ private struct EditorGlassBar: View {
                         )
                     }
                     .buttonStyle(.glass)
+                    .disabled(isClosing)
 
                     Button(action: onFormat) {
                         Label("Encoding", systemImage: "doc.plaintext")
                     }
                     .buttonStyle(.glassProminent)
+                    .disabled(isClosing)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -366,6 +498,7 @@ private struct EditorGlassBar: View {
                 Button(action: onFind) {
                     Label("Find", systemImage: "magnifyingglass")
                 }
+                .disabled(isClosing)
                 Button(action: onLineTools) {
                     Label("Lines", systemImage: "text.alignleft")
                 }
@@ -376,9 +509,11 @@ private struct EditorGlassBar: View {
                         systemImage: wrapLines ? "text.word.spacing" : "arrow.left.and.right.text.vertical"
                     )
                 }
+                .disabled(isClosing)
                 Button(action: onFormat) {
                     Label("Encoding", systemImage: "doc.plaintext")
                 }
+                .disabled(isClosing)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -393,7 +528,7 @@ private struct FindReplaceSheet: View {
     let exceptions: [EolException]
     let documentRevision: UInt64
     let isReadOnly: Bool
-    let onApplyReplace: (String, [EolException], UInt64) -> Bool
+    let onApplyReplace: (String, [EolException], UInt64) -> ReplaceApplyStatus
     let onComplete: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -553,17 +688,22 @@ private struct FindReplaceSheet: View {
                     dismiss()
                     return
                 }
-                guard onApplyReplace(result.text, result.exceptions, targetRevision) else {
+                switch onApplyReplace(result.text, result.exceptions, targetRevision) {
+                case .applied:
+                    errorMessage = nil
+                    if result.truncated {
+                        onComplete("Replaced \(result.count) match(es); stopped at limit.")
+                    } else {
+                        onComplete("Replaced \(result.count) match(es).")
+                    }
+                    dismiss()
+                case .unchanged:
+                    errorMessage = nil
+                    onComplete("Replaced \(result.count) match(es); document unchanged.")
+                    dismiss()
+                case .staleRevision:
                     errorMessage = "Document changed while Replace All was running; results discarded."
-                    return
                 }
-                errorMessage = nil
-                if result.truncated {
-                    onComplete("Replaced \(result.count) match(es); stopped at limit.")
-                } else {
-                    onComplete("Replaced \(result.count) match(es).")
-                }
-                dismiss()
             } catch {
                 guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
@@ -663,7 +803,7 @@ private struct LineToolsSheet: View {
     let exceptions: [EolException]
     let documentRevision: UInt64
     let isReadOnly: Bool
-    let onApplyTransform: (String, [EolException], UInt64) -> Bool
+    let onApplyTransform: (String, [EolException], UInt64) -> ReplaceApplyStatus
     let onComplete: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -722,13 +862,14 @@ private struct LineToolsSheet: View {
                 dismiss()
                 return
             }
-            guard onApplyTransform(result.text, result.exceptions, documentRevision) else {
+            switch onApplyTransform(result.text, result.exceptions, documentRevision) {
+            case .applied, .unchanged:
+                errorMessage = nil
+                onComplete(label)
+                dismiss()
+            case .staleRevision:
                 errorMessage = "Document changed; transform cancelled."
-                return
             }
-            errorMessage = nil
-            onComplete(label)
-            dismiss()
         } catch {
             errorMessage = error.localizedDescription
         }

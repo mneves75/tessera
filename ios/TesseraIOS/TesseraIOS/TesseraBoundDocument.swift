@@ -42,16 +42,39 @@ struct DocumentSnapshot: Sendable, Equatable {
     }
 }
 
+enum ReplaceApplyStatus: Sendable, Equatable {
+    case applied
+    case unchanged
+    case staleRevision
+}
+
+private final class WeakDocumentRef: @unchecked Sendable {
+    weak var document: TesseraBoundDocument?
+
+    init(_ document: TesseraBoundDocument) {
+        self.document = document
+    }
+}
+
 private final class LockedDocumentState: @unchecked Sendable {
     private let lock = NSLock()
     private var boundFile: SafeSaveBinding?
     private var snapshot = DocumentSnapshot()
+    private var loadGeneration: UInt64 = 0
     private var allowLossyOnce = false
     private var lastError: String?
     private var lastErrorWasLossy = false
 
     func readSnapshot() -> DocumentSnapshot {
         lock.withLock { snapshot }
+    }
+
+    func readLoadedState() -> (snapshot: DocumentSnapshot, generation: UInt64) {
+        lock.withLock { (snapshot, loadGeneration) }
+    }
+
+    func currentLoadGeneration() -> UInt64 {
+        lock.withLock { loadGeneration }
     }
 
     func setSnapshot(_ next: DocumentSnapshot) {
@@ -61,11 +84,23 @@ private final class LockedDocumentState: @unchecked Sendable {
         }
     }
 
+    func setSnapshot(_ next: DocumentSnapshot, expectedLoadGeneration: UInt64) -> Bool {
+        lock.withLock {
+            guard loadGeneration == expectedLoadGeneration else {
+                return false
+            }
+            snapshot = next
+            allowLossyOnce = false
+            return true
+        }
+    }
+
     func recordLoaded(_ result: BoundReadResult) {
         let loaded = DocumentSnapshot(decoded: result.decoded)
         lock.withLock {
             boundFile = result.binding
             snapshot = loaded
+            loadGeneration &+= 1
             allowLossyOnce = false
             lastError = nil
             lastErrorWasLossy = false
@@ -130,17 +165,20 @@ final class TesseraDocumentModel {
     private(set) var exceptions: [EolException]
     private(set) var lossless: Bool
     private(set) var openedLossy: Bool
+    private(set) var syncedLoadGeneration: UInt64
     private(set) var revision: UInt64 = 0
+    var isClosing = false
     var lastError: String?
     var lastErrorWasLossy = false
 
-    init(snapshot: DocumentSnapshot = DocumentSnapshot()) {
+    init(snapshot: DocumentSnapshot = DocumentSnapshot(), loadGeneration: UInt64 = 0) {
         self.text = snapshot.text
         self.encoding = snapshot.encoding
         self.eol = snapshot.eol
         self.exceptions = snapshot.exceptions
         self.lossless = snapshot.lossless
         self.openedLossy = !snapshot.lossless
+        self.syncedLoadGeneration = loadGeneration
     }
 
     var snapshot: DocumentSnapshot {
@@ -155,7 +193,49 @@ final class TesseraDocumentModel {
 
     @discardableResult
     func applyTextEdit(_ newText: String) -> Bool {
-        guard lossless, !newText.utf8.elementsEqual(text.utf8) else {
+        guard lossless else {
+            return false
+        }
+        if newText.contains("\r") {
+            let oldUtf8 = Array(text.utf8)
+            let newUtf8 = Array(newText.utf8)
+            var prefix = 0
+            while prefix < oldUtf8.count && prefix < newUtf8.count && oldUtf8[prefix] == newUtf8[prefix] {
+                prefix += 1
+            }
+            while prefix > 0 && (!isUtf8Boundary(oldUtf8, at: prefix) || !isUtf8Boundary(newUtf8, at: prefix)) {
+                prefix -= 1
+            }
+            let maxSuffix = min(oldUtf8.count - prefix, newUtf8.count - prefix)
+            var suffix = 0
+            while suffix < maxSuffix && oldUtf8[oldUtf8.count - 1 - suffix] == newUtf8[newUtf8.count - 1 - suffix] {
+                suffix += 1
+            }
+            while suffix > 0 && (
+                !isUtf8Boundary(oldUtf8, at: oldUtf8.count - suffix)
+                || !isUtf8Boundary(newUtf8, at: newUtf8.count - suffix)
+            ) {
+                suffix -= 1
+            }
+            let prefixStr = String(decoding: oldUtf8[..<prefix], as: UTF8.self)
+            let deletedStr = String(decoding: oldUtf8[prefix..<(oldUtf8.count - suffix)], as: UTF8.self)
+            let insertedStr = String(decoding: newUtf8[prefix..<(newUtf8.count - suffix)], as: UTF8.self)
+            if let transformed = try? TesseraCoreBridge.applyUtf16Edit(
+                text: text,
+                utf16Start: prefixStr.utf16.count,
+                utf16Length: deletedStr.utf16.count,
+                replacement: insertedStr,
+                eol: eol,
+                exceptions: exceptions
+            ) {
+                return applyTextAndExceptions(text: transformed.text, exceptions: transformed.exceptions)
+            }
+            let normalized = newText
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            return applyTextEdit(normalized)
+        }
+        guard !newText.utf8.elementsEqual(text.utf8) else {
             return false
         }
         if !exceptions.isEmpty {
@@ -168,6 +248,35 @@ final class TesseraDocumentModel {
         text = newText
         revision &+= 1
         return true
+    }
+
+    func applyUtf16RangeEdit(location: Int, length: Int, replacement: String) -> (accepted: Bool, changed: Bool) {
+        guard lossless else {
+            return (false, false)
+        }
+        do {
+            let outcome = try TesseraCoreBridge.applyUtf16Edit(
+                text: text,
+                utf16Start: location,
+                utf16Length: length,
+                replacement: replacement,
+                eol: eol,
+                exceptions: exceptions
+            )
+            let changed = !outcome.text.utf8.elementsEqual(text.utf8) || outcome.exceptions != exceptions
+            if changed {
+                text = outcome.text
+                exceptions = outcome.exceptions
+                revision &+= 1
+            }
+            return (true, changed)
+        } catch {
+            return (false, false)
+        }
+    }
+
+    private func isUtf8Boundary(_ bytes: [UInt8], at index: Int) -> Bool {
+        index == 0 || index == bytes.count || (bytes[index] & 0b1100_0000) != 0b1000_0000
     }
 
     @discardableResult
@@ -229,13 +338,14 @@ final class TesseraDocumentModel {
         revision &+= 1
     }
 
-    func applyLoaded(_ decoded: DecodedDocument) {
+    func applyLoaded(_ decoded: DecodedDocument, loadGeneration: UInt64 = 0) {
         text = decoded.text
         encoding = decoded.encoding
         eol = decoded.eol
         exceptions = decoded.exceptions
         lossless = decoded.lossless
         openedLossy = !decoded.lossless
+        syncedLoadGeneration = loadGeneration
         lastError = nil
         lastErrorWasLossy = false
         revision &+= 1
@@ -252,14 +362,16 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
         if let cachedModel {
             return cachedModel
         }
-        let created = TesseraDocumentModel(snapshot: state.readSnapshot())
+        let loaded = state.readLoadedState()
+        let created = TesseraDocumentModel(snapshot: loaded.snapshot, loadGeneration: loaded.generation)
         cachedModel = created
         return created
     }
 
     @MainActor
     func syncFromState() {
-        model.applyLoaded(state.readSnapshot().asDecoded)
+        let loaded = state.readLoadedState()
+        model.applyLoaded(loaded.snapshot.asDecoded, loadGeneration: loaded.generation)
         if let (error, wasLossy) = state.drainError() {
             model.lastError = error
             model.lastErrorWasLossy = wasLossy
@@ -267,19 +379,61 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     }
 
     @MainActor
+    private func syncIfReloaded() -> Bool {
+        let currentGen = state.currentLoadGeneration()
+        guard model.syncedLoadGeneration == currentGen else {
+            syncFromState()
+            return true
+        }
+        return false
+    }
+
+    @MainActor
+    private func commitSnapshotIfCurrent(_ expectedGeneration: UInt64) -> Bool {
+        guard state.setSnapshot(model.snapshot, expectedLoadGeneration: expectedGeneration) else {
+            syncFromState()
+            return false
+        }
+        return true
+    }
+
+    @MainActor
     func applyDecoded(_ decoded: DecodedDocument) {
-        model.applyLoaded(decoded)
+        let generation = state.currentLoadGeneration()
+        model.applyLoaded(decoded, loadGeneration: generation)
         state.setSnapshot(model.snapshot)
     }
 
     @MainActor
     @discardableResult
     func updateText(_ newText: String) -> Bool {
-        guard model.applyTextEdit(newText) else {
+        guard !model.isClosing, !syncIfReloaded() else {
             return false
         }
-        state.setSnapshot(model.snapshot)
+        let expectedGen = model.syncedLoadGeneration
+        guard model.applyTextEdit(newText), commitSnapshotIfCurrent(expectedGen) else {
+            return false
+        }
         updateChangeCount(.done)
+        return true
+    }
+
+    @MainActor
+    func applyUtf16Edit(location: Int, length: Int, replacement: String) -> Bool {
+        guard !model.isClosing, !syncIfReloaded() else {
+            return false
+        }
+        let expectedGen = model.syncedLoadGeneration
+        let outcome = model.applyUtf16RangeEdit(location: location, length: length, replacement: replacement)
+        guard outcome.accepted else {
+            return false
+        }
+        if outcome.changed {
+            guard commitSnapshotIfCurrent(expectedGen) else {
+                return false
+            }
+            updateChangeCount(.done)
+        }
         return true
     }
 
@@ -289,14 +443,22 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
         text: String,
         exceptions: [EolException],
         expectedRevision: UInt64
-    ) -> Bool {
-        guard model.revision == expectedRevision,
-              model.applyTextAndExceptions(text: text, exceptions: exceptions) else {
-            return false
+    ) -> ReplaceApplyStatus {
+        guard !model.isClosing, !syncIfReloaded(),
+              model.revision == expectedRevision,
+              model.lossless else {
+            return .staleRevision
         }
-        state.setSnapshot(model.snapshot)
+        guard !text.utf8.elementsEqual(model.text.utf8) || exceptions != model.exceptions else {
+            return .unchanged
+        }
+        let expectedGen = model.syncedLoadGeneration
+        guard model.applyTextAndExceptions(text: text, exceptions: exceptions),
+              commitSnapshotIfCurrent(expectedGen) else {
+            return .staleRevision
+        }
         updateChangeCount(.done)
-        return true
+        return .applied
     }
 
     @MainActor
@@ -305,23 +467,20 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
         text: String,
         exceptions: [EolException],
         expectedRevision: UInt64
-    ) -> Bool {
-        guard model.revision == expectedRevision,
-              model.applyTextAndExceptions(text: text, exceptions: exceptions) else {
-            return false
-        }
-        state.setSnapshot(model.snapshot)
-        updateChangeCount(.done)
-        return true
+    ) -> ReplaceApplyStatus {
+        applyReplaceAll(text: text, exceptions: exceptions, expectedRevision: expectedRevision)
     }
 
     @MainActor
     @discardableResult
     func updateEncoding(_ newEncoding: String) -> Bool {
-        guard model.setEncoding(newEncoding) else {
+        guard !model.isClosing, !syncIfReloaded() else {
             return false
         }
-        state.setSnapshot(model.snapshot)
+        let expectedGen = model.syncedLoadGeneration
+        guard model.setEncoding(newEncoding), commitSnapshotIfCurrent(expectedGen) else {
+            return false
+        }
         updateChangeCount(.done)
         return true
     }
@@ -329,10 +488,13 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     @MainActor
     @discardableResult
     func updateEol(_ newEol: String) -> Bool {
-        guard model.setEol(newEol) else {
+        guard !model.isClosing, !syncIfReloaded() else {
             return false
         }
-        state.setSnapshot(model.snapshot)
+        let expectedGen = model.syncedLoadGeneration
+        guard model.setEol(newEol), commitSnapshotIfCurrent(expectedGen) else {
+            return false
+        }
         updateChangeCount(.done)
         return true
     }
@@ -346,19 +508,27 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     @MainActor
     @discardableResult
     func convertToUtf8() -> Bool {
-        guard model.convertToUtf8PreservingEols() else {
+        guard !model.isClosing, !syncIfReloaded() else {
             return false
         }
-        state.setSnapshot(model.snapshot)
+        let expectedGen = model.syncedLoadGeneration
+        guard model.convertToUtf8PreservingEols(), commitSnapshotIfCurrent(expectedGen) else {
+            return false
+        }
         updateChangeCount(.done)
         return true
     }
 
     @MainActor
     func confirmLossyDecodeOverwriteToUtf8() {
+        guard !model.isClosing, !syncIfReloaded() else {
+            return
+        }
+        let expectedGen = model.syncedLoadGeneration
         model.confirmLossyDecodeOverwriteToUtf8()
-        state.setSnapshot(model.snapshot)
-        updateChangeCount(.done)
+        if commitSnapshotIfCurrent(expectedGen) {
+            updateChangeCount(.done)
+        }
     }
 
     @MainActor
@@ -399,6 +569,10 @@ final class TesseraBoundDocument: UIDocument, @unchecked Sendable {
         }
         let result = try TesseraCoreBridge.readBound(url: url)
         state.recordLoaded(result)
+        let ref = WeakDocumentRef(self)
+        Task { @MainActor in
+            ref.document?.syncFromState()
+        }
     }
 
     nonisolated override func contents(forType typeName: String) throws -> Any {

@@ -437,9 +437,50 @@ enum TesseraCoreBridge {
                 }
             }
         }
+        return try decodeTransformResult(jsonData, fallbackError: "Line transform failed.")
+    }
+
+    static func applyUtf16Edit(
+        text: String,
+        utf16Start: Int,
+        utf16Length: Int,
+        replacement: String,
+        eol: String = "LF",
+        exceptions: [EolException] = []
+    ) throws -> TransformResult {
+        guard utf16Start >= 0, utf16Length >= 0 else {
+            throw TesseraCoreError.coreFailure("Invalid negative UTF-16 edit range.")
+        }
+        let exceptionsJson = try encodeExceptionsJson(exceptions)
+        let jsonData: Data = try withUtf8Bytes(text) { textPtr, textLen in
+            try withUtf8Bytes(replacement) { repPtr, repLen in
+                try eol.withCString { cEol in
+                    try withOptionalCString(exceptionsJson) { cExc in
+                        let cJson = tessera_ios_apply_edit_json(
+                            textPtr,
+                            textLen,
+                            utf16Start,
+                            utf16Length,
+                            repPtr,
+                            repLen,
+                            cEol,
+                            cExc
+                        )
+                        return try takeOwnedJsonData(cJson)
+                    }
+                }
+            }
+        }
+        return try decodeTransformResult(jsonData, fallbackError: "Edit reconciliation failed.")
+    }
+
+    private static func decodeTransformResult(
+        _ jsonData: Data,
+        fallbackError: String
+    ) throws -> TransformResult {
         let response = try JSONDecoder().decode(TransformEnvelope.self, from: jsonData)
         guard response.ok, let updated = response.text else {
-            throw TesseraCoreError.coreFailure(response.error ?? "Line transform failed.")
+            throw TesseraCoreError.coreFailure(response.error ?? fallbackError)
         }
         let updatedExceptions = (response.exceptions ?? []).map {
             EolException(offset: $0.offset, eol: $0.eol)

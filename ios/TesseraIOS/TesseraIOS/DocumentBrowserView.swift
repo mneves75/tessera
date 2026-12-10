@@ -25,6 +25,7 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     private var pendingExportCompletion: (@MainActor () -> Void)?
     private var pendingExportTempURL: URL?
     private var queuedExternalURLs: [URL] = []
+    private var isOpeningDocument = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -35,23 +36,33 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
 
     @MainActor
     func openExternalURL(_ url: URL) {
-        if presentedViewController != nil {
-            if !queuedExternalURLs.contains(url) {
-                queuedExternalURLs.append(url)
-            }
+        if isOpeningDocument || presentedViewController != nil {
+            enqueueExternalURL(url)
             return
         }
+        isOpeningDocument = true
         revealDocument(at: url, importIfNeeded: true) { [weak self] revealedURL, error in
             let target = revealedURL ?? url
             let errorMessage = error?.localizedDescription
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if let errorMessage, revealedURL == nil {
-                    self.presentAlert(title: "Unable to Open Document", message: errorMessage)
+                    self.isOpeningDocument = false
+                    self.presentAlert(title: "Unable to Open Document", message: errorMessage) { [weak self] in
+                        self?.drainQueuedExternalURLs()
+                    }
                     return
                 }
+                self.isOpeningDocument = false
                 await self.presentDocument(at: target)
             }
+        }
+    }
+
+    @MainActor
+    private func enqueueExternalURL(_ url: URL) {
+        if !queuedExternalURLs.contains(url) {
+            queuedExternalURLs.append(url)
         }
     }
 
@@ -132,21 +143,23 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
 
     @MainActor
     private func presentDocument(at url: URL) async {
-        if presentedViewController != nil {
-            if !queuedExternalURLs.contains(url) {
-                queuedExternalURLs.append(url)
-            }
+        if isOpeningDocument || presentedViewController != nil {
+            enqueueExternalURL(url)
             return
         }
 
+        isOpeningDocument = true
         let document = TesseraBoundDocument(fileURL: url)
         let opened = await document.open()
         document.syncFromState()
+        isOpeningDocument = false
         guard opened else {
             presentAlert(
                 title: "Open Failed",
                 message: document.model.lastError ?? "Could not read \(url.lastPathComponent)."
-            )
+            ) { [weak self] in
+                self?.drainQueuedExternalURLs()
+            }
             return
         }
 
@@ -178,10 +191,16 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     @MainActor
     private func closeDocument(_ box: DocumentBox) async {
         let document = box.value
+        guard !document.model.isClosing else {
+            return
+        }
+        document.model.isClosing = true
+
         if document.hasUnsavedChanges && document.model.lossless {
             let saved = await box.value.save(to: document.fileURL, for: .forOverwriting)
             document.syncFromState()
             if !saved {
+                document.model.isClosing = false
                 if document.model.lastErrorWasLossy {
                     presentLossySaveRecovery(for: box)
                 } else {
@@ -194,6 +213,7 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         let closed = await box.value.close()
         document.syncFromState()
         guard closed else {
+            document.model.isClosing = false
             presentConflictRecovery(for: box)
             return
         }
@@ -340,11 +360,27 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     private func dismissEditorAndDrainQueue() {
         dismiss(animated: true) { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, !self.queuedExternalURLs.isEmpty else { return }
-                let nextURL = self.queuedExternalURLs.removeFirst()
-                self.openExternalURL(nextURL)
+                self?.drainQueuedExternalURLs()
             }
         }
+    }
+
+    @MainActor
+    private func drainQueuedExternalURLs() {
+        guard !isOpeningDocument, !queuedExternalURLs.isEmpty else {
+            return
+        }
+        if let presented = presentedViewController {
+            if presented.isBeingDismissed {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    self?.drainQueuedExternalURLs()
+                }
+            }
+            return
+        }
+        let nextURL = queuedExternalURLs.removeFirst()
+        openExternalURL(nextURL)
     }
 
     @MainActor
@@ -356,10 +392,16 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     }
 
     @MainActor
-    private func presentAlert(title: String, message: String) {
+    private func presentAlert(title: String, message: String, onDismiss: (@MainActor () -> Void)? = nil) {
         let presenter = presentedViewController ?? self
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+            if let onDismiss {
+                Task { @MainActor in
+                    onDismiss()
+                }
+            }
+        })
         presenter.present(alert, animated: true)
     }
 }

@@ -86,12 +86,13 @@ final class TesseraIOSTests: XCTestCase {
             eol: doc.model.eol,
             exceptions: doc.model.exceptions
         )
-        XCTAssertTrue(
+        XCTAssertEqual(
             doc.applyReplaceAll(
                 text: replaced.text,
                 exceptions: replaced.exceptions,
                 expectedRevision: startRevision
-            )
+            ),
+            .applied
         )
 
         let snapshot = try doc.contents(forType: "public.plain-text")
@@ -111,12 +112,13 @@ final class TesseraIOSTests: XCTestCase {
         ))
         let staleRevision = doc.model.revision
         XCTAssertTrue(doc.updateText("user edit happened\n"))
-        XCTAssertFalse(
+        XCTAssertEqual(
             doc.applyReplaceAll(
                 text: "stale replace\n",
                 exceptions: [],
                 expectedRevision: staleRevision
-            )
+            ),
+            .staleRevision
         )
         XCTAssertEqual(doc.model.text, "user edit happened\n")
     }
@@ -141,12 +143,13 @@ final class TesseraIOSTests: XCTestCase {
             eol: doc.model.eol,
             exceptions: doc.model.exceptions
         )
-        XCTAssertTrue(
+        XCTAssertEqual(
             doc.applyLineTransform(
                 text: transformed.text,
                 exceptions: transformed.exceptions,
                 expectedRevision: rev
-            )
+            ),
+            .applied
         )
 
         let snapshot = try doc.contents(forType: "public.plain-text")
@@ -398,6 +401,120 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertEqual(
             TesseraCoreBridge.formatPickerEncodings(including: "Windows-1252").count,
             TesseraCoreBridge.supportedEncodings.count
+        )
+    }
+
+    @MainActor
+    func testReloadRefreshesCachedModelAndBlocksStaleOverwrite() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("reload.txt")
+        try Data("first\n".utf8).write(to: fileURL)
+
+        let doc = TesseraBoundDocument(fileURL: fileURL)
+        try doc.read(from: fileURL)
+        await Task.yield()
+        XCTAssertEqual(doc.model.text, "first\n")
+
+        try Data("reloaded\n".utf8).write(to: fileURL)
+        try doc.read(from: fileURL)
+        // Before the dispatched main-actor sync finishes, stale generation must refuse mutating state.
+        XCTAssertFalse(doc.updateText("stale overwrite\n"))
+        XCTAssertEqual(doc.model.text, "reloaded\n")
+    }
+
+    @MainActor
+    func testAdjacentMixedBreaksExactRangeDeletion() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("adjacent-eol.txt")
+        try Data("a\n\rb".utf8).write(to: fileURL)
+
+        let doc = TesseraBoundDocument(fileURL: fileURL)
+        try doc.read(from: fileURL)
+        doc.syncFromState()
+        XCTAssertEqual(doc.model.text, "a\n\nb")
+        XCTAssertEqual(doc.model.eol, "LF")
+
+        XCTAssertTrue(doc.applyUtf16Edit(location: 1, length: 1, replacement: ""))
+        XCTAssertEqual(doc.model.text, "a\nb")
+        let snapshot = try doc.contents(forType: "public.plain-text")
+        try doc.writeContents(snapshot, andAttributes: nil, safelyTo: fileURL, for: .forOverwriting)
+        XCTAssertEqual(try Data(contentsOf: fileURL), Data("a\rb".utf8))
+    }
+
+    @MainActor
+    func testPastedCrlfIsNormalizedWithoutRawCrEnteringModel() throws {
+        let doc = TesseraBoundDocument(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("paste.txt"))
+        doc.applyDecoded(DecodedDocument(
+            text: "a\nb",
+            encoding: "UTF-8",
+            eol: "LF",
+            exceptions: [],
+            lossless: true
+        ))
+        XCTAssertTrue(doc.applyUtf16Edit(location: 1, length: 1, replacement: "x\r\ny\rz"))
+        XCTAssertEqual(doc.model.text, "ax\ny\nzb")
+        XCTAssertFalse(doc.model.text.contains("\r"))
+
+        XCTAssertTrue(doc.updateText("one\r\ntwo\rthree"))
+        XCTAssertEqual(doc.model.text, "one\ntwo\nthree")
+        XCTAssertFalse(doc.model.text.contains("\r"))
+    }
+
+    @MainActor
+    func testNoOpReplaceAllReturnsUnchangedAndClosingRejectsEdits() throws {
+        let doc = TesseraBoundDocument(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("noop.txt"))
+        doc.applyDecoded(DecodedDocument(
+            text: "alpha\n",
+            encoding: "UTF-8",
+            eol: "LF",
+            exceptions: [],
+            lossless: true
+        ))
+        let rev = doc.model.revision
+        let result = try TesseraCoreBridge.regexReplaceAll(
+            text: doc.model.text,
+            pattern: "alpha",
+            replacement: "$0",
+            matchCase: true,
+            dotMatchesNewline: false,
+            eol: doc.model.eol,
+            exceptions: doc.model.exceptions
+        )
+        XCTAssertEqual(result.count, 1)
+        XCTAssertEqual(
+            doc.applyReplaceAll(text: result.text, exceptions: result.exceptions, expectedRevision: rev),
+            .unchanged
+        )
+
+        doc.model.isClosing = true
+        XCTAssertFalse(doc.updateText("blocked\n"))
+        XCTAssertFalse(doc.applyUtf16Edit(location: 0, length: 1, replacement: "X"))
+        XCTAssertFalse(doc.updateEncoding("Windows-1252"))
+        XCTAssertEqual(
+            doc.applyReplaceAll(text: "blocked\n", exceptions: [], expectedRevision: rev),
+            .staleRevision
+        )
+    }
+
+    func testRegexReplaceAllOutputBudgetRefusesPathologicalExpansion() {
+        let input = String(repeating: "a", count: 5_000)
+        let growth = String(repeating: "x", count: 10_000)
+        XCTAssertThrowsError(
+            try TesseraCoreBridge.regexReplaceAll(
+                text: input,
+                pattern: "a",
+                replacement: growth,
+                matchCase: true,
+                dotMatchesNewline: false,
+                eol: "LF",
+                exceptions: []
+            )
         )
     }
 }
