@@ -11,6 +11,6 @@ Baseline commit: `10b9ee5d` (`v1.0.0-beta.4`, Zed `v1.31.0`, Rust `1.100.0`)
 - [x] Phase 3: Formal verification (`everystate 0.4.1`, **106/106** checks: `install-proxy`, `find-session`, `preview-sync`, `docs/formal/FINDINGS-v12.md`)
 - [x] Phase 4: 28-point defensive security audit & fixes (`docs/security/audit-28-checklist.md`, `install.rs` `is_global_ip`/userinfo/`443` enforcement, `link.rs` + `parse.rs` tests)
 - [x] Phase 5: Complexity (`cccc`) refactoring (`21045 -> 20837`, 6 top functions split), `proptest` on `is_global_ip` (`0.0.0.0/8` fixed) + `url::find`, `mneves-prune-tests` audit (`0` redundant tests removed)
-- [ ] Phase 6: Speed up `build.sh`, `init.sh`, and `.github/workflows/ci.yml`
+- [x] Phase 6: Sped up `init.sh --app` (removed duplicate thin-LTO `tessera` compile, `INIT_OTHER_JOBS=4`), updated `tests/scripts_test.py` (15/15), and split `.github/workflows/ci.yml` (`formal-and-apple` concurrent with `vendor-and-formal`)
 - [ ] Phase 7: Native SwiftUI iOS/iPadOS version (`crates/tessera_ios_core` + `ios/TesseraIOS`) + Simulator screenshots
 - [ ] Phase 8: Bump `1.0.0-beta.5`, docs, `./init.sh --app --formal --advisories`, independent review, `mneves-security` gate, merge/tag, cleanup, Relatório Feynman + `relembra` + OpenBot

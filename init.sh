@@ -162,13 +162,16 @@ lane_build() {
 	check test-build     "${cargo[@]}" test --locked --workspace --no-run
 }
 run_release_checks() {
-	# build.sh's package set, so --app finds every release artifact already built.
+	# Under --app, ./build.sh runs the single thin-LTO release build (with FrontDocumentIntents
+	# linked) into $release_target_dir, then perf-probe-off verifies that binary directly.
 	# Run under nice -n 15 and capped jobs so concurrent `test` (timing-sensitive tests) isn't CPU-starved.
 	local release_jobs="${INIT_RELEASE_JOBS:-4}"
-	check release-build  env CARGO_TARGET_DIR="$release_target_dir" CARGO_BUILD_JOBS="$release_jobs" nice -n 15 "${cargo[@]}" build --locked --release -p tessera -p tessera_cli -p shortcuts_text
-	check perf-probe-off perf_probe_off "$release_target_dir"
 	if (( with_app )); then
-		check app        env CARGO_TARGET_DIR="$release_target_dir" CARGO_BUILD_JOBS="$release_jobs" nice -n 15 ./build.sh
+		check app            env CARGO_TARGET_DIR="$release_target_dir" CARGO_BUILD_JOBS="$release_jobs" nice -n 15 ./build.sh
+		check perf-probe-off perf_probe_off "$release_target_dir"
+	else
+		check release-build  env CARGO_TARGET_DIR="$release_target_dir" CARGO_BUILD_JOBS="$release_jobs" nice -n 15 "${cargo[@]}" build --locked --release -p tessera -p tessera_cli -p shortcuts_text
+		check perf-probe-off perf_probe_off "$release_target_dir"
 	fi
 }
 lane_run() {
@@ -218,7 +221,7 @@ lane_other() {
 	export GIT_OPTIONAL_LOCKS
 	local other_dir="${lane_results:-}.d"
 	local -a other_pids=() other_files=()
-	local other_seq=0 other_jobs="${INIT_OTHER_JOBS:-3}" sem_fd=""
+	local other_seq=0 other_jobs="${INIT_OTHER_JOBS:-4}" sem_fd=""
 	if (( ! print_plan )); then
 		[[ "$other_jobs" == <-> && "$other_jobs" -ge 1 && "$other_jobs" -le 16 ]] || {
 			print -u2 "init.sh: invalid INIT_OTHER_JOBS: $other_jobs (expected 1..16)"

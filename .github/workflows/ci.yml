@@ -51,8 +51,8 @@ jobs:
           cargo clippy --locked -p safe_save -p pi_rpc -p npp_core -p npp_regex -p uchardet -p lexilla -p run_workspace -p notes_core -p plugin_rpc -p shortcuts_text --all-targets -- -D warnings
           cargo test --locked -p safe_save -p pi_rpc -p npp_core -p npp_regex -p uchardet -p lexilla -p run_workspace -p notes_core -p plugin_rpc -p shortcuts_text
 
-  vendor-and-formal:
-    name: Vendored Zed, formal models & ACP refusals (macOS)
+  formal-and-apple:
+    name: Formal TLA+ & Apple extensions (macOS)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,16 +60,6 @@ jobs:
           persist-credentials: false
       - name: Run Apple extension tests
         run: tools/apple_tests.sh
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: macos-tessera
-      - name: Verify vendored Zed patches
-        run: |
-          cargo fetch --locked
-          python3 -I tools/vendor_zed.py --check
-          python3 -I tools/vendor_zed_test.py
       - name: Cache everystate
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -80,6 +70,24 @@ jobs:
           bin="$PWD/.scratch/tools/node_modules/everystate/native/darwin-arm64/everystate"
           [ -x "$bin" ] || npm install --ignore-scripts --prefix .scratch/tools everystate@0.4.1
           EVERYSTATE="$bin" docs/formal/check.sh
+
+  vendor-and-formal:
+    name: Vendored Zed & ACP refusals (macOS)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: macos-tessera
+      - name: Verify vendored Zed patches
+        run: |
+          cargo fetch --locked
+          python3 -I tools/vendor_zed.py --check
+          python3 -I tools/vendor_zed_test.py
       - name: Check workspace clippy & ACP refusals
         run: |
           cargo clippy --locked --workspace --all-targets -- -D warnings

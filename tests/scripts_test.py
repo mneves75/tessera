@@ -569,15 +569,31 @@ mv() {
                 cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
             )
             self.assertEqual(plan.returncode, 0, plan.stderr)
-            lines = {
+            app_lines = {
                 line.split()[0]: line
                 for line in plan.stdout.splitlines()
                 if not line.startswith(("results ", "env "))
             }
-            for name in ("release-build", "app"):
-                self.assertIn(name, lines, plan.stdout)
-                self.assertIn("CARGO_BUILD_JOBS=3", lines[name])
-                self.assertIn("nice -n 15", lines[name])
+            self.assertNotIn("release-build", app_lines, plan.stdout)
+            self.assertIn("app", app_lines, plan.stdout)
+            self.assertIn("perf-probe-off", app_lines, plan.stdout)
+            self.assertIn("CARGO_BUILD_JOBS=3", app_lines["app"])
+            self.assertIn("nice -n 15", app_lines["app"])
+
+            base_plan = subprocess.run(
+                ["/bin/zsh", str(REPO / "init.sh"), "--print-plan"],
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(base_plan.returncode, 0, base_plan.stderr)
+            base_lines = {
+                line.split()[0]: line
+                for line in base_plan.stdout.splitlines()
+                if not line.startswith(("results ", "env "))
+            }
+            self.assertIn("release-build", base_lines, base_plan.stdout)
+            self.assertNotIn("app", base_lines, base_plan.stdout)
+            self.assertIn("CARGO_BUILD_JOBS=3", base_lines["release-build"])
+            self.assertIn("nice -n 15", base_lines["release-build"])
 
 
 if __name__ == "__main__":
