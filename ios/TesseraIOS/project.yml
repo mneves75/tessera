@@ -18,7 +18,7 @@ settings:
     DEAD_CODE_STRIPPING: YES
     ENABLE_STRICT_OBJC_MSGSEND: YES
     MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "5"
+    CURRENT_PROJECT_VERSION: "6"
     CODE_SIGNING_ALLOWED: NO
     HEADER_SEARCH_PATHS:
       - $(SRCROOT)/../../crates/tessera_ios_core/include
@@ -28,8 +28,14 @@ targets:
     platform: iOS
     sources:
       - path: TesseraIOS
+        excludes:
+          - AppIcon.icon
+      - path: TesseraIOS/AppIcon.icon
+        buildPhase: resources
     settings:
       base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         PRODUCT_BUNDLE_IDENTIFIER: com.tessera.ios
         INFOPLIST_FILE: TesseraIOS/Info.plist
         GENERATE_INFOPLIST_FILE: NO

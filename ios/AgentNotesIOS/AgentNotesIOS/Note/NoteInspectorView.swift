@@ -1,0 +1,262 @@
+import SwiftUI
+
+struct NoteInspectorView: View {
+    let model: NoteEditorModel
+    @Bindable var library: LibraryModel
+    let onNavigate: (String) -> Void
+    let onClose: () -> Void
+
+    @State private var pendingRestore: VersionEntry?
+    @State private var showRestoreConfirmation = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                statsSection
+                if !model.secrets.isEmpty {
+                    secretsSection
+                }
+                linksSection
+                backlinksSection
+                outlineSection
+                versionsSection
+                vaultSection
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(AgentNotesTheme.surface)
+            .navigationTitle("Inspetor")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fechar", action: onClose)
+                }
+            }
+            .confirmationDialog(
+                "Restaurar esta versão?",
+                isPresented: $showRestoreConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Restaurar") {
+                    restorePendingVersion()
+                }
+                Button("Cancelar", role: .cancel) {
+                    pendingRestore = nil
+                }
+            } message: {
+                Text("O conteúdo atual será substituído pela versão escolhida e uma nova versão será gravada.")
+            }
+        }
+    }
+
+    // MARK: - Sections
+
+    @ViewBuilder
+    private var statsSection: some View {
+        Section("Estatísticas") {
+            if let stats = model.stats {
+                LabeledContent("Palavras", value: "\(stats.words)")
+                LabeledContent("Caracteres", value: "\(stats.chars)")
+                LabeledContent("Linhas", value: "\(stats.lines)")
+                LabeledContent("Leitura", value: "\(stats.readingMinutes) min")
+            } else {
+                ProgressView()
+            }
+        }
+    }
+
+    private var secretsSection: some View {
+        Section {
+            ForEach(model.secrets, id: \.self) { finding in
+                HStack {
+                    Image(systemName: "lock.shield")
+                        .foregroundStyle(AgentNotesTheme.ochre)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(finding.label)
+                            .font(.subheadline.weight(.medium))
+                        Text("Linha \(finding.line) · \(finding.kind)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Button(
+                model.excluded ? "Reincluir nos agentes" : "Excluir dos agentes",
+                systemImage: model.excluded ? "person.badge.plus" : "person.badge.minus"
+            ) {
+                Task {
+                    try? await model.toggleExclusion()
+                    await library.refresh()
+                }
+            }
+        } header: {
+            Label("Segredos", systemImage: "exclamationmark.shield")
+        } footer: {
+            Text("Valores nunca são exibidos. A detecção é local e não chama a rede.")
+        }
+    }
+
+    private var linksSection: some View {
+        Section("Links de saída") {
+            if model.links.isEmpty {
+                Text("Nenhum link [[…]] nesta nota.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(model.links, id: \.self) { link in
+                    if let destination = link.resolvedPath {
+                        Button {
+                            onNavigate(destination)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "link")
+                                    .foregroundStyle(AgentNotesTheme.accent)
+                                Text(link.display)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        HStack(spacing: 8) {
+                            Image(systemName: "link.badge.plus")
+                                .foregroundStyle(.secondary)
+                            Text(link.display)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                            Text("sem nota")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var backlinksSection: some View {
+        Section("Backlinks") {
+            if model.backlinks.isEmpty {
+                Text("Nenhuma outra nota aponta para esta.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(model.backlinks, id: \.path) { backlink in
+                    Button {
+                        onNavigate(backlink.path)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.turn.down.left")
+                                .foregroundStyle(AgentNotesTheme.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(backlink.title)
+                                    .font(.subheadline)
+                                    .lineLimit(1)
+                                Text(backlink.folder.isEmpty ? "Raiz do cofre" : backlink.folder)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var outlineSection: some View {
+        Section("Estrutura") {
+            if model.headings.isEmpty {
+                Text("Nenhum título Markdown.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(model.headings, id: \.self) { heading in
+                    HStack(spacing: 8) {
+                        Text(String(repeating: "#", count: Int(heading.level)))
+                            .font(.caption.monospaced())
+                            .foregroundStyle(AgentNotesTheme.accent)
+                            .frame(width: 34, alignment: .leading)
+                        Text(heading.text)
+                            .font(heading.level == 1 ? .subheadline.weight(.semibold) : .subheadline)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text("L\(heading.line)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.leading, CGFloat(max(0, Int(heading.level) - 1)) * 6)
+                }
+            }
+        }
+    }
+
+    private var versionsSection: some View {
+        Section {
+            if model.versions.isEmpty {
+                Text("Nenhuma versão gravada ainda.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(model.versions) { version in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(version.savedDate, format: .dateTime.day().month(.abbreviated).hour().minute())
+                                .font(.subheadline)
+                            Text(
+                                ByteCountFormatter.string(
+                                    fromByteCount: Int64(version.bytes),
+                                    countStyle: .file
+                                )
+                            )
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        Button("Restaurar") {
+                            pendingRestore = version
+                            showRestoreConfirmation = true
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+            }
+            Button("Atualizar versões", systemImage: "arrow.clockwise") {
+                Task { await model.loadVersions() }
+            }
+            .font(.footnote)
+        } header: {
+            Text("Versões")
+        } footer: {
+            Text("As versões ficam fora do cofre sincronizado e são gravadas ao salvar.")
+        }
+    }
+
+    private var vaultSection: some View {
+        Section("Cofre") {
+            LabeledContent("Pasta", value: model.displayFolder)
+            LabeledContent("Caminho", value: model.path)
+            LabeledContent("Fixada", value: model.pinned ? "Sim" : "Não")
+            LabeledContent("Agentes", value: model.excluded ? "Excluída" : "Permitida")
+            LabeledContent("Salvamento", value: "safe_save atômico")
+        }
+    }
+
+    private func restorePendingVersion() {
+        guard let pendingRestore else { return }
+        self.pendingRestore = nil
+        Task {
+            await model.restore(pendingRestore)
+        }
+    }
+}

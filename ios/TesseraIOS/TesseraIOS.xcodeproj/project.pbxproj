@@ -7,12 +7,21 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		01421D020CF62E567750631D /* InlineFindBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50BDC4C136205A4270285CA /* InlineFindBar.swift */; };
+		0AA8A3CD489DDD698442FAFF /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 85E714B47370818BC38CB02D /* AppIcon.icon */; };
 		11C3ED8D97898AA70BD3BE60 /* TesseraCoreBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A79F4689D1F2E0789D52F1FA /* TesseraCoreBridge.swift */; };
 		24785604329507B961CE8AA5 /* TesseraIOSTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 833E8DB62E72141CFE9B1974 /* TesseraIOSTests.swift */; };
-		740E1DB616A185068673D7C2 /* DocumentBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6452FC3E2A6809EE16A1BB4 /* DocumentBrowserView.swift */; };
+		5A0F43BDE2DBCB5666AD3A20 /* TesseraTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A51FAB32BAA8CC9D425A70B /* TesseraTextView.swift */; };
+		6BE302D63E6816984476C712 /* FindMatchesSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59CAC758E5C99AFF6C88170D /* FindMatchesSheet.swift */; };
 		91789DDEBD48B70E0F245E5E /* TesseraIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64B5771F3D153DC05AF18CD1 /* TesseraIOSApp.swift */; };
+		9800DCBF51E9F6736051FF17 /* DocumentBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D1B47003B13846231ECCC4B /* DocumentBrowserView.swift */; };
+		9CA6DADD1E379D57EF8BEBC5 /* DocumentInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA68C878A24559988FE082AE /* DocumentInspectorView.swift */; };
 		9F1B8C50E9A1A08077FC5099 /* TesseraBoundDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A8870B059B7A9D3ED45582A /* TesseraBoundDocument.swift */; };
-		D2501A4694E1DBBBBF1603CB /* EditorScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D16E8EBDC50BF7219636B7A /* EditorScreen.swift */; };
+		BBC72178D1EF33FDEAA62DBE /* EditorScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1ECE0E8A3A1EBD436E3022FD /* EditorScreen.swift */; };
+		DD8E8433C09F8F660BBE55BF /* TesseraTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1CBD71FD0B2251AB321EA0D /* TesseraTheme.swift */; };
+		DFACCAA4B89FA076EFBBAAE8 /* EditorStatusBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6616813FB11531412703C81B /* EditorStatusBar.swift */; };
+		F44799D1AEAE4357AD49301B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2B567325196531DA4B9D42D0 /* Assets.xcassets */; };
+		FE079B9D31C3A109131B94F3 /* EditorBanners.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1994E96FC4452B7F386621F6 /* EditorBanners.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -27,28 +36,53 @@
 
 /* Begin PBXFileReference section */
 		08FE812DAE23879190B97D0B /* TesseraIOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = TesseraIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		0D16E8EBDC50BF7219636B7A /* EditorScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorScreen.swift; sourceTree = "<group>"; };
+		1994E96FC4452B7F386621F6 /* EditorBanners.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorBanners.swift; sourceTree = "<group>"; };
+		1ECE0E8A3A1EBD436E3022FD /* EditorScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorScreen.swift; sourceTree = "<group>"; };
+		2B567325196531DA4B9D42D0 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		448ABDBDFB5BFB4E7F3296BD /* TesseraIOSTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = TesseraIOSTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		4D1B47003B13846231ECCC4B /* DocumentBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentBrowserView.swift; sourceTree = "<group>"; };
 		4F43D040448479EF1D85DDB8 /* TesseraBridgingHeader.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TesseraBridgingHeader.h; sourceTree = "<group>"; };
 		57A48E3610FBF7905F4A70E5 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		59CAC758E5C99AFF6C88170D /* FindMatchesSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FindMatchesSheet.swift; sourceTree = "<group>"; };
+		5A51FAB32BAA8CC9D425A70B /* TesseraTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TesseraTextView.swift; sourceTree = "<group>"; };
 		64B5771F3D153DC05AF18CD1 /* TesseraIOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TesseraIOSApp.swift; sourceTree = "<group>"; };
+		6616813FB11531412703C81B /* EditorStatusBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorStatusBar.swift; sourceTree = "<group>"; };
 		833E8DB62E72141CFE9B1974 /* TesseraIOSTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TesseraIOSTests.swift; sourceTree = "<group>"; };
+		85E714B47370818BC38CB02D /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		8A8870B059B7A9D3ED45582A /* TesseraBoundDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TesseraBoundDocument.swift; sourceTree = "<group>"; };
+		A1CBD71FD0B2251AB321EA0D /* TesseraTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TesseraTheme.swift; sourceTree = "<group>"; };
 		A79F4689D1F2E0789D52F1FA /* TesseraCoreBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TesseraCoreBridge.swift; sourceTree = "<group>"; };
-		C6452FC3E2A6809EE16A1BB4 /* DocumentBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentBrowserView.swift; sourceTree = "<group>"; };
+		BA68C878A24559988FE082AE /* DocumentInspectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentInspectorView.swift; sourceTree = "<group>"; };
+		C50BDC4C136205A4270285CA /* InlineFindBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InlineFindBar.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
+		2808FF8D1DF0D9B7CEC83579 /* Editor */ = {
+			isa = PBXGroup;
+			children = (
+				1994E96FC4452B7F386621F6 /* EditorBanners.swift */,
+				1ECE0E8A3A1EBD436E3022FD /* EditorScreen.swift */,
+				6616813FB11531412703C81B /* EditorStatusBar.swift */,
+				5A51FAB32BAA8CC9D425A70B /* TesseraTextView.swift */,
+			);
+			path = Editor;
+			sourceTree = "<group>";
+		};
 		523505B791A4257201035EC3 /* TesseraIOS */ = {
 			isa = PBXGroup;
 			children = (
-				C6452FC3E2A6809EE16A1BB4 /* DocumentBrowserView.swift */,
-				0D16E8EBDC50BF7219636B7A /* EditorScreen.swift */,
+				85E714B47370818BC38CB02D /* AppIcon.icon */,
+				2B567325196531DA4B9D42D0 /* Assets.xcassets */,
 				57A48E3610FBF7905F4A70E5 /* Info.plist */,
 				8A8870B059B7A9D3ED45582A /* TesseraBoundDocument.swift */,
 				4F43D040448479EF1D85DDB8 /* TesseraBridgingHeader.h */,
 				A79F4689D1F2E0789D52F1FA /* TesseraCoreBridge.swift */,
 				64B5771F3D153DC05AF18CD1 /* TesseraIOSApp.swift */,
+				E1EBCB14EB97298027F61718 /* Browser */,
+				7B6F64AB9A8AF8156F1C8630 /* DesignSystem */,
+				2808FF8D1DF0D9B7CEC83579 /* Editor */,
+				68991AAE9F0910EEEB1FF595 /* FindReplace */,
+				CB8852A34AF350C5210A4D9B /* Inspector */,
 			);
 			path = TesseraIOS;
 			sourceTree = "<group>";
@@ -71,12 +105,45 @@
 			);
 			sourceTree = "<group>";
 		};
+		68991AAE9F0910EEEB1FF595 /* FindReplace */ = {
+			isa = PBXGroup;
+			children = (
+				59CAC758E5C99AFF6C88170D /* FindMatchesSheet.swift */,
+				C50BDC4C136205A4270285CA /* InlineFindBar.swift */,
+			);
+			path = FindReplace;
+			sourceTree = "<group>";
+		};
+		7B6F64AB9A8AF8156F1C8630 /* DesignSystem */ = {
+			isa = PBXGroup;
+			children = (
+				A1CBD71FD0B2251AB321EA0D /* TesseraTheme.swift */,
+			);
+			path = DesignSystem;
+			sourceTree = "<group>";
+		};
+		CB8852A34AF350C5210A4D9B /* Inspector */ = {
+			isa = PBXGroup;
+			children = (
+				BA68C878A24559988FE082AE /* DocumentInspectorView.swift */,
+			);
+			path = Inspector;
+			sourceTree = "<group>";
+		};
 		D91D2F9881E495829B741BAC /* TesseraIOSTests */ = {
 			isa = PBXGroup;
 			children = (
 				833E8DB62E72141CFE9B1974 /* TesseraIOSTests.swift */,
 			);
 			path = TesseraIOSTests;
+			sourceTree = "<group>";
+		};
+		E1EBCB14EB97298027F61718 /* Browser */ = {
+			isa = PBXGroup;
+			children = (
+				4D1B47003B13846231ECCC4B /* DocumentBrowserView.swift */,
+			);
+			path = Browser;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -105,6 +172,7 @@
 			buildConfigurationList = 72EEE1FACDA9EC5CDC14AEB4 /* Build configuration list for PBXNativeTarget "TesseraIOS" */;
 			buildPhases = (
 				2A835DED1D833C5ECF51C176 /* Sources */,
+				6EBE118EC32596ABA20F17CD /* Resources */,
 			);
 			buildRules = (
 			);
@@ -148,16 +216,35 @@
 		};
 /* End PBXProject section */
 
+/* Begin PBXResourcesBuildPhase section */
+		6EBE118EC32596ABA20F17CD /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0AA8A3CD489DDD698442FAFF /* AppIcon.icon in Resources */,
+				F44799D1AEAE4357AD49301B /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		2A835DED1D833C5ECF51C176 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				740E1DB616A185068673D7C2 /* DocumentBrowserView.swift in Sources */,
-				D2501A4694E1DBBBBF1603CB /* EditorScreen.swift in Sources */,
+				9800DCBF51E9F6736051FF17 /* DocumentBrowserView.swift in Sources */,
+				9CA6DADD1E379D57EF8BEBC5 /* DocumentInspectorView.swift in Sources */,
+				FE079B9D31C3A109131B94F3 /* EditorBanners.swift in Sources */,
+				BBC72178D1EF33FDEAA62DBE /* EditorScreen.swift in Sources */,
+				DFACCAA4B89FA076EFBBAAE8 /* EditorStatusBar.swift in Sources */,
+				6BE302D63E6816984476C712 /* FindMatchesSheet.swift in Sources */,
+				01421D020CF62E567750631D /* InlineFindBar.swift in Sources */,
 				9F1B8C50E9A1A08077FC5099 /* TesseraBoundDocument.swift in Sources */,
 				11C3ED8D97898AA70BD3BE60 /* TesseraCoreBridge.swift in Sources */,
 				91789DDEBD48B70E0F245E5E /* TesseraIOSApp.swift in Sources */,
+				5A0F43BDE2DBCB5666AD3A20 /* TesseraTextView.swift in Sources */,
+				DD8E8433C09F8F660BBE55BF /* TesseraTheme.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -219,7 +306,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGNING_ALLOWED = NO;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -253,6 +340,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -288,6 +376,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -358,7 +447,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGNING_ALLOWED = NO;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

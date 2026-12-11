@@ -1,0 +1,384 @@
+import Foundation
+import XCTest
+
+@testable import AgentNotesIOS
+
+final class AgentNotesIOSTests: XCTestCase {
+    private var scratch: URL!
+
+    override func setUpWithError() throws {
+        #if targetEnvironment(simulator)
+        // CoreSimulator leaves `Devices/<UDID>/data` group-writable, which safe_save's ancestor
+        // guard rightly refuses for `.agentnotes`; a device container's ancestors are clean, and
+        // the sticky `/private/tmp` passes the same guard.
+        let base = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+        #else
+        let base = FileManager.default.temporaryDirectory
+        #endif
+        scratch = base
+            .appendingPathComponent("agentnotes-ios-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        if let scratch {
+            try? FileManager.default.removeItem(at: scratch)
+        }
+    }
+
+    private var vaultURL: URL {
+        scratch.appendingPathComponent("vault", isDirectory: true)
+    }
+
+    private var vaultPath: String {
+        vaultURL.path(percentEncoded: false)
+    }
+
+    private var versionsPath: String {
+        scratch.appendingPathComponent("versions", isDirectory: true).path(percentEncoded: false)
+    }
+
+    // MARK: - Vault
+
+    func testSeedScanAndAccentInsensitiveSearch() throws {
+        let seed = try AgentNotesBridge.seedWelcome(vaultPath: vaultPath)
+        XCTAssertTrue(seed.ok)
+        XCTAssertEqual(seed.createdNotes, 3)
+
+        let secondSeed = try AgentNotesBridge.seedWelcome(vaultPath: vaultPath)
+        XCTAssertEqual(secondSeed.createdNotes, 0)
+
+        // Search covers bodies too, so each query names a word only one seed note holds.
+        let privacidade = try AgentNotesBridge.scan(
+            vaultPath: vaultPath,
+            query: "privacidade",
+            folder: ""
+        )
+        XCTAssertEqual(privacidade.notes.map(\.path), ["Projetos/Arquitetura Local.md"])
+        XCTAssertFalse(privacidade.notes[0].snippet.isEmpty)
+
+        // "edicao" without accents finds "Edição".
+        let edicao = try AgentNotesBridge.scan(vaultPath: vaultPath, query: "edicao", folder: "")
+        XCTAssertEqual(edicao.notes.map(\.title), ["Atalhos e Markdown"])
+
+        let scoped = try AgentNotesBridge.scan(
+            vaultPath: vaultPath,
+            query: "",
+            folder: "Projetos"
+        )
+        XCTAssertEqual(scoped.notes.map(\.path), ["Projetos/Arquitetura Local.md"])
+
+        let all = try AgentNotesBridge.scan(vaultPath: vaultPath, query: "", folder: "")
+        XCTAssertEqual(all.notes.count, 3)
+        XCTAssertEqual(all.notes.first?.path, "Boas-vindas.md")
+        XCTAssertTrue(all.notes.first?.pinned == true)
+        XCTAssertTrue(all.folders.contains { $0.path == "Projetos" && $0.count == 1 })
+    }
+
+    func testCreateFolderAppearsEvenWhenEmpty() throws {
+        _ = try AgentNotesBridge.createFolder(vaultPath: vaultPath, relFolder: "Pesquisa")
+        let scan = try AgentNotesBridge.scan(vaultPath: vaultPath, query: "", folder: "")
+        XCTAssertTrue(scan.folders.contains { $0.path == "Pesquisa" && $0.count == 0 })
+    }
+
+    // MARK: - Notes
+
+    func testCreateReadSaveAndVersionRoundTrip() throws {
+        _ = try AgentNotesBridge.seedWelcome(vaultPath: vaultPath)
+        let created = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "Projetos",
+            title: "Reunião Semanal",
+            initialText: ""
+        )
+        XCTAssertEqual(created.path, "Projetos/Reunião Semanal.md")
+        XCTAssertEqual(created.title, "Reunião Semanal")
+
+        var binding: OpaquePointer?
+        defer { AgentNotesBridge.freeBinding(&binding) }
+
+        let note = try AgentNotesBridge.read(
+            vaultPath: vaultPath,
+            relPath: created.path,
+            binding: &binding
+        )
+        XCTAssertNotNil(binding)
+        XCTAssertEqual(note.text, "# Reunião Semanal\n\n")
+        XCTAssertGreaterThan(note.stats.words, 0)
+        XCTAssertGreaterThanOrEqual(note.stats.lines, 1)
+
+        let body = "# Reunião Semanal\n\n- pauta\n- decisões\n"
+        let saved = try AgentNotesBridge.save(
+            vaultPath: vaultPath,
+            versionsPath: versionsPath,
+            relPath: created.path,
+            binding: &binding,
+            text: body
+        )
+        XCTAssertTrue(saved.versionRecorded)
+        XCTAssertEqual(saved.savedBytes, body.utf8.count)
+        XCTAssertGreaterThanOrEqual(saved.stats.words, 4)
+
+        let versions = try AgentNotesBridge.listVersions(
+            versionsPath: versionsPath,
+            relPath: created.path
+        )
+        XCTAssertFalse(versions.versions.isEmpty)
+        let restored = try AgentNotesBridge.readVersion(
+            versionsPath: versionsPath,
+            versionPath: versions.versions[0].path
+        )
+        XCTAssertEqual(restored.text, body)
+    }
+
+    func testExternalChangeIsReportedAsConflict() throws {
+        let created = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "",
+            title: "Conflito",
+            initialText: "original\n"
+        )
+
+        var binding: OpaquePointer?
+        defer { AgentNotesBridge.freeBinding(&binding) }
+
+        _ = try AgentNotesBridge.read(
+            vaultPath: vaultPath,
+            relPath: created.path,
+            binding: &binding
+        )
+
+        try Data("externo\n".utf8).write(
+            to: vaultURL.appendingPathComponent(created.path)
+        )
+
+        XCTAssertThrowsError(
+            try AgentNotesBridge.save(
+                vaultPath: vaultPath,
+                versionsPath: "",
+                relPath: created.path,
+                binding: &binding,
+                text: "minha versão\n"
+            )
+        ) { error in
+            guard let notesError = error as? AgentNotesError, notesError.isConflict else {
+                return XCTFail("esperava conflito, recebeu \(error)")
+            }
+        }
+
+        AgentNotesBridge.freeBinding(&binding)
+        let reloaded = try AgentNotesBridge.read(
+            vaultPath: vaultPath,
+            relPath: created.path,
+            binding: &binding
+        )
+        XCTAssertEqual(reloaded.text, "externo\n")
+    }
+
+    func testWikilinksBacklinksAndSecretsStayLocal() throws {
+        let target = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "Notas",
+            title: "Alvo",
+            initialText: "# Alvo\n"
+        )
+        let sourceBody = """
+        # Fonte
+
+        Veja [[Alvo]] e [[Inexistente]].
+
+        chave AKIAIOSFODNN7EXAMPLE
+        """
+        let source = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "Notas",
+            title: "Fonte",
+            initialText: sourceBody
+        )
+
+        var binding: OpaquePointer?
+        defer { AgentNotesBridge.freeBinding(&binding) }
+
+        let note = try AgentNotesBridge.read(
+            vaultPath: vaultPath,
+            relPath: source.path,
+            binding: &binding
+        )
+        XCTAssertEqual(note.wikilinks.count, 2)
+        XCTAssertEqual(note.wikilinks.first?.target, "Alvo")
+        XCTAssertEqual(note.wikilinks.first?.resolvedPath, target.path)
+        XCTAssertNil(note.wikilinks.last?.resolvedPath)
+        XCTAssertEqual(note.secrets.count, 1)
+        XCTAssertEqual(note.secrets.first?.kind, "aws_access_key")
+        XCTAssertEqual(note.secrets.first?.label, "Chave de acesso AWS")
+        XCTAssertFalse(note.secrets.contains { $0.label.contains("AKIA") })
+
+        AgentNotesBridge.freeBinding(&binding)
+        let backlinked = try AgentNotesBridge.read(
+            vaultPath: vaultPath,
+            relPath: target.path,
+            binding: &binding
+        )
+        XCTAssertEqual(backlinked.backlinks.map(\.path), [source.path])
+    }
+
+    func testRenameRewritesWikilinksAndTrashMovesNote() throws {
+        _ = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "",
+            title: "Alvo",
+            initialText: "# Alvo\n"
+        )
+        _ = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "",
+            title: "Fonte",
+            initialText: "Ver [[Alvo]]\n"
+        )
+
+        let renamed = try AgentNotesBridge.renameNote(
+            vaultPath: vaultPath,
+            relPath: "Alvo.md",
+            newTitle: "Destino",
+            rewriteWikilinks: true
+        )
+        XCTAssertEqual(renamed.path, "Destino.md")
+        XCTAssertEqual(renamed.title, "Destino")
+        XCTAssertEqual(renamed.rewrittenNotes, 1)
+
+        var binding: OpaquePointer?
+        defer { AgentNotesBridge.freeBinding(&binding) }
+        let fonte = try AgentNotesBridge.read(
+            vaultPath: vaultPath,
+            relPath: "Fonte.md",
+            binding: &binding
+        )
+        XCTAssertTrue(fonte.text.contains("[[Destino]]"))
+
+        _ = try AgentNotesBridge.trashNote(vaultPath: vaultPath, relPath: "Destino.md")
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: vaultURL.appendingPathComponent("Destino.md").path)
+        )
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: vaultURL.appendingPathComponent("Trash/Destino.md").path
+            )
+        )
+    }
+
+    func testPinAndAgentExclusionPersistInHiddenState() throws {
+        let created = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "",
+            title: "Sensível",
+            initialText: "conteúdo\n"
+        )
+
+        _ = try AgentNotesBridge.togglePin(vaultPath: vaultPath, relPath: created.path, pinned: true)
+        _ = try AgentNotesBridge.toggleExclude(
+            vaultPath: vaultPath,
+            relPath: created.path,
+            excluded: true
+        )
+
+        let scan = try AgentNotesBridge.scan(vaultPath: vaultPath, query: "", folder: "")
+        let summary = try XCTUnwrap(scan.notes.first { $0.path == created.path })
+        XCTAssertTrue(summary.pinned)
+        XCTAssertTrue(summary.excluded)
+        XCTAssertEqual(scan.notes.first?.path, created.path)
+
+        let state = vaultURL.appendingPathComponent(".agentnotes")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: state.appendingPathComponent("pins.json").path))
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: state.appendingPathComponent("agent-exclude.json").path
+            )
+        )
+
+        _ = try AgentNotesBridge.togglePin(vaultPath: vaultPath, relPath: created.path, pinned: false)
+        _ = try AgentNotesBridge.toggleExclude(
+            vaultPath: vaultPath,
+            relPath: created.path,
+            excluded: false
+        )
+        let cleared = try AgentNotesBridge.scan(vaultPath: vaultPath, query: "", folder: "")
+        let clearedSummary = try XCTUnwrap(cleared.notes.first { $0.path == created.path })
+        XCTAssertFalse(clearedSummary.pinned)
+        XCTAssertFalse(clearedSummary.excluded)
+    }
+
+    func testInspectUsesUnsavedTextWithoutTouchingDisk() throws {
+        let created = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "",
+            title: "Rascunho",
+            initialText: "salvo\n"
+        )
+        let draft = "# Rascunho\n\n[[Alvo]]\n\ntoken ghp_abcdefghijklmnopqrstuvwxyz0123456789\n"
+        let inspected = try AgentNotesBridge.inspect(
+            vaultPath: vaultPath,
+            relPath: created.path,
+            text: draft
+        )
+        XCTAssertEqual(inspected.secrets.first?.kind, "github_token")
+        XCTAssertEqual(inspected.headings.first?.text, "Rascunho")
+        XCTAssertEqual(inspected.wikilinks.count, 1)
+
+        let onDisk = try String(
+            contentsOf: vaultURL.appendingPathComponent(created.path),
+            encoding: .utf8
+        )
+        XCTAssertEqual(onDisk, "salvo\n")
+    }
+
+    // MARK: - Safety
+
+    func testTraversalSymlinkAndHiddenPathsAreRejected() throws {
+        _ = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "",
+            title: "Legítima",
+            initialText: "ok\n"
+        )
+
+        var binding: OpaquePointer?
+        defer { AgentNotesBridge.freeBinding(&binding) }
+
+        XCTAssertThrowsError(
+            try AgentNotesBridge.read(
+                vaultPath: vaultPath,
+                relPath: "../fora.md",
+                binding: &binding
+            )
+        )
+        XCTAssertThrowsError(
+            try AgentNotesBridge.read(
+                vaultPath: vaultPath,
+                relPath: ".agentnotes/pins.json",
+                binding: &binding
+            )
+        )
+        XCTAssertThrowsError(
+            try AgentNotesBridge.read(
+                vaultPath: vaultPath,
+                relPath: "Trash/Legítima.md",
+                binding: &binding
+            )
+        )
+
+        let outside = scratch.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data("fora\n".utf8).write(to: outside.appendingPathComponent("fora.md"))
+        try FileManager.default.createSymbolicLink(
+            at: vaultURL.appendingPathComponent("atalho"),
+            withDestinationURL: outside
+        )
+        XCTAssertThrowsError(
+            try AgentNotesBridge.read(
+                vaultPath: vaultPath,
+                relPath: "atalho/fora.md",
+                binding: &binding
+            )
+        )
+    }
+}

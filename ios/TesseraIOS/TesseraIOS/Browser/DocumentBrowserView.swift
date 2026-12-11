@@ -65,6 +65,8 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         delegate = self
         allowsDocumentCreation = true
         allowsPickingMultipleItems = false
+        localizedCreateDocumentActionTitle = "New Text File"
+        view.tintColor = .tesseraAccent
     }
 
     @MainActor
@@ -262,6 +264,7 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         let hosting = UIHostingController(rootView: editor)
         let nav = UINavigationController(rootViewController: hosting)
         nav.modalPresentationStyle = .fullScreen
+        nav.view.tintColor = .tesseraAccent
         present(nav, animated: true)
     }
 

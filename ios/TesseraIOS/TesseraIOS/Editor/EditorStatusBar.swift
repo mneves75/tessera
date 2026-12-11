@@ -1,0 +1,161 @@
+import SwiftUI
+
+struct EditorTelemetryBar: View {
+    let cursorLine: Int
+    let cursorColumn: Int
+    let stats: TextStats
+    let encoding: String
+    let eol: String
+    let hasMixedEols: Bool
+    @Binding var wrapLines: Bool
+    @Binding var showLineNumbers: Bool
+    let isClosing: Bool
+    let onOpenInspector: () -> Void
+    let onOpenGoToLine: () -> Void
+
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(TesseraTheme.hairline)
+                .frame(height: 1)
+
+            ViewThatFits(in: .horizontal) {
+                regularLayout
+                compactLayout
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(TesseraTheme.elevated)
+        }
+    }
+
+    private var regularLayout: some View {
+        HStack(spacing: 12) {
+            cursorChip
+            telemetryMetrics
+            Spacer(minLength: 8)
+            quickToggles
+            formatChip
+        }
+    }
+
+    private var compactLayout: some View {
+        HStack(spacing: 8) {
+            cursorChip
+            Text("\(stats.lines)L • \(formattedBytes(stats.bytes))")
+                .font(.caption.monospaced())
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            formatChip
+        }
+    }
+
+    private var cursorChip: some View {
+        Button(action: onOpenGoToLine) {
+            Label("Ln \(cursorLine), Col \(cursorColumn)", systemImage: "arrow.right.to.line")
+                .labelStyle(.titleOnly)
+                .font(.caption.monospaced().weight(.medium))
+                .monospacedDigit()
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(TesseraTheme.gutter, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .frame(minHeight: 32)
+        .disabled(isClosing)
+        .accessibilityLabel("Line \(cursorLine), Column \(cursorColumn)")
+        .accessibilityHint("Double-tap to go to line")
+        .hoverEffect(.highlight)
+    }
+
+    @ViewBuilder
+    private var telemetryMetrics: some View {
+        if !dynamicTypeSize.isAccessibilitySize {
+            HStack(spacing: 10) {
+                Text("\(stats.lines) Ln")
+                Text("\(stats.words) Wd")
+                Text(formattedBytes(stats.bytes))
+            }
+            .font(.caption.monospaced())
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var quickToggles: some View {
+        if horizontalSizeClass == .regular {
+            HStack(spacing: 4) {
+                Button("Line Numbers", systemImage: "list.number") {
+                    showLineNumbers.toggle()
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .foregroundStyle(showLineNumbers ? TesseraTheme.accent : .secondary)
+                .frame(minWidth: 36, minHeight: 36)
+                .hoverEffect(.highlight)
+
+                Button("Word Wrap", systemImage: wrapLines ? "text.word.spacing" : "arrow.left.and.right.text.vertical") {
+                    wrapLines.toggle()
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .foregroundStyle(wrapLines ? TesseraTheme.accent : .secondary)
+                .frame(minWidth: 36, minHeight: 36)
+                .hoverEffect(.highlight)
+            }
+        }
+    }
+
+    private var formatChip: some View {
+        Button(action: onOpenInspector) {
+            HStack(spacing: 6) {
+                Text(encoding)
+                    .font(.caption.monospaced().weight(.medium))
+                Text("•")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                if hasMixedEols {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(TesseraTheme.amberWarning)
+                    Text(differentiateWithoutColor ? "\(eol) MIXED" : "\(eol)*")
+                        .font(.caption.monospaced().weight(.semibold))
+                        .foregroundStyle(TesseraTheme.amberWarning)
+                } else {
+                    Text(eol)
+                        .font(.caption.monospaced().weight(.medium))
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(TesseraTheme.gutter, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(hasMixedEols ? TesseraTheme.amberWarning.opacity(0.6) : TesseraTheme.hairline, lineWidth: 1)
+            }
+        }
+        .buttonStyle(.plain)
+        .frame(minHeight: 32)
+        .disabled(isClosing)
+        .accessibilityLabel(hasMixedEols ? "Encoding \(encoding), mixed line endings defaulting to \(eol)" : "Encoding \(encoding), line ending \(eol)")
+        .accessibilityHint("Opens encoding and line ending inspector")
+        .hoverEffect(.highlight)
+    }
+
+    private func formattedBytes(_ count: Int) -> String {
+        if count < 1024 {
+            return "\(count) B"
+        }
+        let kb = Double(count) / 1024.0
+        if kb < 1024 {
+            return String(format: "%.1f KB", kb)
+        }
+        return String(format: "%.2f MB", kb / 1024.0)
+    }
+}

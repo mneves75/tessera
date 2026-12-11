@@ -1,0 +1,682 @@
+import SwiftUI
+import UIKit
+
+struct EditorScreen: View {
+    let document: TesseraBoundDocument
+    let onExportUtf8Copy: () -> Void
+    let onSaveAndClose: () -> Void
+
+    @State private var showFindBar = false
+    @State private var showFindReplaceField = false
+    @State private var showAllMatchesSheet = false
+    @State private var showInspector = false
+    @State private var showGoToLineAlert = false
+    @State private var goToLineInput = ""
+    @State private var showLossyUnlockDialog = false
+    @State private var pendingExportAfterInspectorDismiss = false
+    @State private var lossyConsentGeneration: UInt64?
+
+    @State private var wrapLines = true
+    @State private var showLineNumbers = true
+    @State private var fontScaleStep = 0
+    @State private var statusBanner: String?
+    @State private var stats = TextStats(lines: 1, words: 0, chars: 0, bytes: 0)
+    @State private var cursorLine = 1
+    @State private var cursorColumn = 1
+    @State private var canUndo = false
+    @State private var canRedo = false
+    @State private var saveFeedbackTrigger = 0
+
+    // Inline Boost Find & Replace state
+    @State private var findPattern = ""
+    @State private var findReplacement = ""
+    @State private var findMatchCase = false
+    @State private var findDotMatchesNewline = false
+    @State private var findMatches: [RegexMatch] = []
+    @State private var findTruncated = false
+    @State private var currentMatchIndex = 0
+    @State private var findError: String?
+    @State private var activeFindTask: Task<Void, Never>?
+    @State private var scrollRequest: TextRangeScrollRequest?
+    @State private var scrollRequestSeq: UInt64 = 0
+    @State private var textViewBox = WeakTextViewBox()
+
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var model: TesseraDocumentModel {
+        document.model
+    }
+
+    private var documentTitle: String {
+        document.fileURL.lastPathComponent
+    }
+
+    private var isReadOnly: Bool {
+        !model.lossless
+    }
+
+    private var isEditingDisabled: Bool {
+        isReadOnly || model.isClosing || model.isDocumentEditingDisabled
+    }
+
+    private var matchHighlightRanges: [NSRange] {
+        guard showFindBar else { return [] }
+        return findMatches.map {
+            NSRange(location: $0.utf16Start, length: max(0, $0.utf16End - $0.utf16Start))
+        }
+    }
+
+    private var activeMatchRange: NSRange? {
+        guard showFindBar, findMatches.indices.contains(currentMatchIndex) else { return nil }
+        let m = findMatches[currentMatchIndex]
+        return NSRange(location: m.utf16Start, length: max(0, m.utf16End - m.utf16Start))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if isReadOnly {
+                LosslessWarningBanner(
+                    encoding: model.encoding,
+                    onRequestUnlock: {
+                        lossyConsentGeneration = model.syncedLoadGeneration
+                        showLossyUnlockDialog = true
+                    }
+                )
+                .disabled(model.isClosing || model.isDocumentEditingDisabled)
+            }
+
+            if let errorMessage = model.lastError {
+                ErrorBanner(message: errorMessage) {
+                    model.lastError = nil
+                    model.lastErrorWasLossy = false
+                    model.lastErrorWasDirectoryNotWritable = false
+                }
+            }
+
+            if let statusBanner {
+                StatusFeedbackBanner(message: statusBanner) {
+                    self.statusBanner = nil
+                }
+            }
+
+            if showFindBar {
+                InlineFindBar(
+                    pattern: $findPattern,
+                    replacement: $findReplacement,
+                    matchCase: $findMatchCase,
+                    dotMatchesNewline: $findDotMatchesNewline,
+                    showReplaceRow: $showFindReplaceField,
+                    matches: findMatches,
+                    currentMatchIndex: currentMatchIndex,
+                    truncated: findTruncated,
+                    isRunning: activeFindTask != nil || model.isBackgroundOperationRunning,
+                    isReadOnly: isEditingDisabled,
+                    errorMessage: findError,
+                    onFindMatches: { runInlineSearch() },
+                    onPreviousMatch: { stepMatch(delta: -1) },
+                    onNextMatch: { stepMatch(delta: 1) },
+                    onReplaceAll: { runInlineReplaceAll() },
+                    onOpenAllMatches: { showAllMatchesSheet = true },
+                    onClose: { closeFindBar() }
+                )
+            }
+
+            TesseraTextView(
+                text: model.text,
+                revision: model.revision,
+                loadGeneration: model.syncedLoadGeneration,
+                eolEpoch: model.eolEpoch,
+                latestBulkEdit: model.latestBulkEdit,
+                wrapLines: wrapLines,
+                isEditable: !isEditingDisabled,
+                onApplyMultiRangeEdit: { ranges, replacement, preserveBreaks, canvasGeneration in
+                    document.applyMultiRangeCanvasEdit(
+                        ranges: ranges,
+                        replacement: replacement,
+                        preserveBreaks: preserveBreaks,
+                        expectedLoadGeneration: canvasGeneration
+                    )
+                },
+                onApplyCanvasEdit: { location, length, replacement, preserveBreaks, canvasGeneration in
+                    document.applyCanvasEdit(
+                        location: location,
+                        length: length,
+                        replacement: replacement,
+                        preserveBreaks: preserveBreaks,
+                        expectedLoadGeneration: canvasGeneration
+                    )
+                },
+                onApplyUndoDelta: { location, replaceLength, fragment, delta, canvasGeneration, canvasEolEpoch in
+                    document.applyUndoDelta(
+                        location: location,
+                        replaceLength: replaceLength,
+                        fragment: fragment,
+                        exceptionDelta: delta,
+                        expectedLoadGeneration: canvasGeneration,
+                        expectedEolEpoch: canvasEolEpoch
+                    )
+                },
+                onApplyBatchUndoDelta: { segments, canvasGeneration, canvasEolEpoch in
+                    document.applyBatchUndoDelta(
+                        segments: segments,
+                        expectedLoadGeneration: canvasGeneration,
+                        expectedEolEpoch: canvasEolEpoch
+                    )
+                },
+                onConsumeBulkEdit: { id in
+                    document.clearBulkEditIfMatching(id)
+                },
+                onFallbackTextChange: { updatedText, canvasGeneration in
+                    _ = document.updateText(updatedText, expectedLoadGeneration: canvasGeneration)
+                },
+                showLineNumbers: showLineNumbers,
+                fontScaleStep: fontScaleStep,
+                matchHighlights: matchHighlightRanges,
+                activeMatchRange: activeMatchRange,
+                scrollToRangeRequest: scrollRequest,
+                onCursorChange: { line, column in
+                    cursorLine = line
+                    cursorColumn = column
+                },
+                onUndoStateChange: { undoAvailable, redoAvailable in
+                    canUndo = undoAvailable
+                    canRedo = redoAvailable
+                },
+                onTextViewReady: { tv in
+                    textViewBox.textView = tv
+                }
+            )
+            .background(TesseraTheme.canvas)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            EditorTelemetryBar(
+                cursorLine: cursorLine,
+                cursorColumn: cursorColumn,
+                stats: stats,
+                encoding: model.encoding,
+                eol: model.eol,
+                hasMixedEols: !model.exceptions.isEmpty,
+                wrapLines: $wrapLines,
+                showLineNumbers: $showLineNumbers,
+                isClosing: model.isClosing,
+                onOpenInspector: { showInspector = true },
+                onOpenGoToLine: {
+                    goToLineInput = "\(cursorLine)"
+                    showGoToLineAlert = true
+                }
+            )
+        }
+        .inspector(isPresented: $showInspector) {
+            inspectorContent
+                .inspectorColumnWidth(min: 280, ideal: 320, max: 380)
+        }
+        .background {
+            keyboardShortcutBridges
+        }
+        .task(id: model.revision) {
+            let snapshot = model.text
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            let computed = await Task.detached(priority: .utility) {
+                TesseraCoreBridge.stats(for: snapshot)
+            }.value
+            guard !Task.isCancelled else { return }
+            stats = computed
+        }
+        .onAppear {
+            document.refreshDocumentState()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDocument.stateChangedNotification, object: document)) { _ in
+            document.refreshDocumentState()
+        }
+        .onChange(of: showInspector) { _, presented in
+            if !presented && pendingExportAfterInspectorDismiss {
+                pendingExportAfterInspectorDismiss = false
+                onExportUtf8Copy()
+            }
+        }
+        .onChange(of: findPattern) { resetSearchMatches() }
+        .onChange(of: findMatchCase) { resetSearchMatches() }
+        .onChange(of: findDotMatchesNewline) { resetSearchMatches() }
+        .onChange(of: model.revision) { resetSearchMatches() }
+        .onChange(of: model.syncedLoadGeneration) { resetSearchMatches() }
+        .onDisappear {
+            activeFindTask?.cancel()
+            activeFindTask = nil
+        }
+        .sensoryFeedback(.success, trigger: saveFeedbackTrigger)
+        .navigationTitle(documentTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                ControlGroup {
+                    Button("Undo", systemImage: "arrow.uturn.backward") {
+                        textViewBox.textView?.undoManager?.undo()
+                    }
+                    .disabled(!canUndo || isEditingDisabled)
+
+                    Button("Redo", systemImage: "arrow.uturn.forward") {
+                        textViewBox.textView?.undoManager?.redo()
+                    }
+                    .disabled(!canRedo || isEditingDisabled)
+                }
+                .labelStyle(.iconOnly)
+            }
+
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 1) {
+                    Text(documentTitle)
+                        .font(.headline)
+                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(model.encoding)
+                        Text("•")
+                        Text(model.exceptions.isEmpty ? model.eol : "\(model.eol) (Mixed)")
+                            .foregroundStyle(model.exceptions.isEmpty ? Color.secondary : TesseraTheme.amberWarning)
+                    }
+                    .font(.caption2.monospaced())
+                    .lineLimit(1)
+                    .foregroundStyle(.secondary)
+                }
+            }
+
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button("Find", systemImage: "magnifyingglass") {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        showFindBar.toggle()
+                    }
+                }
+                .labelStyle(.iconOnly)
+
+                Button("Inspector", systemImage: "sidebar.right") {
+                    showInspector.toggle()
+                }
+                .labelStyle(.iconOnly)
+
+                Menu("Editor Tools", systemImage: "ellipsis.circle") {
+                    Button("Find & Replace…", systemImage: "text.magnifyingglass") {
+                        showFindBar = true
+                        showFindReplaceField = true
+                    }
+                    Button("Go to Line…", systemImage: "arrow.right.to.line") {
+                        goToLineInput = "\(cursorLine)"
+                        showGoToLineAlert = true
+                    }
+                    Divider()
+                    Toggle("Line Numbers", systemImage: "list.number", isOn: $showLineNumbers)
+                    Toggle("Word Wrap", systemImage: "text.word.spacing", isOn: $wrapLines)
+                    Menu("Text Size", systemImage: "textformat.size") {
+                        Button("Larger Text", systemImage: "plus.magnifyingglass") {
+                            fontScaleStep = min(6, fontScaleStep + 1)
+                        }
+                        Button("Smaller Text", systemImage: "minus.magnifyingglass") {
+                            fontScaleStep = max(-3, fontScaleStep - 1)
+                        }
+                        Button("Reset Size", systemImage: "arrow.counterclockwise") {
+                            fontScaleStep = 0
+                        }
+                    }
+                    Divider()
+                    Button("Save Now", systemImage: "square.and.arrow.down") {
+                        saveNow()
+                    }
+                    .disabled(isEditingDisabled)
+                    Button("Save UTF-8 Copy…", systemImage: "square.and.arrow.up.on.square") {
+                        onExportUtf8Copy()
+                    }
+                }
+                .labelStyle(.iconOnly)
+            }
+
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done", action: onSaveAndClose)
+                    .disabled(model.isClosing)
+            }
+        }
+        .sheet(isPresented: $showAllMatchesSheet) {
+            FindMatchesSheet(
+                text: model.text,
+                pattern: findPattern,
+                matches: findMatches,
+                truncated: findTruncated,
+                onSelectMatch: { match, index in
+                    currentMatchIndex = index
+                    requestScroll(to: NSRange(location: match.utf16Start, length: max(0, match.utf16End - match.utf16Start)))
+                }
+            )
+        }
+        .alert("Go to Line", isPresented: $showGoToLineAlert) {
+            TextField("Line number (1–\(max(1, stats.lines)))", text: $goToLineInput)
+                .keyboardType(.numberPad)
+            Button("Jump") {
+                if let target = Int(goToLineInput.trimmingCharacters(in: .whitespaces)), target >= 1 {
+                    jumpToLine(target)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Enter a line number between 1 and \(max(1, stats.lines)).")
+        }
+        .confirmationDialog(
+            "Convert Lossy-Decoded File to UTF-8?",
+            isPresented: $showLossyUnlockDialog,
+            titleVisibility: .visible
+        ) {
+            Button("Save UTF-8 Copy…") {
+                onExportUtf8Copy()
+            }
+            Button("Unlock & Allow Overwriting Original", role: .destructive) {
+                let capturedGen = lossyConsentGeneration
+                lossyConsentGeneration = nil
+                if document.confirmLossyDecodeOverwriteToUtf8(expectedLoadGeneration: capturedGen) {
+                    statusBanner = "Unlocked for UTF-8 editing; saving will replace the original file."
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                lossyConsentGeneration = nil
+            }
+        } message: {
+            Text("Saving a lossy-decoded \(model.encoding) file in place can permanently replace undecodable bytes.")
+        }
+    }
+
+    private var inspectorContent: some View {
+        DocumentInspectorView(
+            encoding: Binding(
+                get: { model.encoding },
+                set: { _ = document.updateEncoding($0) }
+            ),
+            eol: Binding(
+                get: { model.eol },
+                set: { _ = document.updateEol($0) }
+            ),
+            stats: stats,
+            text: model.text,
+            exceptions: model.exceptions,
+            documentRevision: model.revision,
+            hasMixedEols: !model.exceptions.isEmpty,
+            isReadOnly: isEditingDisabled,
+            loadGeneration: model.syncedLoadGeneration,
+            isBackgroundBusy: model.isBackgroundOperationRunning,
+            errorMessage: model.lastError,
+            wrapLines: $wrapLines,
+            showLineNumbers: $showLineNumbers,
+            fontScaleStep: $fontScaleStep,
+            onNormalizeEols: {
+                guard document.normalizeLineEndings() else {
+                    return false
+                }
+                statusBanner = "Normalized all line breaks to \(model.eol)."
+                return true
+            },
+            onSaveUtf8Copy: {
+                pendingExportAfterInspectorDismiss = true
+            },
+            onConfirmLossyOverwrite: { consentedGen in
+                guard document.confirmLossyDecodeOverwriteToUtf8(expectedLoadGeneration: consentedGen) else {
+                    return false
+                }
+                statusBanner = "Unlocked for UTF-8 editing; saving will replace the original file."
+                return true
+            },
+            runTransform: { source, operation, currentEncoding, currentEol, currentExceptions in
+                try await document.runBoundedBackgroundOperation {
+                    try TesseraCoreBridge.transformLines(
+                        text: source,
+                        operation: operation,
+                        encoding: currentEncoding,
+                        eol: currentEol,
+                        exceptions: currentExceptions
+                    )
+                }
+            },
+            onApplyTransform: { updatedText, updatedExceptions, expectedRevision in
+                document.applyLineTransform(
+                    text: updatedText,
+                    exceptions: updatedExceptions,
+                    expectedRevision: expectedRevision
+                )
+            },
+            onComplete: { message in
+                statusBanner = message
+            },
+            onDismiss: {
+                showInspector = false
+            }
+        )
+    }
+
+    // Hidden iPadOS / hardware keyboard shortcuts
+    private var keyboardShortcutBridges: some View {
+        ZStack {
+            Button("Find") {
+                showFindBar = true
+            }
+            .keyboardShortcut("f", modifiers: .command)
+
+            Button("Find and Replace") {
+                showFindBar = true
+                showFindReplaceField = true
+            }
+            .keyboardShortcut("f", modifiers: [.command, .option])
+
+            Button("Go to Line") {
+                goToLineInput = "\(cursorLine)"
+                showGoToLineAlert = true
+            }
+            .keyboardShortcut("l", modifiers: .command)
+
+            Button("Inspector") {
+                showInspector.toggle()
+            }
+            .keyboardShortcut("i", modifiers: [.command, .option])
+
+            Button("Save") {
+                saveNow()
+            }
+            .keyboardShortcut("s", modifiers: .command)
+
+            Button("Increase Text Size") {
+                fontScaleStep = min(6, fontScaleStep + 1)
+            }
+            .keyboardShortcut("=", modifiers: .command)
+
+            Button("Decrease Text Size") {
+                fontScaleStep = max(-3, fontScaleStep - 1)
+            }
+            .keyboardShortcut("-", modifiers: .command)
+
+            Button("Close Document", action: onSaveAndClose)
+                .keyboardShortcut("w", modifiers: .command)
+        }
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private struct SendableDocumentBox: @unchecked Sendable {
+        let value: TesseraBoundDocument
+    }
+
+    @MainActor
+    private func saveNow() {
+        guard !isEditingDisabled else { return }
+        let box = SendableDocumentBox(value: document)
+        Task { @MainActor in
+            let doc = box.value
+            let ok = await doc.save(to: doc.fileURL, for: .forOverwriting)
+            doc.syncFromState()
+            if ok {
+                saveFeedbackTrigger += 1
+                statusBanner = "Saved atomically via safe_save."
+            }
+        }
+    }
+
+    private func jumpToLine(_ lineNumber: Int) {
+        let ns = model.text as NSString
+        var currentLine = 1
+        var loc = 0
+        while loc < ns.length && currentLine < lineNumber {
+            if ns.character(at: loc) == 0x000A {
+                currentLine += 1
+            }
+            loc += 1
+        }
+        requestScroll(to: NSRange(location: loc, length: 0))
+    }
+
+    private func requestScroll(to range: NSRange) {
+        scrollRequestSeq &+= 1
+        scrollRequest = TextRangeScrollRequest(id: scrollRequestSeq, range: range)
+    }
+
+    private func closeFindBar() {
+        activeFindTask?.cancel()
+        activeFindTask = nil
+        findError = nil
+        showFindBar = false
+    }
+
+    private func resetSearchMatches() {
+        activeFindTask?.cancel()
+        activeFindTask = nil
+        findMatches = []
+        findTruncated = false
+        currentMatchIndex = 0
+        findError = nil
+    }
+
+    private func stepMatch(delta: Int) {
+        guard !findMatches.isEmpty else { return }
+        let count = findMatches.count
+        currentMatchIndex = ((currentMatchIndex + delta) % count + count) % count
+        let m = findMatches[currentMatchIndex]
+        requestScroll(to: NSRange(location: m.utf16Start, length: max(0, m.utf16End - m.utf16Start)))
+    }
+
+    private func runInlineSearch() {
+        guard !findPattern.isEmpty else { return }
+        let source = model.text
+        let pat = findPattern
+        let mc = findMatchCase
+        let dot = findDotMatchesNewline
+        let currentEol = model.eol
+        let currentExceptions = model.exceptions
+        let targetRevision = model.revision
+        let targetGeneration = model.syncedLoadGeneration
+
+        activeFindTask?.cancel()
+        activeFindTask = Task {
+            defer { activeFindTask = nil }
+            do {
+                guard let result = try await document.runBoundedBackgroundOperation({
+                    try TesseraCoreBridge.regexSearch(
+                        text: source,
+                        pattern: pat,
+                        matchCase: mc,
+                        dotMatchesNewline: dot,
+                        eol: currentEol,
+                        exceptions: currentExceptions
+                    )
+                }) else {
+                    findError = "Previous document operation is still finishing."
+                    return
+                }
+                guard !Task.isCancelled,
+                      pat == findPattern,
+                      mc == findMatchCase,
+                      dot == findDotMatchesNewline,
+                      targetRevision == model.revision,
+                      targetGeneration == model.syncedLoadGeneration else {
+                    return
+                }
+                findMatches = result.matches
+                findTruncated = result.truncated
+                currentMatchIndex = 0
+                findError = nil
+                if let first = result.matches.first {
+                    requestScroll(to: NSRange(location: first.utf16Start, length: max(0, first.utf16End - first.utf16Start)))
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                findError = error.localizedDescription
+            }
+        }
+    }
+
+    private func runInlineReplaceAll() {
+        guard !isEditingDisabled, !findPattern.isEmpty else { return }
+        let source = model.text
+        let pat = findPattern
+        let rep = findReplacement
+        let mc = findMatchCase
+        let dot = findDotMatchesNewline
+        let currentEncoding = model.encoding
+        let currentEol = model.eol
+        let currentExceptions = model.exceptions
+        let targetRevision = model.revision
+        let targetGeneration = model.syncedLoadGeneration
+
+        activeFindTask?.cancel()
+        activeFindTask = Task {
+            defer { activeFindTask = nil }
+            do {
+                guard let result = try await document.runBoundedBackgroundOperation({
+                    try TesseraCoreBridge.regexReplaceAll(
+                        text: source,
+                        pattern: pat,
+                        replacement: rep,
+                        matchCase: mc,
+                        dotMatchesNewline: dot,
+                        encoding: currentEncoding,
+                        eol: currentEol,
+                        exceptions: currentExceptions
+                    )
+                }) else {
+                    findError = "Previous document operation is still finishing."
+                    return
+                }
+                guard !Task.isCancelled,
+                      pat == findPattern,
+                      rep == findReplacement,
+                      targetRevision == model.revision,
+                      targetGeneration == model.syncedLoadGeneration else {
+                    findError = "Document changed while Replace All was running; results discarded."
+                    return
+                }
+                guard result.count > 0 || result.truncated else {
+                    statusBanner = "Replaced 0 matches."
+                    return
+                }
+                switch document.applyReplaceAll(
+                    text: result.text,
+                    exceptions: result.exceptions,
+                    expectedRevision: targetRevision
+                ) {
+                case .applied:
+                    findMatches = []
+                    findError = nil
+                    statusBanner = result.truncated
+                        ? "Replaced \(result.count) match(es); stopped at limit."
+                        : "Replaced \(result.count) match(es)."
+                case .unchanged:
+                    findMatches = []
+                    findError = nil
+                    statusBanner = "Replaced \(result.count) match(es); document unchanged."
+                case .staleRevision:
+                    findError = "Document changed while Replace All was running; results discarded."
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                findError = error.localizedDescription
+            }
+        }
+    }
+}
+
+@MainActor
+private final class WeakTextViewBox {
+    weak var textView: UITextView?
+}
