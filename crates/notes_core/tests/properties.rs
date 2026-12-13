@@ -419,6 +419,42 @@ proptest! {
 // MARK: - Apple Notes importer (`import_notes`)
 
 proptest! {
+    #![proptest_config(cfg(24))]
+
+    #[test]
+    fn import_case_variants_keep_both_existing_notes(
+        folder in "[a-z]{2,8}",
+        child in "[a-z]{2,8}",
+        uppercase_first in any::<bool>(),
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = Vault::open(dir.path()).expect("open vault");
+        let lower = format!("{folder}/{child} ");
+        let upper = format!("{}/{}", folder.to_ascii_uppercase(), child.to_ascii_uppercase());
+        let folders = if uppercase_first { [upper, lower] } else { [lower, upper] };
+        let notes: Vec<_> = folders.into_iter().enumerate().map(|(index, folder)| RawAppleNote {
+            id: format!("id-{index}"),
+            title: format!("Note {index}"),
+            folder,
+            body_html: format!("<p>Body {index}</p>"),
+            created_ms: 1_700_000_000_000,
+            modified_ms: 1_700_000_010_000,
+            locked: false,
+            unreadable: false,
+            trashed: false,
+        }).collect();
+        let first = import_notes(&vault, &notes, ImportOptions::default()).expect("first import");
+        prop_assert_eq!(first.written, 2);
+
+        let second = import_notes(&vault, &notes, ImportOptions::default()).expect("second import");
+        prop_assert_eq!(second.written, 0);
+        prop_assert_eq!(second.updated, 0);
+        prop_assert_eq!(second.conflicts, 0);
+        prop_assert_eq!(second.unchanged, 2);
+    }
+}
+
+proptest! {
     #![proptest_config(cfg(20))]
 
     /// `import_notes` produces only valid vault-relative paths (never under root `Trash/`, `i/`,

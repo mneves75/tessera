@@ -11030,6 +11030,7 @@ name = "tessera_ios_core"
 version = "1.0.0-beta.5"
 dependencies = [
  "npp_core",
+ "proptest",
  "safe_save",
  "serde",
  "serde_json",
