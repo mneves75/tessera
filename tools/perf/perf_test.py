@@ -47,6 +47,13 @@ class Helpers(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             bench.summarize(runs[:2], ["b", "c"])
 
+    def test_failed_probe_never_produces_a_measurement(self):
+        for output in ("", "not JSON", '{"window_ms": 1}'):
+            failed = bench.subprocess.CompletedProcess([], 1, stdout=output)
+            with self.subTest(output=output), mock.patch.object(bench.subprocess, "run", return_value=failed):
+                with self.assertRaises(RuntimeError):
+                    bench.run_once(Path("probe"), "app", Path("."), 1.0, [])
+
     def test_a_median_clears_before_display_rounding(self):
         base = bench.summarize([{"m": 0.001}, {"m": 0.002}])
         other = bench.summarize([{"m": 0.004}, {"m": 0.004}])
@@ -107,6 +114,15 @@ class Interleaving(unittest.TestCase):
             self.assertEqual(module.main(), 0)
         return out.getvalue()
 
+    def test_invalid_samples_fail_before_building_a_probe(self):
+        for option, value in (("--runs", "0"), ("--runs-large", "-1"), ("--idle", "nan"),
+                              ("--idle", "0"), ("--scenario", "typo")):
+            with self.subTest(option=option, value=value), mock.patch.object(bench, "compile_probe") as compile_probe, \
+                    mock.patch.object(bench, "fixture"), mock.patch.object(bench, "run_once", return_value=probe_result()):
+                with self.assertRaises(SystemExit):
+                    self.run_main(bench, ["--binary", str(self.binary), option, value])
+                compile_probe.assert_not_called()
+
     def test_bench_rounds_rotate_and_each_binary_keeps_its_folder(self):
         calls = []
 
@@ -116,10 +132,11 @@ class Interleaving(unittest.TestCase):
 
         report = Path(self.cache.name) / "report.json"
         with mock.patch.object(bench, "compile_probe", return_value=Path("probe")), \
-                mock.patch.object(bench, "fixture", return_value=Path("f")), \
+                mock.patch.object(bench, "fixture", return_value=Path("f")) as fixture, \
                 mock.patch.object(bench, "run_once", side_effect=run_once):
             out = self.run_main(bench, ["--binary", f"A={self.binary}", "--binary", f"B={self.binary}",
                                         "--runs", "3", "--scenario", "empty", "--json", str(report)])
+        fixture.assert_not_called()
         self.assertEqual([(d, i) for _, d, i in calls], [
             ("empty-A", 1.0), ("empty-B", 1.0),  # seeds
             ("empty-A", 5.0), ("empty-B", 5.0), ("empty-B", 5.0), ("empty-A", 5.0),

@@ -15,6 +15,7 @@ first's range. Run on a quiet machine: no build or test may run alongside.
 import argparse
 import hashlib
 import json
+import math
 import os
 import statistics
 import subprocess
@@ -23,6 +24,11 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+FIXTURES = {
+    "source": ("source.c", 256 * 1024),
+    "large": ("large.c", 50 * 1024 * 1024),
+    "log": ("large.log", 50 * 1024 * 1024),
+}
 METRICS = [
     "window_ms", "idle_ms", "cpu_to_idle_ms", "instructions_to_idle_m", "cycles_to_idle_m",
     "idle_instructions_m_per_s", "idle_cpu_ms_per_s", "idle_wakeups_per_s",
@@ -90,9 +96,16 @@ def compile_probe(cache: Path) -> Path:
 def run_once(probe: Path, binary: str, data: Path, idle: float, files: list[str]) -> dict:
     out = subprocess.run([str(probe), binary, str(data), str(idle), *files],
                          capture_output=True, text=True, timeout=300)
-    result = json.loads(out.stdout.strip().splitlines()[-1])
+    try:
+        result = json.loads(out.stdout.strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError) as error:
+        raise RuntimeError(f"probe exited {out.returncode} without a JSON report") from error
+    if not isinstance(result, dict):
+        raise RuntimeError("expected a probe report object")
     if "error" in result:
         raise RuntimeError(result["error"])
+    if out.returncode:
+        raise RuntimeError(f"probe exited {out.returncode}")
     return result
 
 
@@ -158,20 +171,25 @@ def main() -> int:
     p.add_argument("--binary", action="append", required=True, help="[NAME=]PATH, repeatable")
     p.add_argument("--runs", type=int, default=10, help="rounds")
     p.add_argument("--idle", type=float, default=5.0)
-    p.add_argument("--scenario", nargs="+", default=["empty", "source", "large", "log"])
+    scenarios = ["empty", *FIXTURES]
+    p.add_argument("--scenario", nargs="+", choices=scenarios, default=scenarios)
     p.add_argument("--runs-large", type=int, help="rounds for the 50 MB scenarios (default --runs)")
     p.add_argument("--json")
     a = p.parse_args()
+    if a.runs < 1 or (a.runs_large is not None and a.runs_large < 1):
+        p.error("--runs and --runs-large must be positive")
+    if not math.isfinite(a.idle) or a.idle <= 0:
+        p.error("--idle must be finite and positive")
+    if len(set(a.scenario)) != len(a.scenario):
+        p.error("each scenario can be selected only once")
 
+    binaries = parse_binaries(a.binary)
     cache = cache_dir()
     probe = compile_probe(cache)
-    files = {
-        "empty": [],
-        "source": [str(fixture(cache, "source.c", 256 * 1024))],
-        "large": [str(fixture(cache, "large.c", 50 * 1024 * 1024))],
-        "log": [str(fixture(cache, "large.log", 50 * 1024 * 1024))],
-    }
-    binaries = parse_binaries(a.binary)
+    files = {"empty": []}
+    for scenario, (name, size) in FIXTURES.items():
+        if scenario in a.scenario:
+            files[scenario] = [str(fixture(cache, name, size))]
     names = list(binaries)
     rounds = {s: a.runs_large if a.runs_large and s in ("large", "log") else a.runs for s in a.scenario}
     report = {"runs": a.runs, "rounds": rounds,
