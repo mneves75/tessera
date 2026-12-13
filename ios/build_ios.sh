@@ -26,6 +26,8 @@ else
 fi
 
 root="${TESSERA_BUILD_ROOT:-$HOME/Library/Developer/Tessera}"
+# Match project.yml for the C/C++ dependencies Cargo builds against the installed SDK.
+export IPHONEOS_DEPLOYMENT_TARGET=26.0
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/cargo-target}"
 sim_lib_dir="$CARGO_TARGET_DIR/aarch64-apple-ios-sim/release"
 device_lib_dir="$CARGO_TARGET_DIR/aarch64-apple-ios/release"
