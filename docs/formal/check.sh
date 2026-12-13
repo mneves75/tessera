@@ -5,20 +5,15 @@
 #   <cfg> <spec> <exit>                    model check
 #   conform <trace> <cfg> <spec> <exit>    everystate conform
 # Usage: docs/formal/check.sh [folder…]   (default: every folder under docs/formal with an EXPECT)
-# EVERYSTATE names the binary (default: everystate on PATH); it must be the published 0.4.1. Install it
-# once, with network access, into the git-ignored .scratch/tools of the main checkout:
-#   npm install --prefix .scratch/tools everystate@0.4.1
-# EVERYSTATE is then the native binary, not npm's .bin launcher (init.sh sets it):
-#   .scratch/tools/node_modules/everystate/native/darwin-<arm64|x64>/everystate
-# It needs no network after that. The binary must also match the
-# sha256 of the macOS build in the registry's everystate-0.4.1.tgz (dist.integrity sha512-edqnuj…).
+# EVERYSTATE names the native executable (default: everystate on PATH).
+# Verify the release binary before it runs. No network access during verification.
 # Exit 0 when every line matches.
 set -u
 unset CDPATH
 bin=${EVERYSTATE:-everystate}
-want_version="everystate 0.4.1"
+want_version="everystate 0.4.11"
 resolved=$(command -v "$bin" 2>/dev/null) || {
-  echo "needs $want_version: npm install --prefix .scratch/tools everystate@0.4.1, or set EVERYSTATE" >&2
+  echo "needs $want_version: set EVERYSTATE to its macOS executable" >&2
   exit 2
 }
 case "$resolved" in
@@ -26,12 +21,12 @@ case "$resolved" in
   *) resolved="$(CDPATH= cd -- "$(dirname "$resolved")" && pwd)/$(basename "$resolved")" ;;
 esac
 # Checked before it first runs. darwin-arm64, then darwin-x64.
-want_sha="da95d9decfa5f291ffad0eeeb70e9f573fe040d8c3b4c4c98d4aba7c52fe4cf3
-1f42e6d32668f7901f18f4d5b3c9b32cb91a52704307b77f787efb53c654e9b3"
+want_sha="38d01d91c1d3c159ab29e8cd480a4c4c816f80d23b1d2206b8684733a1596ae7
+acd7aa9e14276906004e21ce49f93e2a4afc816bb9a5484de08d5fc611903305"
 got_sha=$(shasum -a 256 "$resolved" | cut -d' ' -f1)
 if ! printf '%s\n' "$want_sha" | grep -qx "$got_sha"; then
   echo "needs the published macOS build of $want_version; $resolved has sha256 $got_sha" >&2
-  echo "set EVERYSTATE to .scratch/tools/node_modules/everystate/native/darwin-<arm64|x64>/everystate" >&2
+  echo "set EVERYSTATE to the native executable from https://github.com/mattzcarey/everystate/releases/tag/v0.4.11" >&2
   exit 2
 fi
 jobs=${FORMAL_JOBS:-}

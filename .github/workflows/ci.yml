@@ -60,15 +60,14 @@ jobs:
           persist-credentials: false
       - name: Run Apple extension tests
         run: tools/apple_tests.sh
-      - name: Cache everystate
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .scratch/tools/node_modules
-          key: everystate-0.4.1-${{ runner.os }}-${{ runner.arch }}
       - name: Run TLA+ formal model checks
+        shell: bash
         run: |
-          bin="$PWD/.scratch/tools/node_modules/everystate/native/darwin-arm64/everystate"
-          [ -x "$bin" ] || npm install --ignore-scripts --prefix .scratch/tools everystate@0.4.1
+          bin="$RUNNER_TEMP/everystate"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/mattzcarey/everystate/releases/download/v0.4.11/everystate-darwin-arm64.tar.gz \
+            | tar -xzO everystate > "$bin"
+          chmod +x "$bin"
           EVERYSTATE="$bin" docs/formal/check.sh
 
   vendor-and-formal:
