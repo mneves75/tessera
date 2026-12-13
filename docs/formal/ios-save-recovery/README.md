@@ -48,8 +48,9 @@ positive configuration.
 
 The model treats the bound write as an atomic attempt, serializes save intents
 for one document, and abstracts the locked load generation advance from a
-visible edit revision. It excludes overlapping UIDocument write callbacks,
-provider coordination internals and file or directory durability. Those
+visible edit revision. The [save approval model](../ios-save-approval/README.md) covers overlapping
+UIDocument payloads. Both models exclude provider coordination internals
+and file or directory durability. Those
 filesystem properties have separate [safe-save models](../safe-save/README.md).
 The picker state tracks ownership of the pending temporary file and the
 continuation, assuming the requested cleanup can succeed. It does not
