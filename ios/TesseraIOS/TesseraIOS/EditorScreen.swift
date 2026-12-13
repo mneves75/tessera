@@ -1062,6 +1062,22 @@ private struct EditorGlassBar: View {
     }
 }
 
+private struct OperationProgressIndicator: View {
+    let isRunning: Bool
+
+    var body: some View {
+        Color.clear
+            .frame(width: 24, height: 24)
+            .overlay {
+                if isRunning {
+                    ProgressView()
+                        .accessibilityLabel("Operação em andamento")
+                }
+            }
+            .accessibilityHidden(!isRunning)
+    }
+}
+
 private struct FindReplaceSheet: View {
     let text: String
     let encoding: String
@@ -1131,17 +1147,6 @@ private struct FindReplaceSheet: View {
                     }
                 }
 
-                if isBackgroundBusy {
-                    Section {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                            Text("Finishing previous operation…")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
                 Section {
                     Button("Count Matches") {
                         runSearchAction()
@@ -1185,6 +1190,10 @@ private struct FindReplaceSheet: View {
                         dismiss()
                     }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    OperationProgressIndicator(isRunning: isRunning)
+                }
+                .sharedBackgroundVisibility(.hidden)
             }
             .onChange(of: pattern) {
                 activeTask?.cancel()
@@ -1377,7 +1386,9 @@ private struct FindReplaceSheet: View {
                       pat == pattern,
                       rep == replacement,
                       mc == matchCase,
-                      dot == dotMatchesNewline else {
+                      dot == dotMatchesNewline,
+                      targetRevision == currentDocumentRevision(),
+                      targetGeneration == currentLoadGeneration() else {
                     return
                 }
                 errorMessage = error.localizedDescription
@@ -1512,15 +1523,6 @@ private struct LineToolsSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if isBackgroundBusy {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text("Finishing previous operation…")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
                 Button("Sort Lines Ascending") {
                     apply("sort_asc", label: "Sorted lines ascending.")
                 }
@@ -1557,6 +1559,10 @@ private struct LineToolsSheet: View {
                         dismiss()
                     }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    OperationProgressIndicator(isRunning: isRunning)
+                }
+                .sharedBackgroundVisibility(.hidden)
             }
             .onDisappear {
                 activeTask?.cancel()
