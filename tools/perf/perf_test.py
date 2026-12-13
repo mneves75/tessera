@@ -25,9 +25,9 @@ def lag_result(dispatch_p50):
         "ready_ms": 900.0,
         "window_active": True,
         "steps": [
-            {"kind": "goto", "wall_ms": 20.0, "gpui_draw_us": {"p50": 1.0, "count": 1}},
+            {"kind": "goto", "buffer_len": 10, "wall_ms": 20.0, "gpui_draw_us": {"p50": 1.0, "count": 1}},
             {"kind": "text", "count": 200, "wall_ms": 3000.0, "instructions_m": 400.0,
-             "instructions_m_per_event": 2.0, "cpu_ms": None, "buffer_len": 10,
+             "instructions_m_per_event": 2.0, "cpu_ms": None, "buffer_len": 210, "no_frame_count": 0,
              "dispatch_us": {"p50": dispatch_p50, "p95": 2 * dispatch_p50, "p99": 3.0, "max": 4.0},
              "gpui_input_latency_us": {"p50": 7.0, "count": 18, "error": "unused"}},
         ],
@@ -69,6 +69,25 @@ class Helpers(unittest.TestCase):
         self.assertNotIn("text.gpui_input_latency_us.error", flat)
         self.assertNotIn("text.cpu_ms", flat)
         self.assertFalse(any(k.startswith("goto.") for k in flat))
+
+    def test_incomplete_or_inert_probes_cannot_report_a_speedup(self):
+        script = lag.SCENARIOS["source-type"][2]
+        self.assertEqual(lag.validate(script, lag_result(1)), 200)
+        for change in ({"buffer_len": 10}, {"count": 199}, {"kind": "scroll-lines"},
+                       {"no_frame_count": 200}):
+            result = lag_result(1)
+            result["steps"][1].update(change)
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                lag.validate(script, result)
+        result = lag_result(1)
+        result["steps"].pop()
+        with self.assertRaises(RuntimeError):
+            lag.validate(script, result)
+
+    def test_scroll_probes_measure_both_scroll_units(self):
+        steps = [{"kind": "scroll-lines", "count": 300, "no_frame_count": 1},
+                 {"kind": "scroll-pages", "count": 50, "no_frame_count": 0}]
+        self.assertEqual(lag.validate(lag.SCENARIOS["large-scroll"][2], {"steps": steps}), 350)
 
 
 class Interleaving(unittest.TestCase):

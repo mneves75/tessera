@@ -76,6 +76,26 @@ def launch(binary: str, data: Path, script: list[dict], file: str, extra: dict[s
     return result
 
 
+def validate(script: list[dict], result: dict) -> int:
+    """Count real work. A missed input or a completely undrawn step is not a fast sample."""
+    steps = result["steps"]
+    if len(steps) != len(script):
+        raise RuntimeError(f"probe returned {len(steps)} of {len(script)} steps")
+    events = 0
+    for i, (request, step) in enumerate(zip(script, steps)):
+        kind = f"scroll-{request['scroll']}" if "scroll" in request else request.get("type", "goto")
+        count = request.get("count", 0)
+        if step["kind"] != kind or step.get("count", 0) != count:
+            raise RuntimeError(f"expected {kind} step with {count} events at index {i}")
+        if count and step["no_frame_count"] >= count:
+            raise RuntimeError(f"no frames drawn during {kind}")
+        # The fixed typing scripts start with a goto. Auto-indent can add bytes.
+        if kind == "text" and step["buffer_len"] < steps[i - 1]["buffer_len"] + count:
+            raise RuntimeError("typed fewer bytes than requested")
+        events += count
+    return events
+
+
 def flatten(result: dict) -> dict:
     """Every number in the probe's report, keyed `<step>.<metric>[.<stat>]`; steps without events
     (goto, wait) are left out."""
@@ -101,6 +121,8 @@ def main() -> int:
     p.add_argument("--scenario", nargs="+", choices=list(SCENARIOS), default=list(SCENARIOS))
     p.add_argument("--json")
     a = p.parse_args()
+    if a.runs < 1:
+        p.error("--runs must be positive")
 
     cache = cache_dir()
     binaries = parse_binaries(a.binary)
@@ -108,7 +130,7 @@ def main() -> int:
     env = parse_env(a.env, names)
     files = {s: str(fixture(cache, name, size)) for s, (name, size, _) in SCENARIOS.items() if s in a.scenario}
     seed_file = str(fixture(cache, "seed.c", 4096))
-    report = {"runs": a.runs, "typed": TYPED,
+    report = {"runs": a.runs, "typed": TYPED, "events": 0, "errors": 0,
               "binaries": {n: {"path": b, "env": env[n]} for n, b in binaries.items()},
               "scripts": {s: SCENARIOS[s][2] for s in a.scenario},
               "raw": {s: {n: [] for n in names} for s in a.scenario}}
@@ -128,6 +150,7 @@ def main() -> int:
                     shutil.copytree(seeds[n], data, symlinks=True)
                     scratch.mkdir()
                     result = launch(binaries[n], data, SCENARIOS[s][2], files[s], env[n], scratch)
+                    report["events"] += validate(SCENARIOS[s][2], result)
                     report["raw"][s][n].append(result)
                     flat = flatten(result)
                     first = next((k for k in flat if k.endswith(".dispatch_us.p50")), None)
@@ -139,7 +162,7 @@ def main() -> int:
     report["comparisons"] = comparisons(report["scenarios"])
     if a.json:
         Path(a.json).write_text(json.dumps(report, indent=2) + "\n")
-    print(f"{a.runs} rounds, median [min-max]")
+    print(f"{a.runs} rounds, {report['events']} events, 0 errors, median [min-max]")
     print_report(report["scenarios"], report["comparisons"])
     return 0
 
