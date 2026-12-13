@@ -32,7 +32,9 @@ jobs:
 
   pure-crates:
     name: Shared crates (Linux)
-    runs-on: ubuntu-latest
+    # Pin the native toolchain. On ubuntu-26.04 both C++ test binaries abort
+    # with the default libstdc++. Run the full suite on the previous LTS.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,13 +47,12 @@ jobs:
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: pure-crates
+          key: shared-ubuntu-2404
       - name: Clippy & test shared crates
         run: |
-          crates=(-p safe_save -p npp_core -p npp_regex -p uchardet
+          crates=(-p safe_save -p npp_core -p npp_regex -p uchardet -p lexilla
                   -p run_workspace -p notes_core -p shortcuts_text -p tessera_ios_core)
-          # Keep Linux build coverage for every Lexilla test target. Its sole consumer is macOS.
-          cargo clippy --locked "${crates[@]}" -p lexilla --all-targets -- -D warnings
+          cargo clippy --locked "${crates[@]}" --all-targets -- -D warnings
           cargo test --locked "${crates[@]}"
 
   formal-and-apple:
