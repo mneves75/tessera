@@ -19,6 +19,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use flate2::bufread::MultiGzDecoder;
 use futures::AsyncReadExt as _;
 use futures::future::BoxFuture;
@@ -295,7 +296,7 @@ impl EgressProxy {
         let token = random_token()?;
         let expected: Arc<str> = Arc::from(format!(
             "Basic {}",
-            base64(format!("tessera:{token}").as_bytes())
+            STANDARD.encode(format!("tessera:{token}"))
         ));
         let open = Arc::new(Mutex::new(Open::default()));
         let accept = std::thread::Builder::new()
@@ -381,7 +382,7 @@ impl EgressProxy {
     pub fn authorization(&self) -> String {
         format!(
             "Basic {}",
-            base64(format!("tessera:{}", self.token).as_bytes())
+            STANDARD.encode(format!("tessera:{}", self.token))
         )
     }
 }
@@ -549,30 +550,6 @@ fn random_token() -> io::Result<String> {
     let mut bytes = [0u8; 16];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
-}
-
-/// Standard base64 with padding, as `Proxy-Authorization: Basic` spells its credentials.
-fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = usize::from(chunk[0]);
-        let b1 = chunk.get(1).copied().map_or(0, usize::from);
-        let b2 = chunk.get(2).copied().map_or(0, usize::from);
-        out.push(TABLE[b0 >> 2] as char);
-        out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((b1 & 0x0f) << 2) | (b2 >> 6)] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[b2 & 0x3f] as char
-        } else {
-            '='
-        });
-    }
-    out
 }
 
 /// The login shell's Node and npm.

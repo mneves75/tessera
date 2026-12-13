@@ -489,7 +489,8 @@ mod tests {
     /// Non-transparent pixels of `rendered` painted black at 32 px to the em.
     fn inked(rendered: &Rendered) -> usize {
         let svg = rendered.colored([0, 0, 0]);
-        let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).expect("the SVG parses");
+        let tree = resvg::usvg::Tree::from_str(&svg, &Default::default(), &Default::default())
+            .expect("the SVG parses");
         let size = tree.size().to_int_size();
         let scale = 32.0 * rendered.width_em / size.width() as f32;
         let (w, h) = (

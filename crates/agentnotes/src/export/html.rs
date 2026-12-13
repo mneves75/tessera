@@ -8,8 +8,11 @@
 //! - embeds MathJax inline/display SVGs without external fonts or scripts
 
 use std::fmt::Write as _;
+use std::io::Cursor;
 use std::path::{Component, Path};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use image::{ImageDecoder as _, ImageFormat, ImageReader, Limits, metadata::Orientation};
 use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
 };
@@ -18,6 +21,9 @@ use crate::preview::math::MathRenderer;
 
 /// Maximum local image size embedded into an exported HTML file (8 MiB).
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_SVG_METADATA_BYTES: usize = 256 * 1024;
+const MAX_SVG_METADATA_NODES: u32 = 4096;
+const SVG_NS: &str = "http://www.w3.org/2000/svg";
 
 const CSP_META: &str = r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;">"#;
 
@@ -215,7 +221,12 @@ pub fn export_html(
         | Options::ENABLE_MATH
         | Options::ENABLE_WIKILINKS;
 
-    let mut body = String::with_capacity(markdown.len() * 2);
+    let mut html = String::with_capacity(EMBEDDED_STYLE.len() + markdown.len() * 2);
+    let escaped_title = escape_html(title);
+    let _ = write!(
+        html,
+        "<!DOCTYPE html>\n<html lang=\"pt-BR\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n{CSP_META}\n<title>{escaped_title}</title>\n<style>{EMBEDDED_STYLE}</style>\n</head>\n<body>\n<main>\n"
+    );
     let mut state = RenderState {
         vault,
         note_dir,
@@ -230,13 +241,10 @@ pub fn export_html(
     };
 
     for event in Parser::new_ext(markdown, options) {
-        render_event(&mut body, event, &mut state);
+        render_event(&mut html, event, &mut state);
     }
-
-    let escaped_title = escape_html(title);
-    format!(
-        "<!DOCTYPE html>\n<html lang=\"pt-BR\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n{CSP_META}\n<title>{escaped_title}</title>\n<style>{EMBEDDED_STYLE}</style>\n</head>\n<body>\n<main>\n{body}</main>\n</body>\n</html>\n"
-    )
+    html.push_str("</main>\n</body>\n</html>\n");
+    html
 }
 
 struct PendingImage {
@@ -522,17 +530,17 @@ fn emit_image(out: &mut String, img: &PendingImage, vault: Option<&Path>, note_d
     }
 
     if let Some((mime, bytes)) = read_vault_image(url, vault, note_dir) {
-        let encoded = encode_base64(&bytes);
-        let alt = escape_attr(&img.alt);
-        let title_attr = if img.title.is_empty() {
-            String::new()
-        } else {
-            format!(" title=\"{}\"", escape_attr(&img.title))
-        };
-        let _ = write!(
-            out,
-            "<img src=\"data:{mime};base64,{encoded}\" alt=\"{alt}\"{title_attr}>"
-        );
+        let _ = write!(out, "<img src=\"data:{mime};base64,");
+        out.reserve(bytes.len().div_ceil(3) * 4);
+        STANDARD.encode_string(&bytes, out);
+        let _ = write!(out, "\" alt=\"{}\"", escape_attr(&img.alt));
+        if !img.title.is_empty() {
+            let _ = write!(out, " title=\"{}\"", escape_attr(&img.title));
+        }
+        if let Some((width, height)) = intrinsic_dimensions(mime, &bytes) {
+            let _ = write!(out, " width=\"{width}\" height=\"{height}\"");
+        }
+        out.push('>');
     } else {
         let label = if img.alt.trim().is_empty() {
             "imagem local"
@@ -545,6 +553,86 @@ fn emit_image(out: &mut String, img: &PendingImage, vault: Option<&Path>, note_d
             escape_html(label)
         );
     }
+}
+
+fn intrinsic_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
+    let format = match mime {
+        "image/png" => ImageFormat::Png,
+        "image/jpeg" => ImageFormat::Jpeg,
+        "image/gif" => ImageFormat::Gif,
+        "image/webp" => return webp_dimensions(bytes),
+        "image/svg+xml" => return svg_dimensions(bytes),
+        _ => return None,
+    };
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(MAX_IMAGE_BYTES);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().ok()?;
+    oriented_dimensions(decoder.dimensions(), decoder.orientation().ok()?)
+}
+
+fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
+    // Browsers differ on WebP orientation. Reject any EXIF chunk without allocating it.
+    decoder.set_memory_limit(0);
+    if !matches!(decoder.exif_metadata(), Ok(None)) {
+        return None;
+    }
+    oriented_dimensions(decoder.dimensions(), Orientation::NoTransforms)
+}
+
+fn oriented_dimensions(
+    (width, height): (u32, u32),
+    orientation: Orientation,
+) -> Option<(u32, u32)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+
+    // Browsers honor EXIF orientation when laying out the decoded image.
+    match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => Some((height, width)),
+        _ => Some((width, height)),
+    }
+}
+
+fn svg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() > MAX_SVG_METADATA_BYTES {
+        return None;
+    }
+    let xml = std::str::from_utf8(bytes).ok()?;
+    let doc = roxmltree::Document::parse_with_options(
+        xml,
+        roxmltree::ParsingOptions {
+            nodes_limit: MAX_SVG_METADATA_NODES,
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    let root = doc.root_element();
+    if !root.has_tag_name((SVG_NS, "svg")) || root.attribute("style").is_some() {
+        return None;
+    }
+    let width = svg_pixels(root.attribute("width")?)?;
+    let height = svg_pixels(root.attribute("height")?)?;
+    if doc.descendants().any(|node| {
+        node.has_tag_name((SVG_NS, "style"))
+            || node.pi().is_some_and(|pi| pi.target == "xml-stylesheet")
+            || matches!(node.attribute("attributeName"), Some("width" | "height"))
+    }) {
+        return None;
+    }
+    Some((width, height))
+}
+
+fn svg_pixels(value: &str) -> Option<u32> {
+    let value = value.trim();
+    let pixels = value.strip_suffix("px").unwrap_or(value).parse().ok()?;
+    (pixels > 0).then_some(pixels)
 }
 
 fn read_vault_image(
@@ -734,35 +822,124 @@ fn escape_attr(text: &str) -> String {
     escape_html(text)
 }
 
-/// Standard Base64 encoder (RFC 4648) with `=` padding, zero external dependencies.
+#[cfg(test)]
 pub(crate) fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(triple & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
+    STANDARD.encode(input)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_raster_reserves_oriented_dimensions_and_keeps_each_label() {
+        use image::ExtendedColorType;
+        use image::codecs::jpeg::JpegEncoder;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut jpeg = Vec::new();
+        JpegEncoder::new(&mut jpeg)
+            .encode(&[128; 24], 4, 2, ExtendedColorType::Rgb8)
+            .expect("encode JPEG");
+        // APP1 EXIF with an IFD0 orientation tag set to 6 (90° clockwise).
+        jpeg.splice(
+            2..2,
+            *b"\xFF\xE1\x00\x22Exif\0\0II\x2A\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0",
+        );
+        std::fs::write(dir.path().join("foto.jpg"), &jpeg).expect("write JPEG");
+
+        let html = export_html(
+            "![Primeira](foto.jpg \"Legenda A\")\n\n![Segunda](foto.jpg \"Legenda B\")",
+            "Nota",
+            Some(dir.path()),
+            None,
+            None,
+        );
+        let data = encode_base64(&jpeg);
+        assert!(html.contains(&format!(
+            "<img src=\"data:image/jpeg;base64,{data}\" alt=\"Primeira\" title=\"Legenda A\" width=\"2\" height=\"4\">"
+        )));
+        assert!(html.contains(&format!(
+            "<img src=\"data:image/jpeg;base64,{data}\" alt=\"Segunda\" title=\"Legenda B\" width=\"2\" height=\"4\">"
+        )));
+    }
+
+    #[test]
+    fn embedded_images_without_readable_raster_dimensions_keep_the_existing_markup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let png = b"\x89PNG\r\n\x1A\n\0\0\0\x0DIHDR";
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 8"/>"#;
+        std::fs::write(dir.path().join("incompleta.png"), png).expect("write PNG");
+        std::fs::write(dir.path().join("icone.svg"), svg).expect("write SVG");
+
+        let html = export_html(
+            "![Incompleta](incompleta.png)\n\n![Ícone](icone.svg)",
+            "Nota",
+            Some(dir.path()),
+            None,
+            None,
+        );
+        assert!(html.contains(&format!(
+            "<img src=\"data:image/png;base64,{}\" alt=\"Incompleta\">",
+            encode_base64(png)
+        )));
+        assert!(html.contains(&format!(
+            "<img src=\"data:image/svg+xml;base64,{}\" alt=\"Ícone\">",
+            encode_base64(svg)
+        )));
+    }
+
+    #[test]
+    fn export_reserves_sizes_for_plain_webp_and_explicit_svg() {
+        use image::{ExtendedColorType, ImageEncoder as _, codecs::webp::WebPEncoder};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut webp = Vec::new();
+        WebPEncoder::new_lossless(&mut webp)
+            .encode(&[128; 24], 4, 2, ExtendedColorType::Rgb8)
+            .expect("encode plain WebP");
+        std::fs::write(dir.path().join("simples.webp"), &webp).expect("write plain WebP");
+        webp.clear();
+        let mut encoder = WebPEncoder::new_lossless(&mut webp);
+        encoder
+            .set_exif_metadata(
+                b"II\x2A\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec(),
+            )
+            .expect("EXIF orientation");
+        encoder
+            .write_image(&[128; 24], 4, 2, ExtendedColorType::Rgb8)
+            .expect("encode WebP");
+        std::fs::write(dir.path().join("foto.webp"), &webp).expect("write WebP");
+        let exif_chunk = webp
+            .windows(4)
+            .position(|b| b == b"EXIF")
+            .expect("EXIF chunk");
+        webp[exif_chunk + 4..exif_chunk + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        std::fs::write(dir.path().join("truncada.webp"), &webp).expect("write truncated WebP");
+        std::fs::write(
+            dir.path().join("icone.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="12px" height="8"/>"#,
+        )
+        .expect("write SVG");
+        std::fs::write(
+            dir.path().join("estilo.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"><style>svg { width: 20px; }</style></svg>"#,
+        )
+        .expect("write SVG with style");
+
+        let html = export_html(
+            "![Simples](simples.webp)\n\n![Foto](foto.webp)\n\n![Truncada](truncada.webp)\n\n![Ícone](icone.svg)\n\n![Estilo](estilo.svg)",
+            "Nota",
+            Some(dir.path()),
+            None,
+            None,
+        );
+        assert!(html.contains("alt=\"Simples\" width=\"4\" height=\"2\">"));
+        assert!(html.contains("alt=\"Foto\">"));
+        assert!(html.contains("alt=\"Ícone\" width=\"12\" height=\"8\">"));
+        assert!(html.contains("alt=\"Truncada\">"));
+        assert!(html.contains("alt=\"Estilo\">"));
+    }
 
     #[test]
     fn table_renders_inside_keyboard_accessible_wrapper_with_col_scope() {

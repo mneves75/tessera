@@ -48,8 +48,6 @@ fn markdown_doc(max_chunks: usize) -> impl Strategy<Value = String> {
 proptest! {
     #![proptest_config(prop_cfg(128))]
 
-    /// Guards `export::html::render_event` (cccc cog=65), `emit_image` (cog=12),
-    /// `read_vault_image` (cog=15), `percent_decode` (cog=7), and `encode_base64` (cog=7):
     /// HTML export enforces the zero-network CSP meta tag, escapes all raw `<script>`/`<iframe>`
     /// tags, blocks `javascript:`/`vbscript:`/`data:` link hrefs, and never emits external
     /// `http(s)://` or `//` `<img src=...>` subresource fetches.
