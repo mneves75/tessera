@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import TesseraIOS
 
@@ -967,7 +968,7 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertFalse(rejected.accepted)
         XCTAssertFalse(doc.hasUnsavedChanges)
         XCTAssertEqual(doc.model.text.utf8.count, TesseraDocumentModel.maxDocumentBytes - 4)
-        XCTAssertTrue(doc.model.lastError?.contains("save limit") == true)
+        XCTAssertTrue(doc.model.issue?.message.contains("save limit") == true)
 
         // Switching an 8.5 MiB UTF-8 file to UTF-16 LE (> 17 MiB) must also reject before mutating encoding.
         let tenMiBDoc = TesseraBoundDocument(
@@ -982,7 +983,7 @@ final class TesseraIOSTests: XCTestCase {
         ))
         XCTAssertFalse(tenMiBDoc.updateEncoding("UTF-16 LE"))
         XCTAssertEqual(tenMiBDoc.model.encoding, "UTF-8")
-        XCTAssertTrue(tenMiBDoc.model.lastError?.contains("save limit") == true)
+        XCTAssertTrue(tenMiBDoc.model.issue?.message.contains("save limit") == true)
     }
 
     @MainActor
@@ -1021,7 +1022,7 @@ final class TesseraIOSTests: XCTestCase {
             XCTAssertFalse(overLimit.accepted, variant.encoding)
             XCTAssertEqual(model.revision, revisionAtLimit, variant.encoding)
             XCTAssertEqual(model.snapshot, snapshotAtLimit, variant.encoding)
-            XCTAssertTrue(model.lastError?.contains("save limit") == true, variant.encoding)
+            XCTAssertTrue(model.issue?.message.contains("save limit") == true, variant.encoding)
         }
     }
 
@@ -1282,7 +1283,7 @@ final class TesseraIOSTests: XCTestCase {
         ))
         XCTAssertFalse(losslessDoc.convertToUtf8())
         XCTAssertEqual(losslessDoc.model.encoding, "Windows-1252")
-        XCTAssertTrue(losslessDoc.model.lastError?.contains("save limit") == true)
+        XCTAssertTrue(losslessDoc.model.issue?.message.contains("save limit") == true)
 
         let lossyDoc = TesseraBoundDocument(
             fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("lossy-unlock-limit.txt")
@@ -1297,7 +1298,7 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertFalse(lossyDoc.confirmLossyDecodeOverwriteToUtf8())
         XCTAssertEqual(lossyDoc.model.encoding, "Windows-1252")
         XCTAssertFalse(lossyDoc.model.lossless)
-        XCTAssertTrue(lossyDoc.model.lastError?.contains("save limit") == true)
+        XCTAssertTrue(lossyDoc.model.issue?.message.contains("save limit") == true)
     }
 
     @MainActor
@@ -1317,7 +1318,7 @@ final class TesseraIOSTests: XCTestCase {
         ))
         XCTAssertFalse(doc.updateEol("CRLF"))
         XCTAssertEqual(doc.model.eol, "LF")
-        XCTAssertTrue(doc.model.lastError?.contains("save limit") == true)
+        XCTAssertTrue(doc.model.issue?.message.contains("save limit") == true)
     }
 
     @MainActor
@@ -1349,7 +1350,7 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertEqual(doc.model.text.utf8.count, original.utf8.count)
         XCTAssertTrue(doc.model.text.hasPrefix("ab123cd"))
         XCTAssertTrue(doc.model.exceptions.isEmpty)
-        XCTAssertTrue(doc.model.lastError?.contains("save limit") == true)
+        XCTAssertTrue(doc.model.issue?.message.contains("save limit") == true)
     }
 
     @MainActor
@@ -1499,7 +1500,7 @@ final class TesseraIOSTests: XCTestCase {
         // Prior consent must be rejected even though syncFromState already updated syncedLoadGeneration.
         XCTAssertFalse(doc.confirmLossyDecodeOverwriteToUtf8(expectedLoadGeneration: consentGeneration))
         XCTAssertEqual(doc.model.text, "v2-reloaded\n")
-        XCTAssertTrue(doc.model.lastError?.contains("reloaded") == true)
+        XCTAssertTrue(doc.model.issue?.message.contains("reloaded") == true)
     }
 
     func testWriteBoundReportsDirectoryNotWritableInReadOnlyParentDir() throws {
@@ -1564,7 +1565,7 @@ final class TesseraIOSTests: XCTestCase {
             return
         }
         doc.syncFromState()
-        XCTAssertTrue(doc.model.lastErrorWasDirectoryNotWritable)
+        XCTAssertTrue(doc.model.issue?.kind == .directoryNotWritable)
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "original\n")
 
         // "Save a Copy…" exports cleanly via safe_save into another writable folder without altering original.
@@ -1916,7 +1917,7 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertFalse(rejected.accepted)
         XCTAssertFalse(doc.hasUnsavedChanges)
         XCTAssertEqual(doc.model.text, "seed\n")
-        XCTAssertTrue(doc.model.lastError?.contains("line break") == true)
+        XCTAssertTrue(doc.model.issue?.message.contains("line break") == true)
 
         XCTAssertThrowsError(try TesseraCoreBridge.writeBound(
             url: fileURL,
@@ -2022,6 +2023,98 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertTrue(headEdit.changed)
         XCTAssertEqual(doc.model.exceptions.first, EolException(offset: 3, eol: "CRLF"))
         XCTAssertEqual(doc.model.exceptions.last, EolException(offset: (excCount - 1) * 2 + 3, eol: "CRLF"))
+    }
+
+    @MainActor
+    func testStaleAutosaveCannotConsumeLossyApprovalForNewText() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("unmodified".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let document = TesseraBoundDocument(fileURL: url)
+        try document.read(from: url)
+        document.syncFromState()
+        XCTAssertTrue(document.updateEncoding("Windows-1252"))
+        XCTAssertTrue(document.updateText("old 😀"))
+        let stale = try document.contents(forType: "public.plain-text")
+        XCTAssertTrue(document.updateText("new 😀"))
+        XCTAssertTrue(document.allowLossySaveOnce(for: document.model.version))
+        XCTAssertThrowsError(try document.writeContents(stale, andAttributes: nil, safelyTo: url, for: .forOverwriting))
+        XCTAssertEqual(try Data(contentsOf: url), Data("unmodified".utf8))
+        let approved = try document.contents(forType: "public.plain-text")
+        try document.writeContents(approved, andAttributes: nil, safelyTo: url, for: .forOverwriting)
+        XCTAssertEqual(try Data(contentsOf: url), Data("new ?".utf8))
+        XCTAssertThrowsError(try document.writeContents(approved, andAttributes: nil, safelyTo: url, for: .forOverwriting))
+    }
+
+    @MainActor
+    func testFailedSaveBeforeWritingRevokesLossyApproval() async throws {
+        final class RefusingSave: TesseraBoundDocument, @unchecked Sendable {
+            override func save(to url: URL, for operation: UIDocument.SaveOperation, completionHandler: ((Bool) -> Void)? = nil) {
+                completionHandler?(false)
+            }
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("unchanged".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let document = RefusingSave(fileURL: url)
+        try document.read(from: url)
+        document.syncFromState()
+        XCTAssertTrue(document.updateEncoding("Windows-1252"))
+        XCTAssertTrue(document.updateText("unsafe 😀"))
+        XCTAssertTrue(document.allowLossySaveOnce(for: document.model.version))
+        let outcome = await document.closeForEditor()
+        XCTAssertEqual(outcome, .saveFailed)
+        let pending = try document.contents(forType: "public.plain-text")
+        XCTAssertThrowsError(try document.writeContents(pending, andAttributes: nil, safelyTo: url, for: .forOverwriting))
+        XCTAssertEqual(try Data(contentsOf: url), Data("unchanged".utf8))
+    }
+
+    @MainActor
+    func testReloadDuringSaveDoesNotOfferRecoveryForNewDocument() async throws {
+        final class ReloadingDocument: TesseraBoundDocument, @unchecked Sendable {
+            override func save(to url: URL, for operation: UIDocument.SaveOperation, completionHandler: ((Bool) -> Void)? = nil) {
+                XCTAssertNoThrow(try read(from: url))
+                completionHandler?(false)
+            }
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("reloaded".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let document = ReloadingDocument(fileURL: url)
+        XCTAssertTrue(document.updateText("edit"))
+        let outcome = await document.closeForEditor()
+        XCTAssertEqual(outcome, .keptOpen)
+        XCTAssertEqual(document.model.text, "reloaded")
+        XCTAssertFalse(document.model.isClosing)
+    }
+
+    @MainActor
+    func testEditorBarsKeepTheirSizeAsCountsAndWrappingChange() {
+        for width in [320.0, 390.0, 1024.0] {
+            for typeSize in [DynamicTypeSize.large, .accessibility3] {
+                let proposal = CGSize(width: width, height: 1000)
+                func status(_ full: Bool) -> CGSize {
+                    UIHostingController(rootView: EditorStatusBar(
+                        lines: full ? 500_001 : 1,
+                        words: full ? 8_388_608 : 0,
+                        chars: full ? 16_777_216 : 0,
+                        encoding: "Windows-1252", eol: "CRLF"
+                    ).dynamicTypeSize(typeSize)).sizeThatFits(in: proposal)
+                }
+                func bar(_ wrap: Bool) -> CGSize {
+                    UIHostingController(rootView: EditorGlassBar(
+                        wrapLines: .constant(wrap), isReadOnly: false, isClosing: false,
+                        onFind: {}, onFormat: {}, onLineTools: {}
+                    ).dynamicTypeSize(typeSize)).sizeThatFits(in: proposal)
+                }
+                let context = "width \(width) type \(typeSize)"
+                XCTAssertEqual(status(true), status(false), context)
+                XCTAssertEqual(bar(true), bar(false), context)
+                XCTAssertLessThanOrEqual(status(true).width, width, context)
+                XCTAssertLessThanOrEqual(bar(true).width, width, context)
+                XCTAssertGreaterThanOrEqual(bar(true).height, 44, context)
+            }
+        }
     }
 
     @MainActor
@@ -2343,12 +2436,12 @@ final class TesseraIOSTests: XCTestCase {
             fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("autosave-err.txt")
         )
         doc.applyDecoded(try TesseraCoreBridge.decode(data: Data("hello\n".utf8)))
-        XCTAssertNil(doc.model.lastError)
+        XCTAssertNil(doc.model.issue?.message)
 
         doc.handleError(TesseraCoreError.lossyEncoding("blocked"), userInteractionPermitted: false)
         try await Task.sleep(for: .milliseconds(30))
-        XCTAssertEqual(doc.model.lastError, "blocked")
-        XCTAssertTrue(doc.model.lastErrorWasLossy)
+        XCTAssertEqual(doc.model.issue?.message, "blocked")
+        XCTAssertTrue(doc.model.issue?.kind == .lossy)
     }
 
     @MainActor
@@ -2375,7 +2468,7 @@ final class TesseraIOSTests: XCTestCase {
             doc.handleError(error, userInteractionPermitted: false)
         }
         try await Task.sleep(for: .milliseconds(30))
-        XCTAssertTrue(doc.model.lastErrorWasLossy)
+        XCTAssertTrue(doc.model.issue?.kind == .lossy)
 
         // Adding a BOM (`UTF-16 LE`) allows atomic save and lossless reopen.
         XCTAssertTrue(doc.updateEncoding("UTF-16 LE"))

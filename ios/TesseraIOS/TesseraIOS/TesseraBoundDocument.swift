@@ -45,6 +45,28 @@ struct DocumentSnapshot: Sendable, Equatable {
 private struct VersionedSavePayload: Sendable {
     let snapshot: DocumentSnapshot
     let loadGeneration: UInt64
+    let snapshotRevision: UInt64
+}
+
+struct DocumentIssue: Sendable {
+    enum Kind { case general, lossy, directoryNotWritable }
+
+    let message: String
+    let kind: Kind
+
+    init(_ message: String) {
+        self.message = message
+        kind = .general
+    }
+
+    init(_ error: any Error) {
+        message = error.localizedDescription
+        kind = switch error as? TesseraCoreError {
+        case .lossyEncoding: .lossy
+        case .directoryNotWritable: .directoryNotWritable
+        default: .general
+        }
+    }
 }
 
 enum ReplaceApplyStatus: Sendable, Equatable {
@@ -172,32 +194,26 @@ private final class LockedDocumentState: @unchecked Sendable {
     private var boundFile: SafeSaveBinding?
     private var snapshot = DocumentSnapshot()
     private var loadGeneration: UInt64 = 0
+    private var snapshotRevision: UInt64 = 0
     private var allowLossyOnce = false
-    private var lastError: String?
-    private var lastErrorWasLossy = false
-    private var lastErrorWasDirectoryNotWritable = false
+    private var issue: DocumentIssue?
 
-    func readLoadedState() -> (snapshot: DocumentSnapshot, generation: UInt64) {
-        lock.withLock { (snapshot, loadGeneration) }
+    func readLoadedState() -> VersionedSavePayload {
+        lock.withLock {
+            VersionedSavePayload(snapshot: snapshot, loadGeneration: loadGeneration, snapshotRevision: snapshotRevision)
+        }
     }
 
     func currentLoadGeneration() -> UInt64 {
         lock.withLock { loadGeneration }
     }
 
-    func setSnapshot(_ next: DocumentSnapshot) {
+    @discardableResult
+    func setSnapshot(_ next: DocumentSnapshot, expectedLoadGeneration: UInt64? = nil) -> Bool {
         lock.withLock {
+            if let expectedLoadGeneration, loadGeneration != expectedLoadGeneration { return false }
             snapshot = next
-            allowLossyOnce = false
-        }
-    }
-
-    func setSnapshot(_ next: DocumentSnapshot, expectedLoadGeneration: UInt64) -> Bool {
-        lock.withLock {
-            guard loadGeneration == expectedLoadGeneration else {
-                return false
-            }
-            snapshot = next
+            snapshotRevision &+= 1
             allowLossyOnce = false
             return true
         }
@@ -210,21 +226,22 @@ private final class LockedDocumentState: @unchecked Sendable {
             snapshot = loaded
             loadGeneration &+= 1
             allowLossyOnce = false
-            lastError = nil
-            lastErrorWasLossy = false
-            lastErrorWasDirectoryNotWritable = false
+            issue = nil
         }
     }
 
-    func bindingForSave(expectedLoadGeneration: UInt64) -> (binding: SafeSaveBinding?, allowLossy: Bool)? {
+    func bindingForSave(_ payload: VersionedSavePayload) -> (binding: SafeSaveBinding?, allowLossy: Bool)? {
         lock.withLock {
-            guard loadGeneration == expectedLoadGeneration else {
-                return nil
-            }
-            let allowLossy = allowLossyOnce
-            allowLossyOnce = false
-            return (boundFile, allowLossy)
+            guard loadGeneration == payload.loadGeneration else { return nil }
+            // An older autosave may still be in flight. It cannot use a later edit's approval.
+            let approved = allowLossyOnce && snapshotRevision == payload.snapshotRevision
+            if approved { allowLossyOnce = false }
+            return (boundFile, approved)
         }
+    }
+
+    func revokeLossySave() {
+        lock.withLock { allowLossyOnce = false }
     }
 
     func setBinding(_ next: SafeSaveBinding, expectedLoadGeneration: UInt64) {
@@ -244,37 +261,15 @@ private final class LockedDocumentState: @unchecked Sendable {
         }
     }
 
-    func recordError(_ error: Error) {
-        let message = error.localizedDescription
-        let isLossy: Bool
-        let isDirNotWritable: Bool
-        switch error as? TesseraCoreError {
-        case .lossyEncoding:
-            isLossy = true
-            isDirNotWritable = false
-        case .directoryNotWritable:
-            isLossy = false
-            isDirNotWritable = true
-        default:
-            isLossy = false
-            isDirNotWritable = false
-        }
-        lock.withLock {
-            lastError = message
-            lastErrorWasLossy = isLossy
-            lastErrorWasDirectoryNotWritable = isDirNotWritable
-        }
+    func recordError(_ error: any Error) {
+        let reported = DocumentIssue(error)
+        lock.withLock { issue = reported }
     }
 
-    func drainError() -> (message: String, wasLossy: Bool, wasDirectoryNotWritable: Bool)? {
+    func drainError() -> DocumentIssue? {
         lock.withLock {
-            guard let current = lastError else { return nil }
-            let wasLossy = lastErrorWasLossy
-            let wasDir = lastErrorWasDirectoryNotWritable
-            lastError = nil
-            lastErrorWasLossy = false
-            lastErrorWasDirectoryNotWritable = false
-            return (current, wasLossy, wasDir)
+            defer { issue = nil }
+            return issue
         }
     }
 }
@@ -306,9 +301,7 @@ final class TesseraDocumentModel {
     var isClosing = false
     var isDocumentEditingDisabled = false
     var isBackgroundOperationRunning = false
-    var lastError: String?
-    var lastErrorWasLossy = false
-    var lastErrorWasDirectoryNotWritable = false
+    var issue: DocumentIssue?
 
     init(snapshot: DocumentSnapshot = DocumentSnapshot(), loadGeneration: UInt64 = 0) {
         self.text = snapshot.text
@@ -1073,21 +1066,15 @@ final class TesseraDocumentModel {
     }
 
     private func recordSaveLimitError(for targetEncoding: String) {
-        lastError = "Edit exceeds the \(Self.maxDocumentBytes / (1024 * 1024)) MiB iOS save limit for \(targetEncoding)."
-        lastErrorWasLossy = false
-        lastErrorWasDirectoryNotWritable = false
+        issue = DocumentIssue("Edit exceeds the \(Self.maxDocumentBytes / (1024 * 1024)) MiB iOS save limit for \(targetEncoding).")
     }
 
     private func recordLineBreakLimitError() {
-        lastError = "Edit exceeds the \(Self.maxLineBreaks) line break iOS limit."
-        lastErrorWasLossy = false
-        lastErrorWasDirectoryNotWritable = false
+        issue = DocumentIssue("Edit exceeds the \(Self.maxLineBreaks) line break iOS limit.")
     }
 
     private func recordEolExceptionLimitError() {
-        lastError = "Edit exceeds the \(Self.maxEolExceptions) mixed line-ending iOS limit."
-        lastErrorWasLossy = false
-        lastErrorWasDirectoryNotWritable = false
+        issue = DocumentIssue("Edit exceeds the \(Self.maxEolExceptions) mixed line-ending iOS limit.")
     }
 
     func clearBulkEditIfMatching(_ id: UInt64) {
@@ -1334,9 +1321,7 @@ final class TesseraDocumentModel {
         lossless = true
         eolEpoch &+= 1
         latestBulkEdit = nil
-        lastError = nil
-        lastErrorWasLossy = false
-        lastErrorWasDirectoryNotWritable = false
+        issue = nil
         revision &+= 1
         return true
     }
@@ -1357,9 +1342,7 @@ final class TesseraDocumentModel {
         openedLossy = false
         eolEpoch &+= 1
         latestBulkEdit = nil
-        lastError = nil
-        lastErrorWasLossy = false
-        lastErrorWasDirectoryNotWritable = false
+        issue = nil
         revision &+= 1
         return true
     }
@@ -1375,9 +1358,7 @@ final class TesseraDocumentModel {
         syncedLoadGeneration = loadGeneration
         eolEpoch &+= 1
         latestBulkEdit = nil
-        lastError = nil
-        lastErrorWasLossy = false
-        lastErrorWasDirectoryNotWritable = false
+        issue = nil
         revision &+= 1
     }
 }
@@ -1393,7 +1374,7 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
             return cachedModel
         }
         let loaded = state.readLoadedState()
-        let created = TesseraDocumentModel(snapshot: loaded.snapshot, loadGeneration: loaded.generation)
+        let created = TesseraDocumentModel(snapshot: loaded.snapshot, loadGeneration: loaded.loadGeneration)
         created.isDocumentEditingDisabled = documentState.contains(.editingDisabled)
         cachedModel = created
         return created
@@ -1432,13 +1413,11 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     @MainActor
     func syncFromState() {
         let loaded = state.readLoadedState()
-        if loaded.generation != model.syncedLoadGeneration {
-            model.applyLoaded(loaded.snapshot.asDecoded, loadGeneration: loaded.generation)
+        if loaded.loadGeneration != model.syncedLoadGeneration {
+            model.applyLoaded(loaded.snapshot.asDecoded, loadGeneration: loaded.loadGeneration)
         }
         if let drained = state.drainError() {
-            model.lastError = drained.message
-            model.lastErrorWasLossy = drained.wasLossy
-            model.lastErrorWasDirectoryNotWritable = drained.wasDirectoryNotWritable
+            model.issue = drained
         }
         refreshDocumentState()
     }
@@ -1745,8 +1724,7 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
            expectedLoadGeneration != state.currentLoadGeneration()
            || expectedLoadGeneration != model.syncedLoadGeneration {
             syncFromState()
-            model.lastError = "The file reloaded from disk. Review the updated contents and confirm again before overwriting."
-            model.lastErrorWasLossy = false
+            model.issue = DocumentIssue("The file reloaded from disk. Review the updated contents and confirm again before overwriting.")
             return false
         }
         guard !isMutationBlocked, !syncIfReloaded() else {
@@ -1764,9 +1742,7 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     func acceptsRecovery(for version: TesseraDocumentModel.Version) -> Bool {
         guard !model.isClosing else { return false }
         guard !syncIfReloaded(), model.version == version else {
-            model.lastError = "Document changed. Review the current text before trying again."
-            model.lastErrorWasLossy = false
-            model.lastErrorWasDirectoryNotWritable = false
+            model.issue = DocumentIssue("Document changed. Review the current text before trying again.")
             return false
         }
         return true
@@ -1776,9 +1752,7 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     func allowLossySaveOnce(for version: TesseraDocumentModel.Version) -> Bool {
         guard acceptsRecovery(for: version),
               state.requestLossySaveOnce(for: version.loadGeneration) else { return false }
-        model.lastError = nil
-        model.lastErrorWasLossy = false
-        model.lastErrorWasDirectoryNotWritable = false
+        model.issue = nil
         return true
     }
 
@@ -1794,10 +1768,18 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
         if version != nil {
             updateChangeCount(.cleared)
         } else if wasDirty && model.lossless {
+            let saving = model.version
             let saved = await withCheckedContinuation { done in
                 save(to: fileURL, for: .forOverwriting) { done.resume(returning: $0) }
             }
+            // A provider may fail before invoking the writer that normally consumes consent.
+            state.revokeLossySave()
             syncFromState()
+            guard model.version == saving else {
+                model.isClosing = false
+                model.issue = DocumentIssue("The file changed during save. Review its contents before closing.")
+                return .keptOpen
+            }
             guard saved else {
                 model.isClosing = false
                 return .saveFailed
@@ -1813,9 +1795,7 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
         if wasDirty, let version, model.version == version {
             updateChangeCount(.done)
         }
-        model.lastError = "Unable to close the document. Your text is still open."
-        model.lastErrorWasLossy = false
-        model.lastErrorWasDirectoryNotWritable = false
+        model.issue = DocumentIssue("Unable to close the document. Your text is still open.")
         return .keptOpen
     }
 
@@ -1862,7 +1842,7 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
                 "Lossy-decoded document (\(loaded.snapshot.encoding)) cannot overwrite original bytes; save a UTF-8 copy or confirm overwrite first."
             )
         }
-        return VersionedSavePayload(snapshot: loaded.snapshot, loadGeneration: loaded.generation)
+        return loaded
     }
 
     nonisolated override func writeContents(
@@ -1887,7 +1867,7 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
             }
         }
 
-        guard let saveCtx = state.bindingForSave(expectedLoadGeneration: payload.loadGeneration) else {
+        guard let saveCtx = state.bindingForSave(payload) else {
             throw TesseraCoreError.coreFailure(
                 "Document reloaded from disk while save was pending; save aborted to preserve external changes."
             )

@@ -244,7 +244,7 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         guard opened else {
             presentAlert(
                 title: "Open Failed",
-                message: document.model.lastError ?? "Could not read \(url.lastPathComponent)."
+                message: document.model.issue?.message ?? "Could not read \(url.lastPathComponent)."
             ) { [weak self] in
                 self?.drainQueuedExternalURLs()
             }
@@ -285,7 +285,7 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         case .closed:
             dismissEditorAndDrainQueue()
         case .saveFailed:
-            if document.model.lastErrorWasLossy {
+            if document.model.issue?.kind == .lossy {
                 presentLossySaveRecovery(for: document)
             } else {
                 presentConflictRecovery(for: document)
@@ -312,7 +312,7 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
             : "Encoding May Not Reopen Losslessly (\(document.model.encoding))"
         let alert = UIAlertController(
             title: title,
-            message: document.model.lastError ?? "Some characters cannot be saved losslessly in \(document.model.encoding).",
+            message: document.model.issue?.message ?? "Some characters cannot be saved losslessly in \(document.model.encoding).",
             preferredStyle: .alert
         )
         if let bomTarget {
@@ -347,7 +347,7 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     private func presentConflictRecovery(for document: TesseraBoundDocument) {
         let version = document.model.version
         let presenter = presentedViewController ?? self
-        let isDirNotWritable = document.model.lastErrorWasDirectoryNotWritable
+        let isDirNotWritable = document.model.issue?.kind == .directoryNotWritable
         let title = isDirNotWritable
             ? "Folder Does Not Allow Safe Save"
             : "Unable to Overwrite Original File"
@@ -356,7 +356,7 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
             : "The file changed on disk since it was opened."
         let alert = UIAlertController(
             title: title,
-            message: document.model.lastError ?? defaultMessage,
+            message: document.model.issue?.message ?? defaultMessage,
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "Save a Copy…", style: .default) { [weak self] _ in
