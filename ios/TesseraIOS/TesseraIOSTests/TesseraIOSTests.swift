@@ -985,6 +985,46 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertTrue(tenMiBDoc.model.lastError?.contains("save limit") == true)
     }
 
+    @MainActor
+    func testEditAtExactSaveLimitUsesSelectedEncodingUnits() {
+        let variants: [(encoding: String, bytesPerUnit: Int, bomBytes: Int, eol: String, exception: String)] = [
+            ("UTF-8", 1, 0, "CRLF", "LF"),
+            ("UTF-8 BOM", 1, 3, "LF", "CRLF"),
+            ("UTF-16 LE", 2, 2, "CR", "CRLF"),
+            ("UTF-16 BE", 2, 2, "CRLF", "CR"),
+            ("UTF-16 LE No BOM", 2, 0, "LF", "CRLF"),
+            ("UTF-16 BE No BOM", 2, 0, "CRLF", "LF"),
+        ]
+        let prefix = "é\n👩🏾‍💻e\u{301}\n"
+        for variant in variants {
+            let prefixUnits = variant.bytesPerUnit == 1 ? prefix.utf8.count : prefix.utf16.count
+            // One of the two breaks is CRLF, adding one code unit on save.
+            let maxUnits = (TesseraDocumentModel.maxDocumentBytes - variant.bomBytes) / variant.bytesPerUnit
+            let padding = maxUnits - prefixUnits - 1 - 1
+            let exception = EolException(offset: "é".utf8.count, eol: variant.exception)
+            let model = TesseraDocumentModel(snapshot: DocumentSnapshot(
+                text: prefix + String(repeating: "a", count: padding),
+                encoding: variant.encoding,
+                eol: variant.eol,
+                exceptions: [exception]
+            ))
+
+            let exactLimit = model.applyUtf16RangeEdit(location: 0, length: 0, replacement: "x")
+            XCTAssertTrue(exactLimit.changed, variant.encoding)
+            XCTAssertEqual(model.exceptions, [
+                EolException(offset: exception.offset + 1, eol: exception.eol),
+            ], variant.encoding)
+            let revisionAtLimit = model.revision
+            let snapshotAtLimit = model.snapshot
+
+            let overLimit = model.applyUtf16RangeEdit(location: 0, length: 0, replacement: "y")
+            XCTAssertFalse(overLimit.accepted, variant.encoding)
+            XCTAssertEqual(model.revision, revisionAtLimit, variant.encoding)
+            XCTAssertEqual(model.snapshot, snapshotAtLimit, variant.encoding)
+            XCTAssertTrue(model.lastError?.contains("save limit") == true, variant.encoding)
+        }
+    }
+
     func testRegexMatchesInsideCrlfHaveDistinctIdentifiableIds() throws {
         let decoded = try TesseraCoreBridge.decode(data: Data("a\r\nb".utf8))
         let result = try TesseraCoreBridge.regexSearch(

@@ -966,17 +966,18 @@ final class TesseraDocumentModel {
             return true
         }
         let newUtf8Count = text.utf8.count - text[range].utf8.count + replacement.utf8.count
-        let newUtf16Count = text.utf16.count - text[range].utf16.count + replacement.utf16.count
-        if (targetEncoding == "UTF-8" || targetEncoding == "UTF-8 BOM")
-            && newUtf8Count < 8_000_000 {
-            return false
-        }
-        if targetEncoding.hasPrefix("UTF-16") && newUtf16Count < 4_000_000 {
-            return false
-        }
-        if !targetEncoding.hasPrefix("UTF-16")
-            && targetEncoding != "UTF-8"
-            && targetEncoding != "UTF-8 BOM" {
+        let codeUnitCount: Int
+        if targetEncoding == "UTF-8" || targetEncoding == "UTF-8 BOM" {
+            codeUnitCount = newUtf8Count
+            if codeUnitCount < 8_000_000 {
+                return false
+            }
+        } else if targetEncoding.hasPrefix("UTF-16") {
+            codeUnitCount = text.utf16.count - text[range].utf16.count + replacement.utf16.count
+            if codeUnitCount < 4_000_000 {
+                return false
+            }
+        } else {
             if newUtf8Count < 4_000_000 {
                 return false
             }
@@ -993,8 +994,7 @@ final class TesseraDocumentModel {
             )
         }
         let encodedBytes = exactUtfEncodedBytes(
-            utf8Count: newUtf8Count,
-            utf16Count: newUtf16Count,
+            codeUnitCount: codeUnitCount,
             newlineCount: newlineCount,
             encoding: targetEncoding,
             eol: targetEol,
@@ -1025,18 +1025,15 @@ final class TesseraDocumentModel {
                 return true
             }
         }
-        if targetEncoding == "UTF-8" || targetEncoding == "UTF-8 BOM" || targetEncoding.hasPrefix("UTF-16") {
-            let utf16Count = candidateText.utf16.count
-            if !targetEncoding.hasPrefix("UTF-16") && utf8Count < 8_000_000 {
-                return false
-            }
-            if targetEncoding.hasPrefix("UTF-16") && utf16Count < 4_000_000 {
+        let isUtf16 = targetEncoding.hasPrefix("UTF-16")
+        if targetEncoding == "UTF-8" || targetEncoding == "UTF-8 BOM" || isUtf16 {
+            let codeUnitCount = isUtf16 ? candidateText.utf16.count : utf8Count
+            if codeUnitCount < (isUtf16 ? 4_000_000 : 8_000_000) {
                 return false
             }
             let newlineCount = Self.countNewlines(in: candidateText.utf8)
             let encodedBytes = exactUtfEncodedBytes(
-                utf8Count: utf8Count,
-                utf16Count: utf16Count,
+                codeUnitCount: codeUnitCount,
                 newlineCount: newlineCount,
                 encoding: targetEncoding,
                 eol: targetEol,
@@ -1065,8 +1062,7 @@ final class TesseraDocumentModel {
     }
 
     private func exactUtfEncodedBytes(
-        utf8Count: Int,
-        utf16Count: Int,
+        codeUnitCount: Int,
         newlineCount: Int,
         encoding targetEncoding: String,
         eol targetEol: String,
@@ -1080,10 +1076,10 @@ final class TesseraDocumentModel {
         }
         if targetEncoding == "UTF-8" || targetEncoding == "UTF-8 BOM" {
             let bom = targetEncoding == "UTF-8 BOM" ? 3 : 0
-            return bom + utf8Count + crlfCount
+            return bom + codeUnitCount + crlfCount
         }
         let bom = targetEncoding.hasSuffix("No BOM") ? 0 : 2
-        return bom + 2 * (utf16Count + crlfCount)
+        return bom + 2 * (codeUnitCount + crlfCount)
     }
 
     private static func countNewlines<S: Sequence>(in bytes: S) -> Int where S.Element == UInt8 {
