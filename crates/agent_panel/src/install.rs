@@ -19,10 +19,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use flate2::bufread::MultiGzDecoder;
 use futures::AsyncReadExt as _;
 use futures::future::BoxFuture;
 use http_client::http::{HeaderValue, header};
-use http_client::{AsyncBody, HttpClient, RedirectPolicy, Request, Response, Url};
+use http_client::{
+    AsyncBody, HttpClient, HttpRequestExt as _, RedirectPolicy, Request, Response, Url,
+};
 
 /// The ACP registry's index.
 pub const REGISTRY_URL: &str =
@@ -36,6 +39,9 @@ pub const MIN_RELEASE_AGE_DAYS: u32 = 7;
 
 /// Redirects followed per request, each to an allowed host.
 const MAX_REDIRECTS: usize = 5;
+
+/// Maximum registry response size, both on the wire and after decompression.
+const MAX_REGISTRY_BYTES: usize = 4 * 1024 * 1024;
 
 /// Hands out [`InstallWindow`]s over one upstream client. It sends nothing itself.
 pub struct ScopedHttpClient {
@@ -96,6 +102,7 @@ impl HttpClient for InstallWindow {
             let mut url = Url::parse(&parts.uri.to_string())?;
             check(&hosts, &url)?;
             parts.extensions.insert(RedirectPolicy::NoFollow);
+            let accept_encoding = parts.headers.get(header::ACCEPT_ENCODING).cloned();
             let mut response = inner.send(Request::from_parts(parts, body)).await?;
             let mut hops = 0;
             while response.status().is_redirection() {
@@ -111,6 +118,9 @@ impl HttpClient for InstallWindow {
                 url = url.join(location)?;
                 check(&hosts, &url)?;
                 let next = Request::get(url.as_str())
+                    .when_some(accept_encoding.clone(), |request, value| {
+                        request.header(header::ACCEPT_ENCODING, value)
+                    })
                     .extension(RedirectPolicy::NoFollow)
                     .body(AsyncBody::empty())?;
                 response = inner.send(next).await?;
@@ -771,16 +781,49 @@ pub fn parse_registry(bytes: &[u8]) -> Result<Vec<NpmAgent>> {
 pub async fn fetch_registry(client: &ScopedHttpClient) -> Result<Vec<NpmAgent>> {
     let url = Url::parse(REGISTRY_URL)?;
     let window = client.open(url.host_str().map(str::to_owned));
+    let request = Request::get(REGISTRY_URL)
+        .header(header::ACCEPT_ENCODING, "gzip")
+        .body(AsyncBody::empty())?;
     let mut response = window
-        .get(REGISTRY_URL, AsyncBody::empty(), true)
+        .send(request)
         .await
         .context("o registro não respondeu")?;
     if !response.status().is_success() {
         bail!("o registro respondeu {}", response.status());
     }
+    let mut encodings = response.headers().get_all(header::CONTENT_ENCODING).iter();
+    let gzip = match (
+        encodings.next().map(HeaderValue::as_bytes),
+        encodings.next(),
+    ) {
+        (None, _) => false,
+        (Some(encoding), None) if encoding.eq_ignore_ascii_case(b"identity") => false,
+        (Some(encoding), None) if encoding.eq_ignore_ascii_case(b"gzip") => true,
+        _ => bail!("codificação da resposta do registro não suportada"),
+    };
+    let read_limit = (MAX_REGISTRY_BYTES + 1) as u64;
     let mut body = Vec::new();
-    response.body_mut().read_to_end(&mut body).await?;
-    parse_registry(&body)
+    response
+        .body_mut()
+        .take(read_limit)
+        .read_to_end(&mut body)
+        .await?;
+    if body.len() > MAX_REGISTRY_BYTES {
+        bail!("a resposta do registro excede o limite de tamanho");
+    }
+    if !gzip {
+        return parse_registry(&body);
+    }
+
+    let mut expanded = Vec::new();
+    MultiGzDecoder::new(body.as_slice())
+        .take(read_limit)
+        .read_to_end(&mut expanded)
+        .context("resposta gzip do registro inválida")?;
+    if expanded.len() > MAX_REGISTRY_BYTES {
+        bail!("a resposta descompactada do registro excede o limite de tamanho");
+    }
+    parse_registry(&expanded)
 }
 
 /// An installed agent: run `script` with `node`, then `args`.

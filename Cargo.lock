@@ -248,6 +248,7 @@ dependencies = [
  "anyhow",
  "editor",
  "feature_flags",
+ "flate2",
  "futures",
  "gpui",
  "gpui_apple",
