@@ -153,7 +153,7 @@ proptest! {
         let mut edits = Vec::new();
         let mut expected_raw = String::new();
         let mut raw_cursor = 0;
-        for ((_, _, replacement, preserve_breaks), points) in replacements.iter().zip(cuts.chunks_exact(2)) {
+        for ((_, _, replacement, preserve_breaks), points) in replacements.iter().zip(cuts.as_chunks::<2>().0) {
             let (byte_start, raw_start) = doc.boundaries[points[0]];
             let (byte_end, raw_end) = doc.boundaries[points[1]];
             expected_raw.push_str(&doc.raw[raw_cursor..raw_start]);
