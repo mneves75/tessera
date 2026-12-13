@@ -31,7 +31,7 @@ jobs:
         run: cargo fmt --all --check
 
   pure-crates:
-    name: Pure Rust crates (Linux)
+    name: Shared crates (Linux)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,18 +46,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: pure-crates
-      - name: Clippy & test pure crates
-        env:
-          # Use the same C++ compiler family as the apps and the native sanitizer lane.
-          CXX: clang++
+      - name: Clippy & test shared crates
         run: |
-          crates=(-p safe_save -p npp_core -p npp_regex -p uchardet -p lexilla
+          crates=(-p safe_save -p npp_core -p npp_regex -p uchardet
                   -p run_workspace -p notes_core -p shortcuts_text -p tessera_ios_core)
-          cargo clippy --locked "${crates[@]}" --all-targets -- -D warnings
+          # Keep Linux build coverage for every Lexilla test target. Its sole consumer is macOS.
+          cargo clippy --locked "${crates[@]}" -p lexilla --all-targets -- -D warnings
           cargo test --locked "${crates[@]}"
 
   formal-and-apple:
-    name: Formal TLA+, Apple extensions & RPC (macOS)
+    name: Formal checks & native crates (macOS)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,13 +77,15 @@ jobs:
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: macos-rpc
+          key: macos-native
           save-if: ${{ github.ref_type != 'tag' }}
       - name: Test both native RPC clients
         run: |
           # Keep process-shutdown deadlines independent of the other subprocess tests.
           cargo test --locked -p pi_rpc -- --test-threads=1
           cargo test --locked -p plugin_rpc
+      - name: Run all Lexilla tests on the editor platform
+        run: cargo test --locked -p lexilla
 
   vendor-and-formal:
     name: Vendored Zed & ACP refusals (macOS)
