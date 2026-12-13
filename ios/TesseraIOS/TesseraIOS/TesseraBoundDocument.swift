@@ -177,10 +177,6 @@ private final class LockedDocumentState: @unchecked Sendable {
     private var lastErrorWasLossy = false
     private var lastErrorWasDirectoryNotWritable = false
 
-    func readSnapshot() -> DocumentSnapshot {
-        lock.withLock { snapshot }
-    }
-
     func readLoadedState() -> (snapshot: DocumentSnapshot, generation: UInt64) {
         lock.withLock { (snapshot, loadGeneration) }
     }
@@ -220,10 +216,6 @@ private final class LockedDocumentState: @unchecked Sendable {
         }
     }
 
-    func currentBinding() -> SafeSaveBinding? {
-        lock.withLock { boundFile }
-    }
-
     func bindingForSave(expectedLoadGeneration: UInt64) -> (binding: SafeSaveBinding?, allowLossy: Bool)? {
         lock.withLock {
             guard loadGeneration == expectedLoadGeneration else {
@@ -232,12 +224,6 @@ private final class LockedDocumentState: @unchecked Sendable {
             let allowLossy = allowLossyOnce
             allowLossyOnce = false
             return (boundFile, allowLossy)
-        }
-    }
-
-    func setBinding(_ next: SafeSaveBinding) {
-        lock.withLock {
-            boundFile = next
         }
     }
 
@@ -250,17 +236,11 @@ private final class LockedDocumentState: @unchecked Sendable {
         }
     }
 
-    func requestLossySaveOnce() {
+    func requestLossySaveOnce(for generation: UInt64) -> Bool {
         lock.withLock {
+            guard loadGeneration == generation else { return false }
             allowLossyOnce = true
-        }
-    }
-
-    func consumeAllowLossyOnce() -> Bool {
-        lock.withLock {
-            let value = allowLossyOnce
-            allowLossyOnce = false
-            return value
+            return true
         }
     }
 
@@ -317,6 +297,12 @@ final class TesseraDocumentModel {
     private(set) var eolEpoch: UInt64 = 0
     private(set) var revision: UInt64 = 0
     private(set) var latestBulkEdit: PendingBulkEdit?
+    struct Version: Equatable {
+        let loadGeneration: UInt64
+        let revision: UInt64
+    }
+
+    var version: Version { Version(loadGeneration: syncedLoadGeneration, revision: revision) }
     var isClosing = false
     var isDocumentEditingDisabled = false
     var isBackgroundOperationRunning = false
@@ -1775,19 +1761,62 @@ class TesseraBoundDocument: UIDocument, @unchecked Sendable {
     }
 
     @MainActor
-    func allowLossySaveOnce() {
-        state.requestLossySaveOnce()
-        model.lastError = nil
-        model.lastErrorWasLossy = false
-        model.lastErrorWasDirectoryNotWritable = false
+    func acceptsRecovery(for version: TesseraDocumentModel.Version) -> Bool {
+        guard !model.isClosing else { return false }
+        guard !syncIfReloaded(), model.version == version else {
+            model.lastError = "Document changed. Review the current text before trying again."
+            model.lastErrorWasLossy = false
+            model.lastErrorWasDirectoryNotWritable = false
+            return false
+        }
+        return true
     }
 
     @MainActor
-    func discardChangesForClose() {
-        updateChangeCount(.cleared)
+    func allowLossySaveOnce(for version: TesseraDocumentModel.Version) -> Bool {
+        guard acceptsRecovery(for: version),
+              state.requestLossySaveOnce(for: version.loadGeneration) else { return false }
         model.lastError = nil
         model.lastErrorWasLossy = false
         model.lastErrorWasDirectoryNotWritable = false
+        return true
+    }
+
+    enum CloseResult { case closed, saveFailed, keptOpen }
+
+    /// A discard applies only to the snapshot approved in the alert or exported by the picker.
+    @MainActor
+    func closeForEditor(discarding version: TesseraDocumentModel.Version? = nil) async -> CloseResult {
+        guard !model.isClosing else { return .keptOpen }
+        if let version, !acceptsRecovery(for: version) { return .keptOpen }
+        model.isClosing = true
+        let wasDirty = hasUnsavedChanges
+        if version != nil {
+            updateChangeCount(.cleared)
+        } else if wasDirty && model.lossless {
+            let saved = await withCheckedContinuation { done in
+                save(to: fileURL, for: .forOverwriting) { done.resume(returning: $0) }
+            }
+            syncFromState()
+            guard saved else {
+                model.isClosing = false
+                return .saveFailed
+            }
+        }
+
+        let closed = await withCheckedContinuation { done in
+            close { done.resume(returning: $0) }
+        }
+        syncFromState()
+        if closed { return .closed }
+        model.isClosing = false
+        if wasDirty, let version, model.version == version {
+            updateChangeCount(.done)
+        }
+        model.lastError = "Unable to close the document. Your text is still open."
+        model.lastErrorWasLossy = false
+        model.lastErrorWasDirectoryNotWritable = false
+        return .keptOpen
     }
 
     @MainActor

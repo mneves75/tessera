@@ -294,7 +294,7 @@ final class TesseraIOSTests: XCTestCase {
         try doc.exportCopy(to: copyURL, convertToUtf8: true, allowLossy: false)
         XCTAssertEqual(try Data(contentsOf: copyURL), Data("hello 😀\n".utf8))
 
-        doc.allowLossySaveOnce()
+        XCTAssertTrue(doc.allowLossySaveOnce(for: doc.model.version))
         try doc.writeContents(snapshot, andAttributes: nil, safelyTo: fileURL, for: .forOverwriting)
         XCTAssertEqual(try Data(contentsOf: fileURL), Data("hello ?\n".utf8))
     }
@@ -2022,6 +2022,50 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertTrue(headEdit.changed)
         XCTAssertEqual(doc.model.exceptions.first, EolException(offset: 3, eol: "CRLF"))
         XCTAssertEqual(doc.model.exceptions.last, EolException(offset: (excCount - 1) * 2 + 3, eol: "CRLF"))
+    }
+
+    @MainActor
+    func testFailedDiscardCloseKeepsEditsAndDirtyState() async throws {
+        final class RefusingDocument: TesseraBoundDocument, @unchecked Sendable {
+            override func close(completionHandler: ((Bool) -> Void)? = nil) {
+                completionHandler?(false)
+            }
+        }
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let document = RefusingDocument(fileURL: url)
+        XCTAssertTrue(document.updateText("unsaved"))
+        XCTAssertTrue(document.hasUnsavedChanges)
+        let before = document.model.snapshot
+        let outcome = await document.closeForEditor(discarding: document.model.version)
+        XCTAssertEqual(outcome, .keptOpen)
+        XCTAssertFalse(document.model.isClosing)
+        XCTAssertEqual(document.model.snapshot, before)
+        XCTAssertTrue(document.hasUnsavedChanges)
+        XCTAssertTrue(document.updateText("still editable"))
+    }
+
+    @MainActor
+    func testOldRecoveryChoiceCannotDiscardOrApproveALaterRevision() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let document = TesseraBoundDocument(fileURL: url)
+        XCTAssertTrue(document.updateText("copy being exported"))
+        let exported = document.model.version
+        XCTAssertTrue(document.updateText("changed while picking"))
+        XCTAssertFalse(document.allowLossySaveOnce(for: exported))
+        let rejected = await document.closeForEditor(discarding: exported)
+        XCTAssertEqual(rejected, .keptOpen)
+        XCTAssertTrue(document.hasUnsavedChanges)
+        XCTAssertFalse(document.model.isClosing)
+        XCTAssertEqual(document.model.text, "changed while picking")
+
+        try Data("new on disk".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let beforeReload = document.model.version
+        try document.read(from: url)
+        XCTAssertFalse(document.allowLossySaveOnce(for: beforeReload))
+        XCTAssertEqual(document.model.text, "new on disk")
+        XCTAssertNotEqual(document.model.version.loadGeneration, beforeReload.loadGeneration)
     }
 
     @MainActor
