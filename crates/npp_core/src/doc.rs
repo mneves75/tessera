@@ -24,6 +24,7 @@
 //! converts with an encoding already decided; [`load`] decides it as Notepad++ does (ENC-LOAD-1:
 //! BOM, uchardet, `Utf8_16_Read::determineEncoding`, the default code page).
 
+use std::borrow::Cow;
 use std::fmt;
 
 use crate::codepage::{BLOCK_SIZE, CodePage};
@@ -398,7 +399,8 @@ fn eol_mode(bytes: &[u8], mode: UniMode, code_page: Option<CodePage>) -> Option<
                 }
             }))
         } else {
-            eol_form(scanned.iter().map(|&byte| u16::from(byte)))
+            memchr::memchr2(b'\r', b'\n', scanned)
+                .and_then(|at| eol_form(scanned[at..].iter().map(|&byte| u16::from(byte))))
         };
         if found.is_some() {
             return found;
@@ -436,27 +438,8 @@ pub fn decode(bytes: &[u8], encoding: Encoding) -> Result<(String, Format), Deco
         },
     };
 
-    let mut text = String::with_capacity(converted.len());
-    let mut breaks: Vec<(usize, Eol)> = Vec::new();
-    let mut characters = converted.chars().peekable();
-    while let Some(character) = characters.next() {
-        let ending = match character {
-            '\r' if characters.next_if_eq(&'\n').is_some() => Eol::Windows,
-            '\r' => Eol::Mac,
-            '\n' => Eol::Unix,
-            _ => {
-                text.push(character);
-                continue;
-            }
-        };
-        breaks.push((text.len(), ending));
-        text.push('\n');
-    }
-
     let eol = eol_mode(bytes, mode, code_page);
-    let base = eol.unwrap_or(Eol::Unix);
-    let exceptions = breaks.into_iter().filter(|&(_, e)| e != base).collect();
-
+    let (text, exceptions) = normalize_breaks(converted, eol.unwrap_or(Eol::Unix));
     let format = Format {
         mode,
         code_page,
@@ -466,12 +449,63 @@ pub fn decode(bytes: &[u8], encoding: Encoding) -> Result<(String, Format), Deco
     Ok((text, format))
 }
 
+fn normalize_breaks(converted: String, base: Eol) -> (String, Vec<(usize, Eol)>) {
+    if base == Eol::Unix && !converted.contains('\r') {
+        return (converted, Vec::new());
+    }
+
+    // A break only ever shrinks or stays the same size. Compact in place,
+    // recording exceptions at their byte offsets in the normalized text.
+    let mut bytes = converted.into_bytes();
+    let mut exceptions = Vec::new();
+    let mut read = 0;
+    let mut write = 0;
+    while read < bytes.len() {
+        let byte = bytes[read];
+        read += 1;
+        let ending = match byte {
+            b'\r' if bytes.get(read) == Some(&b'\n') => {
+                read += 1;
+                Eol::Windows
+            }
+            b'\r' => Eol::Mac,
+            b'\n' => Eol::Unix,
+            _ => {
+                bytes[write] = byte;
+                write += 1;
+                continue;
+            }
+        };
+        if ending != base {
+            exceptions.push((write, ending));
+        }
+        bytes[write] = b'\n';
+        write += 1;
+    }
+    bytes.truncate(write);
+    let text = String::from_utf8(bytes).expect("only ASCII line endings changed");
+    (text, exceptions)
+}
+
 /// The bytes `saveBuffer` writes for this LF-only text in this format.
 pub fn encode(text: &str, format: &Format) -> Result<Vec<u8>, EncodeError> {
+    encoded_bytes(text, format).map(Cow::into_owned)
+}
+
+/// A load compares the same bytes a save would write. Borrow an unchanged UTF-8
+/// payload so the comparison needs no second document-sized allocation.
+fn encoded_bytes<'a>(text: &'a str, format: &Format) -> Result<Cow<'a, [u8]>, EncodeError> {
     if let Some(offset) = text.find('\r') {
         return Err(EncodeError::CarriageReturn { offset });
     }
     let base = format.eol.unwrap_or(Eol::Unix);
+    if base == Eol::Unix
+        && format.exceptions.is_empty()
+        && format.code_page.is_none()
+        && format.mode == UniMode::Utf8NoBom
+    {
+        return Ok(Cow::Borrowed(text.as_bytes()));
+    }
     let mut expanded = String::with_capacity(text.len() + text.len() / 8);
     let mut exceptions = format.exceptions.iter().peekable();
     let mut start = 0;
@@ -498,7 +532,7 @@ pub fn encode(text: &str, format: &Format) -> Result<Vec<u8>, EncodeError> {
         if format.mode != UniMode::Utf8NoBom {
             return Err(EncodeError::CodePageWithUnicodeMode(format.mode));
         }
-        return Ok(page.encode(&expanded));
+        return Ok(Cow::Owned(page.encode(&expanded)));
     }
     let utf16 = |bom: &[u8], big_endian: bool| {
         let mut bytes = bom.to_vec();
@@ -512,7 +546,7 @@ pub fn encode(text: &str, format: &Format) -> Result<Vec<u8>, EncodeError> {
         }
         bytes
     };
-    Ok(match format.mode {
+    Ok(Cow::Owned(match format.mode {
         // `uniUTF8_NoBOM` is written as `uni8Bit`, a straight copy (`Buffer.cpp:1573-1574`).
         UniMode::Uni8Bit | UniMode::Uni7Bit | UniMode::Utf8NoBom => expanded.into_bytes(),
         UniMode::Utf8 => [&[0xEF, 0xBB, 0xBF][..], expanded.as_bytes()].concat(),
@@ -520,7 +554,7 @@ pub fn encode(text: &str, format: &Format) -> Result<Vec<u8>, EncodeError> {
         UniMode::Utf16Le => utf16(&[0xFF, 0xFE], false),
         UniMode::Utf16BeNoBom => utf16(&[], true),
         UniMode::Utf16LeNoBom => utf16(&[], false),
-    })
+    }))
 }
 
 /// What `FileManager::loadFileData` reads besides the bytes (ENC-LOAD-1, ENC-SYS-1).
@@ -692,7 +726,7 @@ fn cut_utf8_tail(block: &[u8]) -> usize {
 /// ENC-EX-7). It never changes the encoding chosen.
 pub fn load(bytes: &[u8], options: &LoadOptions) -> Result<Loaded, DecodeError> {
     let (text, format) = decide(bytes, options)?;
-    let lossless = encode(&text, &format).is_ok_and(|written| written == bytes);
+    let lossless = encoded_bytes(&text, &format).is_ok_and(|written| written == bytes);
     Ok(Loaded {
         text,
         format,

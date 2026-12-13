@@ -535,3 +535,56 @@ fn gb18030_detected_as_936_is_reported_lossy() {
     assert_eq!(text, "?3?8");
     assert!(!lossless);
 }
+
+/// Run with `cargo test --release -p npp_core --test load measure_documents -- --ignored --nocapture`.
+/// Use TESSERA_DOC_CASE to measure one fixture's peak RSS in a fresh process.
+#[test]
+#[ignore = "opt-in document load and encode measurements"]
+fn measure_documents() {
+    use std::time::Instant;
+
+    // Same C fixture as tools/perf/bench.py, including the final blank line.
+    let source = concat!(
+        "static int parse_entry(const char *line, struct entry *out, size_t len) {\n",
+        "    if (line == NULL || out == NULL) return -1; // guard against null input\n",
+        "    for (size_t i = 0; i < len; ++i) { out->sum += (unsigned char)line[i] * 31u; }\n",
+        "    snprintf(out->name, sizeof out->name, \"entry-%zu\", len); /* name it */\n",
+        "    return out->sum > 0x7fffffff ? 1 : 0;\n}\n\n",
+    );
+    let windows = source.replace('\n', "\r\n");
+    let large = 50 * 1024 * 1024usize;
+    let small = 256 * 1024;
+    let filter = std::env::var("TESSERA_DOC_CASE").ok();
+    let mut measured = 0;
+    for (case, block, size) in [
+        ("source", source.as_bytes(), small),
+        ("large", source.as_bytes(), large),
+        ("windows", windows.as_bytes(), large),
+        ("long", b"x", large),
+        ("unicode", "café 👋 🌎 中文\n".as_bytes(), large),
+        ("mixed", "α\r\nβ\nγ\r\nδ\r".as_bytes(), small),
+        ("legacy", SHIFT_JIS, small),
+    ] {
+        if filter.as_ref().is_some_and(|name| name != case) {
+            continue;
+        }
+        let bytes = block.repeat(size.div_ceil(block.len()));
+        let options = shipped(1252);
+        let start = Instant::now();
+        let doc = loaded(&bytes, &options);
+        let read = start.elapsed();
+        let start = Instant::now();
+        let saved = encode(&doc.text, &doc.format).expect("encode");
+        let write = start.elapsed();
+        assert!(doc.lossless && saved == bytes, "{case} must round trip");
+        println!(
+            "{case} bytes={} exceptions={} load_us={} encode_us={} errors=0",
+            bytes.len(),
+            doc.format.exceptions.len(),
+            read.as_micros(),
+            write.as_micros()
+        );
+        measured += 1;
+    }
+    assert!(measured > 0, "unknown case {filter:?}");
+}

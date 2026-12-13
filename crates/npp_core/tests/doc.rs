@@ -449,3 +449,34 @@ fn the_first_block_decides_the_mode() {
         Err(DecodeError::NeedsCodePage)
     );
 }
+
+proptest::proptest! {
+    #[test]
+    fn line_breaks_keep_byte_offsets_across_adjacent_terminators(
+        body in "[aéα中🦀\\x00\\r\\n]{0,300}",
+    ) {
+        // A BOM fixes the encoding even for NULs. Offsets refer to normalized UTF-8 bytes.
+        let bytes = format!("\u{feff}{body}").into_bytes();
+        let (text, format) = decoded(&bytes, None);
+        let mut expected = String::new();
+        let mut base = None;
+        let mut exceptions = Vec::new();
+        let mut chars = body.chars().peekable();
+        while let Some(c) = chars.next() {
+            let ending = match c {
+                '\r' if chars.next_if_eq(&'\n').is_some() => Eol::Windows,
+                '\r' => Eol::Mac,
+                '\n' => Eol::Unix,
+                _ => { expected.push(c); continue; }
+            };
+            if *base.get_or_insert(ending) != ending {
+                exceptions.push((expected.len(), ending));
+            }
+            expected.push('\n');
+        }
+        proptest::prop_assert_eq!(&text, &expected);
+        proptest::prop_assert_eq!(format.eol, base);
+        proptest::prop_assert_eq!(&format.exceptions, &exceptions);
+        proptest::prop_assert_eq!(encode(&text, &format).expect("encode"), bytes);
+    }
+}
