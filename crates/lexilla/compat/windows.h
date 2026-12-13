@@ -1,12 +1,13 @@
-/* Minimal <windows.h> shim so pristine upstream lexers/LexUser.cxx compiles on macOS.
+/* Minimal <windows.h> shim for upstream lexers/LexUser.cxx on macOS and Linux.
  *
- * LexUser.cxx includes <windows.h> only for _itoa (the nestingBuffer block). This header provides
- * exactly that call — no Win32 behaviour is imitated beyond it, so the lexer's logic is untouched.
- * It is plain C so both LexUser.cxx (Objective-C++) and Tessera's C test entry point can use it.
+ * LexUser.cxx needs _itoa for nestingBuffer and declarations for strlen and strcmp.
+ * Keep the shim usable from Tessera's C test entry point.
  */
 
 #ifndef TESSERA_COMPAT_WINDOWS_H
 #define TESSERA_COMPAT_WINDOWS_H
+
+#include <string.h>
 
 /* MSVC's _itoa, reproduced exactly:
  *   - radix 2..36, lowercase digits above 9;

@@ -34,11 +34,13 @@ fn main() {
         .cpp(true)
         // The archived build's cxxLanguageStandard (its Package.swift, tag v0.5.0).
         .std("c++20")
+        // Scintilla's Sci_Position.h uses the global intptr_t without including its header.
+        .flags(["-include", "stdint.h"])
         .include("upstream/scintilla/include")
         .include("upstream/scintilla/src")
         .include(lexilla.join("include"))
         .include(lexilla.join("lexlib"))
-        // `<windows.h>` for LexUser.cxx: the archived shim that supplies `_itoa` and nothing else.
+        // `<windows.h>` for LexUser.cxx's `_itoa` and C string declarations.
         .include("compat")
         // Upstream's release builds define NDEBUG (scintilla/win32/Scintilla.vcxproj:149). An
         // assert abort cannot be caught at the bridge, so every profile compiles them out; the
