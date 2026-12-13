@@ -603,11 +603,13 @@ impl Client {
             return Ok(());
         }
         self.stopped = true;
-        let deadline = Instant::now() + grace;
+        let start = Instant::now();
+        let deadline = start + grace;
         let step = grace / 3;
         drop(lock(&self.stdin).take());
 
-        if !self.wait_exit(step)? {
+        // A late wakeup in the first phase must come out of the same quit budget.
+        if !self.wait_exit(start + step)? {
             {
                 // Signal under the lock, right after `try_wait` saw it running: a reaped pid
                 // could be reused.
@@ -620,7 +622,7 @@ impl Client {
                     }
                 }
             }
-            if !self.wait_exit(step)? {
+            if !self.wait_exit(start + step * 2)? {
                 let mut child = lock(&self.child);
                 if child.try_wait()?.is_none() {
                     log::debug!("pi_rpc: child ignored SIGTERM; killing");
@@ -638,7 +640,7 @@ impl Client {
         for slot in [&mut self.reader, &mut self.writer, &mut self.stderr] {
             if let Some(handle) = slot.take() {
                 while !handle.is_finished() && Instant::now() < deadline {
-                    thread::sleep(POLL);
+                    thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now())));
                 }
                 if handle.is_finished() && handle.join().is_err() {
                     log::debug!("pi_rpc: helper thread panicked");
@@ -648,17 +650,17 @@ impl Client {
         Ok(())
     }
 
-    /// Polls for exit up to `limit`, never holding the lock across a sleep.
-    fn wait_exit(&self, limit: Duration) -> Result<bool, Error> {
-        let deadline = Instant::now() + limit;
+    /// Polls for exit until the deadline, never holding the lock across a sleep.
+    fn wait_exit(&self, deadline: Instant) -> Result<bool, Error> {
         loop {
             if lock(&self.child).try_wait()?.is_some() {
                 return Ok(true);
             }
-            if Instant::now() >= deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return Ok(false);
             }
-            thread::sleep(POLL);
+            thread::sleep(POLL.min(remaining));
         }
     }
 }
