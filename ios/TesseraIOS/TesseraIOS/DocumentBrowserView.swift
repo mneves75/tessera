@@ -49,6 +49,7 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     private var pendingExportCompletion: (@MainActor () -> Void)?
     private var pendingExportTempURL: URL?
     private(set) var queuedExternalURLs: [URL] = []
+    private var isQueueRetryScheduled = false
     private var isOpeningDocument = false
     private var inFlightRevealSourceURL: URL?
     private var revealImportSuppressed = false
@@ -118,6 +119,9 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         let canonical = Self.canonicalFileURL(url)
         if !queuedExternalURLs.contains(where: { Self.canonicalFileURL($0) == canonical }) {
             queuedExternalURLs.append(url)
+        }
+        if presentedViewController?.isBeingDismissed == true {
+            drainQueuedExternalURLs()
         }
     }
 
@@ -521,10 +525,13 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
             return
         }
         if let presented = presentedViewController {
-            if presented.isBeingDismissed {
+            if presented.isBeingDismissed && !isQueueRetryScheduled {
+                isQueueRetryScheduled = true
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .milliseconds(350))
-                    self?.drainQueuedExternalURLs()
+                    guard let self else { return }
+                    self.isQueueRetryScheduled = false
+                    self.drainQueuedExternalURLs()
                 }
             }
             return

@@ -2025,6 +2025,44 @@ final class TesseraIOSTests: XCTestCase {
     }
 
     @MainActor
+    func testExternalURLDuringDismissalDrainsWithoutAnotherCallback() async throws {
+        // Control UIKit's short transition window even when the simulator disables animations.
+        final class Modal: UIViewController {
+            var dismissing = false
+            override var isBeingDismissed: Bool { dismissing || super.isBeingDismissed }
+        }
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let browser = TesseraDocumentBrowserController(forOpening: nil)
+        window.rootViewController = browser
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        let modal = Modal()
+        modal.modalPresentationStyle = .overFullScreen
+        await withCheckedContinuation { done in
+            browser.present(modal, animated: false) { done.resume() }
+        }
+        modal.dismissing = true
+        XCTAssertTrue(browser.presentedViewController === modal)
+        let incoming = FileManager.default.temporaryDirectory.appendingPathComponent("incoming.txt")
+        var revealed: [URL] = []
+        browser.revealDocumentOverride = { url, _ in revealed.append(url) }
+        browser.openExternalURL(incoming)
+        browser.openExternalURL(incoming)
+        XCTAssertEqual(browser.queuedExternalURLs, [incoming])
+        modal.dismissing = false
+        modal.dismiss(animated: false)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while revealed.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(revealed, [incoming])
+        XCTAssertTrue(browser.queuedExternalURLs.isEmpty)
+    }
+
+    @MainActor
     func testSceneURLRelayQueuesMultipleIncomingURLsBeforeControllerAttaches() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
