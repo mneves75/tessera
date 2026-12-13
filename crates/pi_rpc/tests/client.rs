@@ -499,10 +499,13 @@ fn a_full_write_queue_ends_the_session() {
 #[test]
 fn shutdown_terminates_a_child_that_ignores_stdin_eof() {
     let rig = Rig::new();
+    // A foreground sleep defers shell traps. Block in the shell itself, independent of stdin.
     let program = rig.script(&format!(
-        r#"trap 'echo term > "$OUT"; exit 0' TERM
+        r#"mkfifo wait-pipe || exit 1
+exec 3<>wait-pipe
+trap 'echo term >> "$OUT"; exit 0' TERM
 {MARKER}
-while :; do sleep 0.05; done"#
+read -r line <&3"#
     ));
     let (client, rx) = rig.spawn(program, Vec::new());
     collect_until(&rx, marker);
@@ -528,7 +531,7 @@ fn shutdown_kills_a_child_that_ignores_sigterm() {
     let program = rig.script(&format!(
         r#"trap '' TERM
 {MARKER}
-while :; do sleep 0.05; done"#
+exec sleep 30"#
     ));
     let (client, rx) = rig.spawn(program, Vec::new());
     collect_until(&rx, marker);

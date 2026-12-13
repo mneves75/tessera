@@ -47,6 +47,9 @@ jobs:
         with:
           key: pure-crates
       - name: Clippy & test pure crates
+        env:
+          # Use the same C++ compiler family as the apps and the native sanitizer lane.
+          CXX: clang++
         run: |
           crates=(-p safe_save -p npp_core -p npp_regex -p uchardet -p lexilla
                   -p run_workspace -p notes_core -p shortcuts_text -p tessera_ios_core)
