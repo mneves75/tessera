@@ -40,7 +40,8 @@ SOURCES = {
 
 def git(*args, cwd):
     subprocess.run(
-        ["git", "-c", "user.name=test", "-c", "user.email=test@invalid", *args],
+        # The clone is disposable. Background Git maintenance can race its cleanup.
+        ["git", "-c", "maintenance.auto=false", "-c", "user.name=test", "-c", "user.email=test@invalid", *args],
         cwd=cwd,
         check=True,
         capture_output=True,
