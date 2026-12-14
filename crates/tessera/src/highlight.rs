@@ -908,7 +908,11 @@ fn saved(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
         return;
     }
     let current = LangType::Text;
-    let lang = lang_on_save(current, buffer.read(cx).text().as_bytes());
+    let snapshot = buffer.read(cx).text_snapshot();
+    let lang = lang_on_save(
+        current,
+        snapshot.bytes_in_range(0..snapshot.len()).flatten(),
+    );
     if lang != current {
         set_language(buffer, lang, "", cx);
     }
@@ -1028,21 +1032,20 @@ pub(crate) fn indent_style(buffer: &gpui::Entity<Buffer>, at: usize, cx: &mut Ap
 /// Lexilla syntax style runs across `range` of `buffer`, for Copy as Styled HTML/RTF (`MAC-TEXT-2`).
 pub(crate) fn style_runs(
     buffer: &gpui::Entity<Buffer>,
-    range: Range<usize>,
+    offset: usize,
+    slice: &str,
     cx: &mut App,
 ) -> Vec<npp_core::text_tools::StyleRun> {
-    let Some(bytes) = styles(buffer, range.clone(), cx) else {
+    let Some(bytes) = styles(buffer, offset..offset + slice.len(), cx) else {
         return Vec::new();
     };
     let view = cx
         .try_global::<Highlighter>()
         .and_then(|h| h.mirrors.get(&buffer.entity_id()))
-        .map(|m| m.lexed.view.clone());
+        .map(|m| &m.lexed.view);
     let Some(view) = view else {
         return Vec::new();
     };
-    let text = buffer.read(cx).text();
-    let slice = text.get(range).unwrap_or_default();
     let mut runs = Vec::new();
     let mut start = 0usize;
     let limit = bytes.len().min(slice.len());
@@ -1052,9 +1055,7 @@ pub(crate) fn style_runs(
         while end < limit && bytes[end] == style_id {
             end += 1;
         }
-        while end < limit && !slice.is_char_boundary(end) {
-            end += 1;
-        }
+        end = slice.ceil_char_boundary(end).min(limit);
         let hl = view.style(style_id);
         let [r, g, b] = hl.fg;
         let fg_rgb = u32::from_be_bytes([0, r, g, b]);

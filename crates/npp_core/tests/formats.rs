@@ -453,6 +453,20 @@ fn detection_follows_langs_xml() {
     // On save the whole document counts.
     assert_eq!(lang_on_save(LangType::Text, &outside), LangType::Xml);
     assert_eq!(lang_on_save(LangType::Cpp, b"<?xml "), LangType::Cpp);
+    let data = b"\xEF\xBB\xBF   \n#!/usr/bin/env python3\ntrailing text";
+    for width in 1..data.len() {
+        assert_eq!(
+            lang_on_save(LangType::Text, data.chunks(width).flatten()),
+            LangType::Python
+        );
+    }
+    // The rest of a rope can be arbitrarily large. Reading past the signature is unnecessary.
+    let prefix = b"#!/bin/sh\n";
+    let tail = std::iter::from_fn(|| panic!("read past the first significant line"));
+    assert_eq!(
+        lang_on_save(LangType::Text, prefix.iter().chain(tail)),
+        LangType::Bash
+    );
 
     // LANG-USER-1: a language picked from the menu survives a rename; another is decided again.
     assert_eq!(

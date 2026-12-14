@@ -40,39 +40,12 @@ impl std::error::Error for ApplyError {}
 /// The view of `text` in `format`: the same bytes `encode` writes in UTF-8, each `\n` with its
 /// ending. The checks are `encode`'s.
 pub fn view(text: &str, format: &Format) -> Result<View, EncodeError> {
-    if let Some(offset) = text.find('\r') {
-        return Err(EncodeError::CarriageReturn { offset });
-    }
-    let base = format.eol.unwrap_or(Eol::Unix);
-    let mut out = String::with_capacity(text.len() + text.len() / 8);
     let mut two_byte = Vec::new();
-    let mut exceptions = format.exceptions.iter().peekable();
-    let mut start = 0;
-    for (offset, _) in text.match_indices('\n') {
-        out.push_str(&text[start..offset]);
-        let ending = match exceptions.next_if(|&&(at, _)| at == offset) {
-            Some(&(_, ending)) => ending,
-            None => base,
-        };
-        if let Some(&&(at, _)) = exceptions.peek()
-            && at <= offset
-        {
-            return Err(EncodeError::ExceptionNotABreak { offset: at });
-        }
-        if ending == Eol::Windows {
-            two_byte.push(offset);
-        }
-        out.push_str(ending.as_str());
-        start = offset + 1;
-    }
-    out.push_str(&text[start..]);
-    if let Some(&(offset, _)) = exceptions.next() {
-        return Err(EncodeError::ExceptionNotABreak { offset });
-    }
+    let text = super::expanded_text(text, format, |offset| two_byte.push(offset))?;
     Ok(View {
-        text: out,
+        text: text.into_owned(),
         two_byte,
-        base,
+        base: format.eol.unwrap_or(Eol::Unix),
         exceptions: format.exceptions.clone(),
     })
 }
@@ -114,19 +87,41 @@ impl View {
     /// lone CR and an LF) lies inside it. Breaks are then read from each widened segment alone:
     /// CR LF, a lone CR and a lone LF are each one `\n`.
     pub fn apply(&self, edits: &[(Range<usize>, &str)]) -> Result<Applied, ApplyError> {
+        let mut lf_edits = Vec::with_capacity(edits.len());
+        let exceptions = self.apply_segments(edits.iter().cloned(), |range, text, _| {
+            if range.len() != text.len() || self.lf_text(range.clone()) != text {
+                lf_edits.push((range, text));
+            }
+        })?;
+        Ok(Applied {
+            edits: lf_edits,
+            exceptions,
+        })
+    }
+
+    /// Apply view edits, reporting each coalesced LF range with its replacement and
+    /// segment-relative exceptions. Includes unchanged segments so a caller can
+    /// distinguish text changes from changes to line endings alone. All ranges are
+    /// checked before the first callback. Returns the whole document's new exceptions.
+    pub fn apply_segments<S: AsRef<str>>(
+        &self,
+        edits: impl IntoIterator<Item = (Range<usize>, S)>,
+        mut visit: impl FnMut(Range<usize>, String, Vec<(usize, Eol)>),
+    ) -> Result<Vec<(usize, Eol)>, ApplyError> {
         let view = self.text.as_bytes();
         // Widened segments (view range, new view text): the edits whose widened ranges touch
         // form one segment, rebuilt from the edits' own boundaries.
         let mut segments: Vec<(Range<usize>, String)> = Vec::new();
         let mut last_end = 0;
-        for (range, with) in edits {
+        for (range, replacement) in edits {
+            let with = replacement.as_ref();
             if range.start < last_end
                 || range.start > range.end
                 || range.end > view.len()
                 || !self.text.is_char_boundary(range.start)
                 || !self.text.is_char_boundary(range.end)
             {
-                return Err(ApplyError::BadRange(range.clone()));
+                return Err(ApplyError::BadRange(range));
             }
             let start = if range.start > 0 && view[range.start - 1] == b'\r' {
                 range.start - 1
@@ -160,11 +155,10 @@ impl View {
             text.push_str(&self.text[last_end..segment.end]);
         }
 
-        let mut lf_edits = Vec::with_capacity(segments.len());
         let mut exceptions = Vec::with_capacity(self.exceptions.len());
         let mut old = self.exceptions.iter().peekable();
         let mut delta: isize = 0;
-        for (range, text) in &segments {
+        for (range, text) in segments {
             let lf_start = self.to_lf(range.start);
             let lf_end = self.to_lf(range.end);
             while let Some(&&(at, ending)) = old.peek() {
@@ -175,35 +169,25 @@ impl View {
                 old.next();
             }
             while old.next_if(|&&(at, _)| at < lf_end).is_some() {}
-            let old_lf = self.lf_text(range.clone());
-            let (new_lf, new_breaks) = normalize(text, self.base);
-            let new_start = (lf_start as isize + delta) as usize;
+            let (new_lf, new_breaks) = super::normalize_breaks(text, self.base);
+            let new_start = lf_start.wrapping_add_signed(delta);
             exceptions.extend(
                 new_breaks
-                    .into_iter()
-                    .map(|(at, ending)| (new_start + at, ending)),
+                    .iter()
+                    .map(|&(at, ending)| (new_start + at, ending)),
             );
             delta += new_lf.len() as isize - (lf_end - lf_start) as isize;
-            if old_lf != new_lf {
-                lf_edits.push((lf_start..lf_end, new_lf));
-            }
+            visit(lf_start..lf_end, new_lf, new_breaks);
         }
-        exceptions.extend(old.map(|&(at, ending)| ((at as isize + delta) as usize, ending)));
-        Ok(Applied {
-            edits: lf_edits,
-            exceptions,
-        })
+        exceptions.extend(old.map(|&(at, ending)| (at.wrapping_add_signed(delta), ending)));
+        Ok(exceptions)
     }
-}
 
-impl View {
-    /// The LF text of view `range` (whose ends are not inside a CR LF), from this view's own
-    /// breaks: a lone CR followed by a lone LF is two breaks here, though its bytes read back
-    /// as one.
+    /// Read the original LF range using the view's own breaks. A lone CR followed
+    /// by a lone LF represents two breaks even though its bytes read back as one.
     fn lf_text(&self, range: Range<usize>) -> String {
-        let mut next_pair = self
-            .two_byte
-            .partition_point(|&lf| lf < self.to_lf(range.start));
+        let mut next_pair = self.two_byte.partition_point(|&lf| lf < range.start);
+        let range = range.start + next_pair..self.to_view(range.end);
         let mut out = String::with_capacity(range.len());
         let mut at = range.start;
         for (offset, c) in self.text[range.clone()].char_indices() {
@@ -228,28 +212,4 @@ impl View {
         }
         out
     }
-}
-
-/// `segment` with each break as `\n`, and the breaks that differ from `base` at their LF
-/// offsets in the result.
-fn normalize(segment: &str, base: Eol) -> (String, Vec<(usize, Eol)>) {
-    let mut lf = String::with_capacity(segment.len());
-    let mut breaks = Vec::new();
-    let mut chars = segment.chars().peekable();
-    while let Some(c) = chars.next() {
-        let ending = match c {
-            '\r' if chars.next_if_eq(&'\n').is_some() => Eol::Windows,
-            '\r' => Eol::Mac,
-            '\n' => Eol::Unix,
-            other => {
-                lf.push(other);
-                continue;
-            }
-        };
-        if ending != base {
-            breaks.push((lf.len(), ending));
-        }
-        lf.push('\n');
-    }
-    (lf, breaks)
 }

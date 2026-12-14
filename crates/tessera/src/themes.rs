@@ -2017,9 +2017,21 @@ pub(crate) mod tests {
             rev_b,
             "backup must hold the exact revision B bytes that were replaced"
         );
-        // Multibyte UTF-8 filenames whose 25-byte suffix crosses byte 8 must never panic.
-        assert!(!is_stylers_backup_name(
-            "stylers.xml.bak-1234567\u{754c}abcdefghijklmno"
-        ));
+    }
+
+    #[test]
+    fn backup_names_require_ascii_dates_and_lowercase_hex_at_every_position() {
+        for suffix in ["20261213", "20261213-0123456789abcdef"] {
+            let prefix = "stylers.xml.bak-";
+            assert!(is_stylers_backup_name(&format!("{prefix}{suffix}")));
+            // 1df3fa81: include characters that straddle byte 8 without changing the length.
+            for invalid in ["A", " ", "é", "界", "🗒"] {
+                for start in 0..=suffix.len() - invalid.len() {
+                    let mut altered = suffix.to_owned();
+                    altered.replace_range(start..start + invalid.len(), invalid);
+                    assert!(!is_stylers_backup_name(&format!("{prefix}{altered}")));
+                }
+            }
+        }
     }
 }

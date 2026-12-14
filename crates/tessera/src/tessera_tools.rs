@@ -540,6 +540,10 @@ fn render_indent_only_editorconfig(entries: &BTreeMap<String, IndentConfig>) -> 
 }
 
 fn snapshot_has_long_line(snap: &BufferSnapshot, threshold: usize) -> bool {
+    // At most four UTF-8 bytes per scalar. The rope maintains this maximum on edit.
+    if (snap.as_rope().summary().longest_row_chars as usize).saturating_mul(4) <= threshold {
+        return false;
+    }
     let mut current_len = 0usize;
     for chunk in snap.as_rope().chunks() {
         for &byte in chunk.as_bytes() {
@@ -1251,6 +1255,25 @@ fn newest_selection_range(editor: &Entity<Editor>, max_len: usize, cx: &mut App)
     })
 }
 
+fn selection_or_document(
+    editor: &Entity<Editor>,
+    buffer: &Entity<Buffer>,
+    cx: &mut App,
+) -> Option<(Range<usize>, String)> {
+    let snapshot = buffer.read(cx).text_snapshot();
+    let mut range = newest_selection_range(editor, snapshot.len(), cx);
+    if range.is_empty() {
+        range = 0..snapshot.len();
+    }
+    let rope = snapshot.as_rope();
+    if !rope.is_char_boundary(range.start) || !rope.is_char_boundary(range.end) {
+        return None;
+    }
+    let mut text = String::with_capacity(range.len());
+    text.extend(rope.chunks_in_range(range.clone()));
+    Some((range, text))
+}
+
 fn apply_lf_buffer_edit(
     workspace: &mut Workspace,
     buffer: &Entity<Buffer>,
@@ -1309,17 +1332,10 @@ pub(crate) fn replace_selection_or_document(
     let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
         return;
     };
-    let text = buffer.read(cx).text();
-    let sel_range = newest_selection_range(&editor, text.len(), cx);
-    let range = if sel_range.is_empty() {
-        0..text.len()
-    } else {
-        sel_range
-    };
-    let Some(slice) = text.get(range.clone()) else {
+    let Some((range, slice)) = selection_or_document(&editor, &buffer, cx) else {
         return;
     };
-    let replaced = match transform(slice) {
+    let replaced = match transform(&slice) {
         Ok(val) => val,
         Err(err) => {
             toast(workspace, err, cx);
@@ -2109,18 +2125,17 @@ fn copy_or_cut_append(
     let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
         return;
     };
-    let text = buffer.read(cx).text();
-    let range = newest_selection_range(&editor, text.len(), cx);
+    let snapshot = buffer.read(cx).text_snapshot();
+    let range = newest_selection_range(&editor, snapshot.len(), cx);
     if range.is_empty() {
         return;
     }
-    let piece = &text[range.clone()];
-    let prev = cx
+    let mut combined = cx
         .read_from_clipboard()
         .and_then(|item| item.text())
         .unwrap_or_default();
-    let mut combined = prev;
-    combined.push_str(piece);
+    combined.reserve(range.len());
+    combined.extend(snapshot.text_for_range(range));
     cx.write_to_clipboard(ClipboardItem::new_string(combined));
     if cut && !editor.read(cx).read_only(cx) {
         replace_selection_or_document(workspace, |_| Ok(String::new()), window, cx);
@@ -2141,12 +2156,15 @@ fn paste_matching_indent(
     let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
         return;
     };
-    let text = buffer.read(cx).text();
-    let start = newest_selection_range(&editor, text.len(), cx).start;
-    let line_start = text[..start].rfind('\n').map_or(0, |p| p + 1);
-    let line_prefix = &text[line_start..start];
-    let indent_len = line_prefix.len() - line_prefix.trim_start_matches([' ', '\t']).len();
-    let target_indent = line_prefix[..indent_len].to_owned();
+    let snapshot = buffer.read(cx).text_snapshot();
+    let start = newest_selection_range(&editor, snapshot.len(), cx).start;
+    let row = snapshot.offset_to_point(start).row;
+    let line_start = snapshot.point_to_offset(text::Point::new(row, 0));
+    let target_indent: String = snapshot
+        .text_for_range(line_start..start)
+        .flat_map(str::chars)
+        .take_while(|c| matches!(c, ' ' | '\t'))
+        .collect();
     let formatted = paste_match_indentation(&target_indent, &pasted);
     insert_or_replace_selection(workspace, formatted, true, cx);
 }
@@ -2163,20 +2181,15 @@ fn copy_styled(
     let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
         return;
     };
-    let text = buffer.read(cx).text();
-    let sel_range = newest_selection_range(&editor, text.len(), cx);
-    let range = if sel_range.is_empty() {
-        0..text.len()
-    } else {
-        sel_range
+    let Some((range, slice)) = selection_or_document(&editor, &buffer, cx) else {
+        return;
     };
-    let runs = crate::highlight::style_runs(&buffer, range.clone(), cx);
+    let runs = crate::highlight::style_runs(&buffer, range.start, &slice, cx);
     let (default_fg, default_bg) = crate::highlight::default_colours(cx);
-    let slice = &text[range];
     let rich = if as_html {
-        styled_html_export(slice, &runs, default_fg, default_bg)
+        styled_html_export(&slice, &runs, default_fg, default_bg)
     } else {
-        styled_rtf_export(slice, &runs, default_fg)
+        styled_rtf_export(&slice, &runs, default_fg)
     };
     write_rich_pasteboard(rich.as_bytes(), slice.as_bytes(), as_html, cx);
     toast(
@@ -2255,11 +2268,7 @@ fn hex_dump_front(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
             if chunk.len() <= rem {
                 out.push_str(chunk);
             } else {
-                let mut end = rem;
-                while end > 0 && !chunk.is_char_boundary(end) {
-                    end -= 1;
-                }
-                out.push_str(&chunk[..end]);
+                out.push_str(&chunk[..chunk.floor_char_boundary(rem)]);
                 break;
             }
         }
@@ -2659,6 +2668,41 @@ pub(crate) fn active_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    async fn tools_read_the_selected_utf8_range_or_the_whole_document(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(init);
+        let middle = "é🦀".repeat(512);
+        let text = format!("x\n{middle}\ny");
+        let (window, _workspace, editor, _folder) =
+            crate::find::tests::open(text.as_bytes(), cx).await;
+        window
+            .update(cx, |_, window, cx| {
+                let buffer = editor
+                    .read(cx)
+                    .buffer()
+                    .read(cx)
+                    .as_singleton()
+                    .expect("singleton");
+                let snap = buffer.read(cx).snapshot();
+                assert!(!snapshot_has_long_line(&snap, middle.len()));
+                assert!(snapshot_has_long_line(&snap, middle.len() - 1));
+                for (end, expected) in [
+                    (2 + middle.len(), (2..2 + middle.len(), middle)),
+                    (2, (0..text.len(), text)),
+                ] {
+                    editor.update(cx, |ed, cx| {
+                        ed.change_selections(Default::default(), window, cx, |s| {
+                            s.select_ranges([MultiBufferOffset(2)..MultiBufferOffset(end)]);
+                        })
+                    });
+                    assert_eq!(selection_or_document(&editor, &buffer, cx), Some(expected));
+                }
+            })
+            .expect("window");
+    }
 
     #[test]
     fn highlight_rules_share_a_budget_and_count_empty_unicode_matches() {

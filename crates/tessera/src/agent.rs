@@ -3,6 +3,7 @@
 //! here reads or writes a file, runs a process or reaches the network; a proposal changes a
 //! document only when the user applies it ([`apply`]).
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::path::Path;
 
@@ -219,32 +220,20 @@ pub(crate) fn apply(proposal: &Proposal, cx: &mut App) -> Result<(), String> {
 /// ADR 0022). Two or more hunks collapse into one contiguous span so [`apply`] keeps its single
 /// undoable edit and stale-snapshot refusal (AE6).
 pub(crate) fn single_range_edit(document: usize, original: &str, updated: &str) -> Option<Edit> {
-    let updated = updated.replace("\r\n", "\n");
-    if original == updated {
+    let updated = if updated.contains('\r') {
+        Cow::Owned(updated.replace("\r\n", "\n"))
+    } else {
+        Cow::Borrowed(updated)
+    };
+    let (range, new_text) = npp_core::doc::one_edit(original, &updated);
+    if range.is_empty() && new_text.is_empty() {
         return None;
     }
-    let prefix = original
-        .char_indices()
-        .zip(updated.char_indices())
-        .take_while(|((_, a), (_, b))| a == b)
-        .last()
-        .map_or(0, |((idx, ch), _)| idx + ch.len_utf8());
-    let orig_tail = &original[prefix..];
-    let upd_tail = &updated[prefix..];
-    let suffix: usize = orig_tail
-        .chars()
-        .rev()
-        .zip(upd_tail.chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(ch, _)| ch.len_utf8())
-        .sum();
-    let old_end = original.len() - suffix;
-    let new_end = updated.len() - suffix;
     Some(Edit {
         document,
-        range: prefix..old_end,
-        old_text: original[prefix..old_end].to_owned(),
-        new_text: updated[prefix..new_end].to_owned(),
+        old_text: original[range.clone()].to_owned(),
+        range,
+        new_text,
     })
 }
 

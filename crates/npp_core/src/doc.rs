@@ -26,6 +26,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::ops::Range;
 
 use crate::codepage::{BLOCK_SIZE, CodePage};
 
@@ -95,37 +96,77 @@ pub struct Format {
     pub exceptions: Vec<(usize, Eol)>,
 }
 
+/// The smallest single edit from `old` to `new`, preferring the longest shared prefix.
+/// Equal UTF-8 byte runs end on the same character boundaries in both strings.
+/// Compare whole blocks first so a small change in a large file skips long equal spans.
+pub fn one_edit(old: &str, new: &str) -> (Range<usize>, String) {
+    const BLOCK: usize = 512;
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let whole = a
+        .as_chunks::<BLOCK>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<BLOCK>().0)
+        .take_while(|(x, y)| x == y)
+        .count()
+        * BLOCK;
+    let rest = a[whole..]
+        .iter()
+        .zip(&b[whole..])
+        .take_while(|(x, y)| x == y)
+        .count();
+    let start = old.floor_char_boundary(whole + rest);
+
+    let (a, b) = (&a[start..], &b[start..]);
+    let whole = a
+        .rchunks_exact(BLOCK)
+        .zip(b.rchunks_exact(BLOCK))
+        .take_while(|(x, y)| x == y)
+        .count()
+        * BLOCK;
+    let rest = a[..a.len() - whole]
+        .iter()
+        .rev()
+        .zip(b[..b.len() - whole].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let end = old.ceil_char_boundary(old.len() - whole - rest);
+    let suffix = old.len() - end;
+    (start..end, new[start..new.len() - suffix].to_owned())
+}
+
 /// Edits of the LF text and the exceptions after them: what an edit of the Notepad++ view (the
 /// text with each break's real bytes, M3 plan "Coordinates") becomes for the editor's buffer.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Applied {
     /// Ranges of the LF text before the edits, ascending and disjoint, with their new text. An
     /// edit that changes only break bytes changes no LF text and is left out.
-    pub edits: Vec<(std::ops::Range<usize>, String)>,
+    pub edits: Vec<(Range<usize>, String)>,
     /// `Format::exceptions` for the edited text, against the same EOL mode.
     pub exceptions: Vec<(usize, Eol)>,
 }
 
 impl Applied {
-    /// `edits` of LF text whose new text holds no break, with `exceptions` (`Format::exceptions`
+    /// Sorted, disjoint LF edits whose new text holds no break, with `exceptions` (`Format::exceptions`
     /// before them) moved to where their breaks are after them; a break an edit replaces is gone.
-    pub fn of_edits(
-        edits: Vec<(std::ops::Range<usize>, String)>,
-        exceptions: &[(usize, Eol)],
-    ) -> Self {
-        let exceptions = exceptions
-            .iter()
-            .filter(|(at, _)| !edits.iter().any(|(range, _)| range.contains(at)))
-            .map(|&(at, eol)| {
-                let shift: isize = edits
-                    .iter()
-                    .filter(|(range, _)| range.end <= at)
-                    .map(|(range, text)| text.len() as isize - range.len() as isize)
-                    .sum();
-                ((at as isize + shift) as usize, eol)
-            })
-            .collect();
-        Applied { edits, exceptions }
+    pub fn of_edits(edits: Vec<(Range<usize>, String)>, exceptions: &[(usize, Eol)]) -> Self {
+        // Both inputs are in document order. An insertion at a break moves that
+        // break, whereas a nonempty edit covering it removes it.
+        let mut pending = edits.iter().peekable();
+        let mut shift = 0isize;
+        let mut moved = Vec::with_capacity(exceptions.len());
+        for &(at, eol) in exceptions {
+            while let Some((range, text)) = pending.next_if(|(range, _)| range.end <= at) {
+                shift += text.len() as isize - range.len() as isize;
+            }
+            if !pending.peek().is_some_and(|(range, _)| range.contains(&at)) {
+                moved.push((at.wrapping_add_signed(shift), eol));
+            }
+        }
+        Applied {
+            edits,
+            exceptions: moved,
+        }
     }
 
     /// `SCI_REPLACESEL` of `range` (LF text) with `text` as a plugin sends it, whose breaks keep
@@ -133,30 +174,14 @@ impl Applied {
     /// `InsertString`): each becomes a `\n` and, when it differs from the EOL mode `mode`, an
     /// exception (PLUG-HOST-1).
     pub fn replacing(
-        range: std::ops::Range<usize>,
+        range: Range<usize>,
         text: &str,
         exceptions: &[(usize, Eol)],
         mode: Eol,
     ) -> Self {
-        let mut lf = String::with_capacity(text.len());
-        let mut inserted = Vec::new();
-        let mut chars = text.char_indices().peekable();
-        while let Some((_, c)) = chars.next() {
-            let eol = match c {
-                '\r' if chars.next_if(|&(_, next)| next == '\n').is_some() => Some(Eol::Windows),
-                '\r' => Some(Eol::Mac),
-                '\n' => Some(Eol::Unix),
-                _ => None,
-            };
-            match eol {
-                Some(eol) => {
-                    if eol != mode {
-                        inserted.push((range.start + lf.len(), eol));
-                    }
-                    lf.push('\n');
-                }
-                None => lf.push(c),
-            }
+        let (lf, mut inserted) = normalize_breaks(text.to_owned(), mode);
+        for (at, _) in &mut inserted {
+            *at += range.start;
         }
         let mut applied = Applied::of_edits(vec![(range, lf)], exceptions);
         applied.exceptions.extend(inserted);
@@ -492,19 +517,19 @@ pub fn encode(text: &str, format: &Format) -> Result<Vec<u8>, EncodeError> {
     encoded_bytes(text, format).map(Cow::into_owned)
 }
 
-/// A load compares the same bytes a save would write. Borrow an unchanged UTF-8
-/// payload so the comparison needs no second document-sized allocation.
-fn encoded_bytes<'a>(text: &'a str, format: &Format) -> Result<Cow<'a, [u8]>, EncodeError> {
+/// Expand LF text once for saving and for the search view. Only CRLF adds a
+/// byte, so only that ending needs to be recorded in the view's offset map.
+fn expanded_text<'a>(
+    text: &'a str,
+    format: &Format,
+    mut record_pair: impl FnMut(usize),
+) -> Result<Cow<'a, str>, EncodeError> {
     if let Some(offset) = text.find('\r') {
         return Err(EncodeError::CarriageReturn { offset });
     }
     let base = format.eol.unwrap_or(Eol::Unix);
-    if base == Eol::Unix
-        && format.exceptions.is_empty()
-        && format.code_page.is_none()
-        && format.mode == UniMode::Utf8NoBom
-    {
-        return Ok(Cow::Borrowed(text.as_bytes()));
+    if base == Eol::Unix && format.exceptions.is_empty() {
+        return Ok(Cow::Borrowed(text));
     }
     let mut expanded = String::with_capacity(text.len() + text.len() / 8);
     let mut exceptions = format.exceptions.iter().peekable();
@@ -520,6 +545,9 @@ fn encoded_bytes<'a>(text: &'a str, format: &Format) -> Result<Cow<'a, [u8]>, En
         {
             return Err(EncodeError::ExceptionNotABreak { offset: at });
         }
+        if ending == Eol::Windows {
+            record_pair(offset);
+        }
         expanded.push_str(ending.as_str());
         start = offset + 1;
     }
@@ -527,7 +555,12 @@ fn encoded_bytes<'a>(text: &'a str, format: &Format) -> Result<Cow<'a, [u8]>, En
     if let Some(&(offset, _)) = exceptions.next() {
         return Err(EncodeError::ExceptionNotABreak { offset });
     }
+    Ok(Cow::Owned(expanded))
+}
 
+/// Compare a load with the actual bytes a save would write, borrowing plain UTF-8.
+fn encoded_bytes<'a>(text: &'a str, format: &Format) -> Result<Cow<'a, [u8]>, EncodeError> {
+    let expanded = expanded_text(text, format, |_| {})?;
     if let Some(page) = format.code_page {
         if format.mode != UniMode::Utf8NoBom {
             return Err(EncodeError::CodePageWithUnicodeMode(format.mode));
@@ -548,7 +581,10 @@ fn encoded_bytes<'a>(text: &'a str, format: &Format) -> Result<Cow<'a, [u8]>, En
     };
     Ok(Cow::Owned(match format.mode {
         // `uniUTF8_NoBOM` is written as `uni8Bit`, a straight copy (`Buffer.cpp:1573-1574`).
-        UniMode::Uni8Bit | UniMode::Uni7Bit | UniMode::Utf8NoBom => expanded.into_bytes(),
+        UniMode::Uni8Bit | UniMode::Uni7Bit | UniMode::Utf8NoBom => match expanded {
+            Cow::Borrowed(text) => return Ok(Cow::Borrowed(text.as_bytes())),
+            Cow::Owned(text) => text.into_bytes(),
+        },
         UniMode::Utf8 => [&[0xEF, 0xBB, 0xBF][..], expanded.as_bytes()].concat(),
         UniMode::Utf16Be => utf16(&[0xFE, 0xFF], true),
         UniMode::Utf16Le => utf16(&[0xFF, 0xFE], false),

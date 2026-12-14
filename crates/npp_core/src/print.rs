@@ -43,16 +43,9 @@ pub fn printed(
     line_numbers: bool,
     form_feed: bool,
 ) -> Printed {
-    let floor = |at: usize| {
-        let mut at = at.min(text.len());
-        while !text.is_char_boundary(at) {
-            at -= 1;
-        }
-        at
-    };
     let (start, end) = (
-        floor(selection.0.min(selection.1)),
-        floor(selection.0.max(selection.1)),
+        text.floor_char_boundary(selection.0.min(selection.1)),
+        text.floor_char_boundary(selection.0.max(selection.1)),
     );
     let (start, end) = if show_dialog && start != end {
         (start, end)

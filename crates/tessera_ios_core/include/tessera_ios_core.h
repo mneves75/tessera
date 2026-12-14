@@ -35,6 +35,7 @@ char *tessera_ios_read_bound_json(
     TesseraBoundFile **out_binding
 );
 
+/// All exceptions_json arguments use strictly increasing UTF-8 byte offsets of LF breaks.
 /// Encodes length-delimited UTF-8 LF text according to `encoding`, `eol`, and optional JSON `exceptions_json`
 /// (`NULL` or `[[offset, "LF"|"CRLF"|"CR"], ...]`). Preserves embedded U+0000 bytes cleanly.
 /// Returns newly allocated bytes and sets `*out_len`, or NULL on error.

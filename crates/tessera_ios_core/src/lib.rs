@@ -418,6 +418,9 @@ fn parse_exceptions_json(raw: Option<&str>) -> Result<Vec<(usize, Eol)>, String>
     ensure_exceptions_within_ios_limit(items.len())?;
     let mut out = Vec::with_capacity(items.len());
     for RawException(offset, label) in items {
+        if out.last().is_some_and(|&(previous, _)| offset <= previous) {
+            return Err("line ending offsets must be strictly increasing".to_owned());
+        }
         out.push((offset, parse_eol(&label)?));
     }
     Ok(out)
@@ -433,35 +436,11 @@ pub fn reconcile_eol_exceptions(
     if exceptions.is_empty() || old_text == new_text {
         return exceptions.to_vec();
     }
-    let old_bytes = old_text.as_bytes();
-    let new_bytes = new_text.as_bytes();
-    let mut prefix = old_bytes
-        .iter()
-        .zip(new_bytes.iter())
-        .take_while(|(a, b)| a == b)
-        .count();
-    while prefix > 0 && (!old_text.is_char_boundary(prefix) || !new_text.is_char_boundary(prefix)) {
-        prefix -= 1;
-    }
-
-    let max_suffix = (old_bytes.len() - prefix).min(new_bytes.len() - prefix);
-    let mut suffix = old_bytes[prefix..]
-        .iter()
-        .rev()
-        .zip(new_bytes[prefix..].iter().rev())
-        .take(max_suffix)
-        .take_while(|(a, b)| a == b)
-        .count();
-    while suffix > 0
-        && (!old_text.is_char_boundary(old_text.len() - suffix)
-            || !new_text.is_char_boundary(new_text.len() - suffix))
-    {
-        suffix -= 1;
-    }
-
-    let edit_range = prefix..(old_text.len() - suffix);
-    let replacement = new_text[prefix..(new_text.len() - suffix)].to_owned();
-    Applied::of_edits(vec![(edit_range, replacement)], exceptions).exceptions
+    Applied::of_edits(
+        vec![npp_core::doc::one_edit(old_text, new_text)],
+        exceptions,
+    )
+    .exceptions
 }
 
 fn reopen_fidelity_warning(
@@ -768,7 +747,11 @@ pub struct RangeEditOutcome {
     pub exceptions: Vec<(usize, Eol)>,
 }
 
-fn replace_breaks_with(segment: &str, target: &str) -> String {
+fn replacement_bytes(segment: &str, preserve: bool, base: Eol) -> Cow<'_, str> {
+    if preserve || !segment.contains(['\r', '\n']) {
+        return Cow::Borrowed(segment);
+    }
+    let target = base.as_str();
     let mut out = String::with_capacity(segment.len());
     let mut chars = segment.chars().peekable();
     while let Some(c) = chars.next() {
@@ -781,7 +764,7 @@ fn replace_breaks_with(segment: &str, target: &str) -> String {
             out.push(c);
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 /// Reconciles an incremental byte-range edit (`byte_start..byte_end` in LF bytes), widening across
@@ -818,14 +801,7 @@ pub fn reconcile_range_edit(
     let widen_before = usize::from(before_eol == Some(Eol::Mac));
     let widen_after = usize::from(after_eol == Some(Eol::Unix));
 
-    let effective_replacement = if preserve_breaks {
-        Cow::Borrowed(replacement)
-    } else if replacement.contains(['\r', '\n']) {
-        Cow::Owned(replace_breaks_with(replacement, base_eol.as_str()))
-    } else {
-        Cow::Borrowed(replacement)
-    };
-
+    let effective_replacement = replacement_bytes(replacement, preserve_breaks, base_eol);
     let widened_start = byte_start - widen_before;
     let widened_end = byte_end + widen_after;
     let applied = if widen_before == 0 && widen_after == 0 {
@@ -887,28 +863,6 @@ pub struct MultiRangeEditOutcome {
     pub exceptions: Vec<(usize, Eol)>,
 }
 
-fn normalize_view_segment(segment: &str, base: Eol) -> (String, Vec<(usize, Eol)>) {
-    let mut lf = String::with_capacity(segment.len());
-    let mut breaks = Vec::new();
-    let mut chars = segment.chars().peekable();
-    while let Some(c) = chars.next() {
-        let ending = match c {
-            '\r' if chars.next_if_eq(&'\n').is_some() => Eol::Windows,
-            '\r' => Eol::Mac,
-            '\n' => Eol::Unix,
-            other => {
-                lf.push(other);
-                continue;
-            }
-        };
-        if ending != base {
-            breaks.push((lf.len(), ending));
-        }
-        lf.push('\n');
-    }
-    (lf, breaks)
-}
-
 /// Reconciles ascending disjoint LF byte-range edits simultaneously against `text`'s view bytes so
 /// adjacent edits across lone CR / lone LF breaks coalesce across the whole multi-range edit.
 pub fn reconcile_multi_range_edit(
@@ -926,12 +880,7 @@ pub fn reconcile_multi_range_edit(
     }
     let format = build_view_format(eol, exceptions)?;
     let doc_view = view(text, &format).map_err(|err| format!("{err:?}"))?;
-    let view_text = doc_view.text();
-    let view_bytes = view_text.as_bytes();
-
-    let mut segments: Vec<(Range<usize>, String)> = Vec::new();
-    let mut last_lf_end = 0usize;
-    let mut last_view_end = 0usize;
+    let mut last_lf_end = 0;
     for edit in edits {
         if edit.byte_start < last_lf_end
             || edit.byte_start > edit.byte_end
@@ -946,85 +895,36 @@ pub fn reconcile_multi_range_edit(
             ));
         }
         last_lf_end = edit.byte_end;
-        let view_range = doc_view.to_view(edit.byte_start)..doc_view.to_view(edit.byte_end);
-        let with: Cow<'_, str> = if edit.preserve_breaks {
-            Cow::Borrowed(&edit.replacement)
-        } else if edit.replacement.contains(['\r', '\n']) {
-            Cow::Owned(replace_breaks_with(&edit.replacement, base_eol.as_str()))
-        } else {
-            Cow::Borrowed(&edit.replacement)
-        };
-        let start = if view_range.start > 0 && view_bytes[view_range.start - 1] == b'\r' {
-            view_range.start - 1
-        } else {
-            view_range.start
-        };
-        let end = if view_bytes.get(view_range.end) == Some(&b'\n') {
-            view_range.end + 1
-        } else {
-            view_range.end
-        };
-        match segments.last_mut() {
-            Some((segment, seg_text)) if start <= segment.end => {
-                seg_text.push_str(&view_text[last_view_end..view_range.start]);
-                seg_text.push_str(&with);
-                segment.end = segment.end.max(end);
-            }
-            _ => {
-                if let Some((segment, seg_text)) = segments.last_mut() {
-                    seg_text.push_str(&view_text[last_view_end..segment.end]);
+    }
+    let view_edits = edits.iter().map(|edit| {
+        let range = doc_view.to_view(edit.byte_start)..doc_view.to_view(edit.byte_end);
+        (
+            range,
+            replacement_bytes(&edit.replacement, edit.preserve_breaks, base_eol),
+        )
+    });
+    let mut out_segments = Vec::new();
+    let out_exceptions = doc_view
+        .apply_segments(view_edits, |range, new_text, local_exceptions| {
+            // An edit can change only the disk line endings. Preserve its undo payload.
+            if new_text == text[range.clone()] {
+                let first = exceptions.partition_point(|&(at, _)| at < range.start);
+                let previous = exceptions[first..]
+                    .iter()
+                    .take_while(|&&(at, _)| at < range.end)
+                    .map(|&(at, ending)| (at - range.start, ending));
+                if previous.eq(local_exceptions.iter().copied()) {
+                    return;
                 }
-                let mut seg_text = String::with_capacity(with.len() + 2);
-                seg_text.push_str(&view_text[start..view_range.start]);
-                seg_text.push_str(&with);
-                segments.push((start..end, seg_text));
             }
-        }
-        last_view_end = view_range.end;
-    }
-    if let Some((segment, seg_text)) = segments.last_mut() {
-        seg_text.push_str(&view_text[last_view_end..segment.end]);
-    }
-
-    let mut out_segments = Vec::with_capacity(segments.len());
-    let mut out_exceptions = Vec::with_capacity(exceptions.len());
-    let mut old_iter = exceptions.iter().peekable();
-    let mut delta: isize = 0;
-
-    for (view_range, seg_view_text) in &segments {
-        let lf_start = doc_view.to_lf(view_range.start);
-        let lf_end = doc_view.to_lf(view_range.end);
-        while let Some(&&(at, ending)) = old_iter.peek() {
-            if at >= lf_start {
-                break;
-            }
-            out_exceptions.push(((at as isize + delta) as usize, ending));
-            old_iter.next();
-        }
-        let mut old_local_exceptions = Vec::new();
-        while let Some(&(at, ending)) = old_iter.next_if(|&&(at, _)| at < lf_end) {
-            old_local_exceptions.push((at - lf_start, ending));
-        }
-
-        let (new_lf, local_exceptions) = normalize_view_segment(seg_view_text, base_eol);
-        let new_lf_start = (lf_start as isize + delta) as usize;
-        out_exceptions.extend(
-            local_exceptions
-                .iter()
-                .map(|&(at, ending)| (new_lf_start + at, ending)),
-        );
-        delta += new_lf.len() as isize - (lf_end - lf_start) as isize;
-
-        if new_lf != text[lf_start..lf_end] || local_exceptions != old_local_exceptions {
             out_segments.push(MultiRangeSegment {
-                byte_start: lf_start,
-                byte_end: lf_end,
-                text: new_lf,
+                byte_start: range.start,
+                byte_end: range.end,
+                text: new_text,
                 local_exceptions,
             });
-        }
-    }
-    out_exceptions.extend(old_iter.map(|&(at, ending)| ((at as isize + delta) as usize, ending)));
+        })
+        .map_err(|err| err.to_string())?;
     ensure_exceptions_within_ios_limit(out_exceptions.len())?;
 
     Ok(MultiRangeEditOutcome {
@@ -2254,6 +2154,36 @@ mod tests {
         // SAFETY: `out_ptr`/`out_len` freed once here.
         unsafe { tessera_ios_bytes_free(out_ptr, out_len) };
         assert_eq!(round_tripped, raw);
+    }
+
+    #[test]
+    fn bridge_requires_unique_ascending_line_endings() {
+        for (json, valid) in [
+            (c"[[1,\"CR\"],[3,\"CRLF\"]]", true),
+            (c"[[3,\"CRLF\"],[1,\"CR\"]]", false),
+            (c"[[1,\"CR\"],[1,\"LF\"]]", false),
+        ] {
+            let (old, new) = ("a\nb\n", "a\nxyz\n");
+            // SAFETY: the strings live across the call, and the bridge transfers its CString.
+            let response = unsafe {
+                CString::from_raw(tessera_ios_reconcile_exceptions_json(
+                    old.as_ptr(),
+                    old.len(),
+                    new.as_ptr(),
+                    new.len(),
+                    json.as_ptr(),
+                ))
+            };
+            let result: serde_json::Value =
+                serde_json::from_slice(response.as_bytes()).expect("bridge response");
+            assert_eq!(result["ok"], valid, "{result}");
+            if valid {
+                assert_eq!(
+                    result["exceptions"],
+                    serde_json::json!([[1, "CR"], [5, "CRLF"]])
+                );
+            }
+        }
     }
 
     #[test]

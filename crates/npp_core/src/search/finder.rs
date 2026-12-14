@@ -362,10 +362,7 @@ fn add_file(
             continue;
         }
         if line.len() >= LINE_BUFFER {
-            let mut cut = LINE_BUFFER - " ...\r\n".len() - 1;
-            while cut > 0 && !line.is_char_boundary(cut) {
-                cut -= 1;
-            }
+            let cut = line.floor_char_boundary(LINE_BUFFER - " ...\r\n".len() - 1);
             body.push_str(&line[..cut]);
             body.push_str(" ...\r\n");
         } else {

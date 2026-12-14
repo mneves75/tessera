@@ -480,3 +480,56 @@ proptest::proptest! {
         proptest::prop_assert_eq!(encode(&text, &format).expect("encode"), bytes);
     }
 }
+
+proptest::proptest! {
+    // Old column-edit arithmetic is a simple oracle for a sorted, disjoint batch.
+    #[test]
+    fn column_edits_preserve_unreplaced_line_endings(
+        steps in proptest::collection::vec((0..6usize, 0..4usize, "[aé中]{0,5}"), 0..60),
+        offsets in proptest::collection::btree_set(0..300usize, 0..60)
+    ) {
+        let mut cursor = 0;
+        let edits: Vec<_> = steps.into_iter().map(|(gap, len, text)| {
+            cursor += gap;
+            let start = cursor;
+            cursor += len;
+            (start..cursor, text)
+        }).collect();
+        let breaks: Vec<_> = offsets.into_iter().map(|at|
+            (at, if at % 2 == 0 { Eol::Windows } else { Eol::Mac })
+        ).collect();
+        let expected: Vec<_> = breaks.iter().filter_map(|&(at, eol)| {
+            if edits.iter().any(|(range, _)| range.contains(&at)) {
+                return None;
+            }
+            let shifted = edits.iter().filter(|(range, _)| range.end <= at)
+                .fold(at, |pos, (range,text)| pos + text.len() - range.len());
+            Some((shifted, eol))
+        }).collect();
+        let applied = npp_core::doc::Applied::of_edits(edits, &breaks);
+        proptest::prop_assert_eq!(applied.exceptions, expected);
+    }
+
+    #[test]
+    fn one_edit_matches_scalar_prefix_suffix(
+        prefix in proptest::sample::select(vec![0, 1, 509, 510, 511, 512, 513, 1023, 1024]),
+        suffix in proptest::sample::select(vec![0, 1, 509, 510, 511, 512, 513, 1023, 1024]),
+        before in "[xáé£中界β🦀😀🙏\x00\r\n]{0,40}",
+        after in "[xáé£中界β🦀😀🙏\x00\r\n]{0,40}",
+    ) {
+        let left = "x".repeat(prefix);
+        let right = "y".repeat(suffix);
+        let old = format!("{left}{before}{right}");
+        let new = format!("{left}{after}{right}");
+        let start: usize = old.chars().zip(new.chars()).take_while(|(a, b)| a == b)
+            .map(|(c, _)| c.len_utf8()).sum();
+        let tail: usize = old[start..].chars().rev().zip(new[start..].chars().rev())
+            .take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum();
+        let (range, replacement) = npp_core::doc::one_edit(&old, &new);
+        proptest::prop_assert_eq!(&range, &(start..old.len() - tail));
+        proptest::prop_assert_eq!(&replacement, &new[start..new.len() - tail]);
+        let mut edited = old;
+        edited.replace_range(range, &replacement);
+        proptest::prop_assert_eq!(edited, new);
+    }
+}
