@@ -23,9 +23,11 @@ crates/agentnotes/bundle.sh [--install]                                 # macOS:
   (`tw93/MiaoYan`, tag `V4.12.0`, `path:line`) in `docs/specs/agentnotes/`. The root's Notepad++
   citation rule covers only the Tessera features Agents Notes reuses.
 - **Two platforms.** Platform code sits behind `cfg(target_os = "macos")` and
-  `cfg(target_os = "linux")`, with both sides written in the same change. `tessera`, `plugin_rpc`
+  `cfg(target_os = "linux")`, with both sides written in the same change. `tessera`, `pi_rpc`, `plugin_rpc`
   and `tessera_cli` build only on macOS, so Linux checks name their packages with `-p`.
-- **Interface text is pt-BR.**
+- **Interface text is pt-BR.** HTML export stays self-contained and script-free. Reserve
+  the image's displayed aspect ratio only when the header and orientation establish it.
+  Test with synthetic notes containing wide code, delayed images and a footnote link.
 - **Every note byte goes to disk through `safe_save`,** as in Tessera. An agent's changes reach the
   vault only through `run_workspace`'s apply, after the user taps Aplicar.
 - **Agents run inside the OS sandbox** from `agent_panel` (`sandbox-exec` on macOS, `bwrap` on
