@@ -33,7 +33,7 @@ pinned toolchain first on `PATH`, as below. Build products stay outside the repo
 For a full release verification, run `./init.sh --app --formal --advisories`. Checks run in lanes on
 separate target folders; the real-filesystem ordering checks run serially ahead of the remaining
 Rust tests, which start only after the sanitizer lane ends. `--formal` uses the native macOS
-[everystate 0.4.11 executable](https://github.com/mattzcarey/everystate/releases/tag/v0.4.11)
+[everystate 0.4.12 executable](https://github.com/mattzcarey/everystate/releases/tag/v0.4.12)
 on `PATH` or at `$EVERYSTATE`. `docs/formal/check.sh` verifies its SHA-256 and runs offline.
 If overriding `TMPDIR` for the macOS proof, use a directory reached through `/tmp` so the
 settings-door test exercises a symlinked ancestor.

@@ -74,7 +74,7 @@ jobs:
         run: |
           bin="$RUNNER_TEMP/everystate"
           curl --fail --silent --show-error --location --retry 3 \
-            https://github.com/mattzcarey/everystate/releases/download/v0.4.11/everystate-darwin-arm64.tar.gz \
+            https://github.com/mattzcarey/everystate/releases/download/v0.4.12/everystate-darwin-arm64.tar.gz \
             | tar -xzO everystate > "$bin"
           chmod +x "$bin"
           EVERYSTATE="$bin" docs/formal/check.sh

@@ -220,6 +220,8 @@ fn random_bytes_never_crash_any_lexer() {
     let mut rng = Rng::new(0x9E37_79B9_7F4A_7C15);
     let mut errors = Vec::new();
     for &name in names {
+        // A native abort never returns a Rust error. Name the active lexer in uncaptured CI logs.
+        eprintln!("checking lexer {name}");
         for round in 0..40 {
             let len = rng.below(4096);
             let text: Vec<u8> = match round % 3 {
