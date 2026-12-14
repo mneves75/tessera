@@ -431,26 +431,37 @@ pub fn lang_from_path(path: &str, langs: &Langs, stylers: Option<&Stylers>) -> L
 /// at most 40 bytes is tested for a shebang (an interpreter name anywhere in it, in table order)
 /// or one of five prefixes.
 pub fn lang_from_text_beginning(data: &[u8]) -> LangType {
-    if data.len() <= 3 {
-        return LangType::Text;
+    detect_language(data.iter().copied())
+}
+
+fn detect_language(mut bytes: impl Iterator<Item = u8>) -> LangType {
+    // Notepad++ ignores documents of three bytes or fewer, including a lone BOM.
+    let mut head = [0; 4];
+    for slot in &mut head {
+        let Some(byte) = bytes.next() else {
+            return LangType::Text;
+        };
+        *slot = byte;
     }
-    let mut i = 0;
-    if data.starts_with(b"\xEF\xBB\xBF")
-        || data.starts_with(b"\xFE\xFF\x00")
-        || data.starts_with(b"\xFF\xFE\x00")
+    let skip = match &head[..3] {
+        b"\xEF\xBB\xBF" | b"\xFE\xFF\x00" | b"\xFF\xFE\x00" => 3,
+        _ => 0,
+    };
+    let content = head
+        .into_iter()
+        .skip(skip)
+        .chain(bytes)
+        .skip_while(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
+    let mut line = [0; 40];
+    let mut len = 0;
+    for byte in content
+        .take(line.len())
+        .take_while(|b| !matches!(b, b'\r' | b'\n'))
     {
-        i = 3;
+        line[len] = byte;
+        len += 1;
     }
-    while i < data.len() && matches!(data[i], b' ' | b'\t' | b'\n' | b'\r') {
-        i += 1;
-    }
-    if i == data.len() {
-        return LangType::Text;
-    }
-    let mut line = &data[i..i + 40.min(data.len() - i)];
-    if let Some(end) = line.iter().position(|&b| b == b'\r' || b == b'\n') {
-        line = &line[..end];
-    }
+    let line = &line[..len];
 
     if line.starts_with(b"#!") {
         const SHEBANG: [(&[u8], LangType); 6] = [
@@ -515,9 +526,9 @@ pub fn lang_on_rename(
 /// The language after a save (`Buffer.cpp:1712-1724`): plain text is refined from the whole
 /// document, even when plain text was picked from the menu; any other language stays. A save
 /// under a new name first goes through [`lang_on_rename`] (`setFileName`, `:1712`).
-pub fn lang_on_save(current: LangType, document: &[u8]) -> LangType {
+pub fn lang_on_save<'a>(current: LangType, document: impl IntoIterator<Item = &'a u8>) -> LangType {
     match current {
-        LangType::Text => lang_from_text_beginning(document),
+        LangType::Text => detect_language(document.into_iter().copied()),
         lang => lang,
     }
 }

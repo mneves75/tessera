@@ -2,6 +2,25 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.0.0-beta.6 — 2026-12-14
+
+- **Tessera** opens large LF documents with fewer copies, reads selections
+  directly from Zed's rope and updates mixed endings in a single ordered pass.
+  A 50 MiB C file reached idle 25% sooner in the paired launch test.
+- **Agents Notes** reuses live preview assets across repaints, replaces stale
+  math rasters after zoom and reserves space for images in exported HTML.
+- **TesseraIOS** keeps status controls stable as counts change, reduces encoding
+  work and binds lossy-save approval to a single snapshot. Stale dialogs cannot
+  discard later edits. Failed closes preserve unsaved changes.
+- **Networking** uses bounded gzip for the user-requested ACP catalog. The
+  measured HTTP transfer fell 83%. Local editing still makes no request.
+- **Portability and checks** use Unicode-safe Lexilla classification, keep the
+  full Linux suite, group the same 40 save interleavings and verify 144 model
+  and trace expectations across 23 workflows with Everystate 0.4.12.
+- Refreshed locked dependencies while retaining the [Zed-compatible pins](docs/spec/16-upstream-tracking.md).
+  See the [measurement report](docs/specs/perf-hillclimb/beta-6.md) for
+  workload definitions, limits and the unresolved idle wakeup regression.
+
 ## 1.0.0-beta.5 — 2026-12-10
 
 Native **iOS/iPadOS companion (`TesseraIOS`)**, **Zed `v1.32.0` upgrade**, empirical **Hillclimb**

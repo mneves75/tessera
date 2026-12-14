@@ -1,9 +1,6 @@
 //! Pure Markdown parsing and safe asset helpers for the MiaoYan-parity note preview (plan U16).
 
-use std::{
-    path::{Component, Path, PathBuf},
-    sync::{Arc, OnceLock},
-};
+use std::path::{Component, Path, PathBuf};
 
 use pulldown_cmark::{
     BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, LinkType, Parser, Tag, TagEnd,
@@ -1108,15 +1105,7 @@ pub fn rasterize_math_png(
     }
 
     let svg = rendered.colored(rgb);
-    let options = resvg::usvg::Options {
-        resources_dir: None,
-        image_href_resolver: resvg::usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
-        ..Default::default()
-    };
-    let tree = resvg::usvg::Tree::from_str(&svg, &options).ok()?;
+    let tree = super::parse_svg(svg.as_bytes()).ok()?;
     let size = tree.size().to_int_size();
     if size.width() == 0 || size.height() == 0 {
         return None;
@@ -1230,22 +1219,7 @@ fn header_decoded_bytes(bytes: &[u8], format: image::ImageFormat) -> Option<u64>
 /// Draws a vault SVG into a PNG. Every `<image>` is dropped, whether it names a file, a URL or
 /// embeds `data:`: the first would read outside the vault, the last is an undecoded bitmap.
 fn rasterize_vault_svg(bytes: &[u8]) -> Option<Vec<u8>> {
-    static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
-    let fontdb = FONTS.get_or_init(|| {
-        let mut fonts = resvg::usvg::fontdb::Database::new();
-        fonts.load_system_fonts();
-        Arc::new(fonts)
-    });
-    let options = resvg::usvg::Options {
-        resources_dir: None,
-        image_href_resolver: resvg::usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
-        fontdb: Arc::clone(fontdb),
-        ..Default::default()
-    };
-    let tree = resvg::usvg::Tree::from_data(bytes, &options).ok()?;
+    let tree = super::parse_svg(bytes).ok()?;
     let size = tree.size();
     let scale = (MAX_SVG_PREVIEW_PX / size.width().max(size.height())).min(2.0);
     let width = (size.width() * scale).ceil().max(1.0) as u32;
@@ -2082,7 +2056,9 @@ $$
         // Decode the result the way GPUI's image loader would.
         let pixmap = match format {
             gpui::ImageFormat::Svg => {
-                let tree = resvg::usvg::Tree::from_data(&bytes, &Default::default()).expect("svg");
+                let tree =
+                    resvg::usvg::Tree::from_data(&bytes, &Default::default(), &Default::default())
+                        .expect("svg");
                 let mut pixmap = resvg::tiny_skia::Pixmap::new(16, 16).expect("pixmap");
                 resvg::render(
                     &tree,

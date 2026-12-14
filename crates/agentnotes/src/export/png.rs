@@ -4,7 +4,6 @@
 //! rasterizes it through `resvg::usvg` and `resvg::tiny_skia`.
 
 use std::fmt::Write as _;
-use std::sync::{Arc, OnceLock};
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -19,26 +18,6 @@ const MAX_SVG_HEIGHT: f32 = 4000.0;
 const SANS_STACK: &str = "Helvetica, Arial, Liberation Sans, DejaVu Sans, Noto Sans, sans-serif";
 const MONO_STACK: &str = "Menlo, Monaco, Consolas, Liberation Mono, DejaVu Sans Mono, monospace";
 
-/// Builds hardened `usvg` options that never resolve external files or `data:` image hrefs,
-/// reusing a process-wide cached system font database.
-fn usvg_options() -> resvg::usvg::Options<'static> {
-    static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
-    let fontdb = FONTS.get_or_init(|| {
-        let mut fonts = resvg::usvg::fontdb::Database::new();
-        fonts.load_system_fonts();
-        Arc::new(fonts)
-    });
-    resvg::usvg::Options {
-        resources_dir: None,
-        image_href_resolver: resvg::usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
-        fontdb: Arc::clone(fontdb),
-        ..Default::default()
-    }
-}
-
 /// Exports `markdown` to a PNG image byte buffer via SVG + `resvg`.
 pub fn export_png(
     markdown: &str,
@@ -46,9 +25,7 @@ pub fn export_png(
     math: Option<&MathRenderer>,
 ) -> Result<Vec<u8>, String> {
     let svg = build_svg(markdown, title, math)?;
-    let options = usvg_options();
-
-    let tree = resvg::usvg::Tree::from_str(&svg, &options)
+    let tree = crate::preview::parse_svg(svg.as_bytes())
         .map_err(|e| format!("Erro ao interpretar SVG para PNG: {e}"))?;
     let size = tree.size().to_int_size();
     let scale = 2.0_f32;
@@ -813,8 +790,7 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><image width="40" height="40" href="{}"/></svg>"#,
             secret_png.display()
         );
-        let options = usvg_options();
-        let tree = resvg::usvg::Tree::from_str(&svg, &options).expect("svg parses");
+        let tree = crate::preview::parse_svg(svg.as_bytes()).expect("svg parses");
         let mut pixmap = resvg::tiny_skia::Pixmap::new(40, 40).expect("pixmap");
         pixmap.fill(resvg::tiny_skia::Color::WHITE);
         resvg::render(

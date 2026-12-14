@@ -594,14 +594,7 @@ const NO_KEY: KeyCombo = KeyCombo {
 /// (`shortcut.cpp:315`). `lstrcpynA` may cut a character in two; Tessera cuts before it
 /// (deviation).
 fn name(value: &str) -> &str {
-    if value.len() <= NAME_BYTES {
-        return value;
-    }
-    let mut end = NAME_BYTES;
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    &value[..end]
+    &value[..value.floor_char_boundary(NAME_BYTES)]
 }
 
 /// `computeHMAC` (`MISC/hmac/hmac.h:11-58`): HMAC-SHA256 of the file's bytes, lowercase hex, as

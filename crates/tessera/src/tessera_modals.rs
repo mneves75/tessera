@@ -626,15 +626,7 @@ impl Render for PatternPlaygroundModal {
         let pattern = dialog::text(&self.pattern, cx);
         let replacement = dialog::text(&self.replacement, cx);
         let raw_sample = dialog::text(&self.sample, cx);
-        let sample: &str = if raw_sample.len() > PLAYGROUND_SAMPLE_CAP {
-            let mut cut = PLAYGROUND_SAMPLE_CAP;
-            while cut > 0 && !raw_sample.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            &raw_sample[..cut]
-        } else {
-            &raw_sample
-        };
+        let sample = &raw_sample[..raw_sample.floor_char_boundary(PLAYGROUND_SAMPLE_CAP)];
         let opts = Options {
             mode: Mode::Regex,
             match_case: self.match_case,

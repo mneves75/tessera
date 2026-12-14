@@ -25,9 +25,9 @@ def lag_result(dispatch_p50):
         "ready_ms": 900.0,
         "window_active": True,
         "steps": [
-            {"kind": "goto", "wall_ms": 20.0, "gpui_draw_us": {"p50": 1.0, "count": 1}},
+            {"kind": "goto", "buffer_len": 10, "wall_ms": 20.0, "gpui_draw_us": {"p50": 1.0, "count": 1}},
             {"kind": "text", "count": 200, "wall_ms": 3000.0, "instructions_m": 400.0,
-             "instructions_m_per_event": 2.0, "cpu_ms": None, "buffer_len": 10,
+             "instructions_m_per_event": 2.0, "cpu_ms": None, "buffer_len": 210, "no_frame_count": 0,
              "dispatch_us": {"p50": dispatch_p50, "p95": 2 * dispatch_p50, "p99": 3.0, "max": 4.0},
              "gpui_input_latency_us": {"p50": 7.0, "count": 18, "error": "unused"}},
         ],
@@ -46,6 +46,13 @@ class Helpers(unittest.TestCase):
         self.assertEqual(bench.summarize(runs), {"a": {"median": 0.0015, "min": 0.001, "max": 0.002}})
         with self.assertRaises(RuntimeError):
             bench.summarize(runs[:2], ["b", "c"])
+
+    def test_failed_probe_never_produces_a_measurement(self):
+        for output in ("", "not JSON", '{"window_ms": 1}'):
+            failed = bench.subprocess.CompletedProcess([], 1, stdout=output)
+            with self.subTest(output=output), mock.patch.object(bench.subprocess, "run", return_value=failed):
+                with self.assertRaises(RuntimeError):
+                    bench.run_once(Path("probe"), "app", Path("."), 1.0, [])
 
     def test_a_median_clears_before_display_rounding(self):
         base = bench.summarize([{"m": 0.001}, {"m": 0.002}])
@@ -70,6 +77,25 @@ class Helpers(unittest.TestCase):
         self.assertNotIn("text.cpu_ms", flat)
         self.assertFalse(any(k.startswith("goto.") for k in flat))
 
+    def test_incomplete_or_inert_probes_cannot_report_a_speedup(self):
+        script = lag.SCENARIOS["source-type"][2]
+        self.assertEqual(lag.validate(script, lag_result(1)), 200)
+        for change in ({"buffer_len": 10}, {"count": 199}, {"kind": "scroll-lines"},
+                       {"no_frame_count": 200}):
+            result = lag_result(1)
+            result["steps"][1].update(change)
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                lag.validate(script, result)
+        result = lag_result(1)
+        result["steps"].pop()
+        with self.assertRaises(RuntimeError):
+            lag.validate(script, result)
+
+    def test_scroll_probes_measure_both_scroll_units(self):
+        steps = [{"kind": "scroll-lines", "count": 300, "no_frame_count": 1},
+                 {"kind": "scroll-pages", "count": 50, "no_frame_count": 0}]
+        self.assertEqual(lag.validate(lag.SCENARIOS["large-scroll"][2], {"steps": steps}), 350)
+
 
 class Interleaving(unittest.TestCase):
     def setUp(self):
@@ -88,6 +114,15 @@ class Interleaving(unittest.TestCase):
             self.assertEqual(module.main(), 0)
         return out.getvalue()
 
+    def test_invalid_samples_fail_before_building_a_probe(self):
+        for option, value in (("--runs", "0"), ("--runs-large", "-1"), ("--idle", "nan"),
+                              ("--idle", "0"), ("--scenario", "typo")):
+            with self.subTest(option=option, value=value), mock.patch.object(bench, "compile_probe") as compile_probe, \
+                    mock.patch.object(bench, "fixture"), mock.patch.object(bench, "run_once", return_value=probe_result()):
+                with self.assertRaises(SystemExit):
+                    self.run_main(bench, ["--binary", str(self.binary), option, value])
+                compile_probe.assert_not_called()
+
     def test_bench_rounds_rotate_and_each_binary_keeps_its_folder(self):
         calls = []
 
@@ -97,10 +132,11 @@ class Interleaving(unittest.TestCase):
 
         report = Path(self.cache.name) / "report.json"
         with mock.patch.object(bench, "compile_probe", return_value=Path("probe")), \
-                mock.patch.object(bench, "fixture", return_value=Path("f")), \
+                mock.patch.object(bench, "fixture", return_value=Path("f")) as fixture, \
                 mock.patch.object(bench, "run_once", side_effect=run_once):
             out = self.run_main(bench, ["--binary", f"A={self.binary}", "--binary", f"B={self.binary}",
                                         "--runs", "3", "--scenario", "empty", "--json", str(report)])
+        fixture.assert_not_called()
         self.assertEqual([(d, i) for _, d, i in calls], [
             ("empty-A", 1.0), ("empty-B", 1.0),  # seeds
             ("empty-A", 5.0), ("empty-B", 5.0), ("empty-B", 5.0), ("empty-A", 5.0),

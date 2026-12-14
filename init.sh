@@ -168,7 +168,7 @@ run_release_checks() {
 	fi
 }
 lane_run() {
-	check save-orderings "${cargo[@]}" test --locked --workspace "$save_orderings" -- --test-threads=1
+	check save-orderings "${cargo[@]}" test --locked --workspace --bin tessera "$save_orderings" -- --test-threads=1
 	if (( print_plan )); then
 		check test           "${cargo[@]}" test --locked --workspace -- --skip "$save_orderings"
 		run_release_checks

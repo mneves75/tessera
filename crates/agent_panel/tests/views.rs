@@ -204,7 +204,12 @@ fn press_enter(cx: &mut VisualTestContext) {
 }
 
 fn press_start(cx: &mut VisualTestContext, panel: &Entity<AgentPanelView>) {
+    // On macOS concurrent forks can inherit another launch's pipes and stall
+    // Command::spawn. Drive the starter through its first poll under one lock.
+    static LAUNCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LAUNCH.lock().expect("test launch lock");
     cx.update(|window, cx| panel.update(cx, |panel, cx| panel.start(window, cx)));
+    cx.run_until_parked();
 }
 
 fn phase(cx: &mut VisualTestContext, panel: &Entity<AgentPanelView>) -> Phase {

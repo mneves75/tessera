@@ -64,7 +64,7 @@ There is no cancel. Several runs may be in flight on one document.
 ## Commands and results
 
 ```
-everystate -workers auto -json -config <cfg> TextFilter.tla      # everystate 0.4.1
+everystate -workers auto -json -config <cfg> TextFilter.tla      # everystate 0.4.12
 ```
 
 | cfg | Checks | Expected | Exit | generated / distinct | depth / trace |

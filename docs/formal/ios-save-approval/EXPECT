@@ -1,0 +1,5 @@
+IOSSaveApproval.cfg IOSSaveApproval.tla 0
+MutOldSnapshot.cfg IOSSaveApproval.tla 12
+MutTwoWrites.cfg IOSSaveApproval.tla 12
+MutProviderFailure.cfg IOSSaveApproval.tla 12
+MutStaleResult.cfg IOSSaveApproval.tla 12

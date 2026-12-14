@@ -802,28 +802,11 @@ pub fn disjoint(text: &str, edits: &[Edit]) -> Vec<(Range<usize>, String)> {
             .collect();
     }
     let after = apply(text, edits);
-    let (old, new) = (text.as_bytes(), after.as_bytes());
-    let mut prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    while !text.is_char_boundary(prefix) || !after.is_char_boundary(prefix) {
-        prefix -= 1;
-    }
-    let mut suffix = old[prefix..]
-        .iter()
-        .rev()
-        .zip(new[prefix..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !text.is_char_boundary(old.len() - suffix) || !after.is_char_boundary(new.len() - suffix)
-    {
-        suffix -= 1;
-    }
-    if prefix == old.len() && prefix == new.len() {
+    let edit = crate::doc::one_edit(text, &after);
+    if edit.0.is_empty() && edit.1.is_empty() {
         return Vec::new();
     }
-    vec![(
-        prefix..old.len() - suffix,
-        after[prefix..new.len() - suffix].to_string(),
-    )]
+    vec![edit]
 }
 
 /// `_strnicmp(a, b, n) == 0` on C strings.

@@ -16,7 +16,7 @@ any time.
 ## Run
 
 ```sh
-EVERYSTATE=<path to everystate 0.4.1> docs/formal/check.sh docs/formal/library-undo
+EVERYSTATE=/path/to/everystate docs/formal/check.sh docs/formal/library-undo
 ```
 
 Observed (2026-12-02, runner exit 0):

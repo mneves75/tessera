@@ -46,9 +46,15 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     UIDocumentBrowserViewControllerDelegate,
     UIDocumentPickerDelegate
 {
-    private var pendingExportCompletion: (@MainActor () -> Void)?
-    private var pendingExportTempURL: URL?
+    private struct PendingExport {
+        let picker: UIDocumentPickerViewController
+        let directory: URL
+        let onSuccess: (@MainActor () -> Void)?
+    }
+
+    private var pendingExport: PendingExport?
     private(set) var queuedExternalURLs: [URL] = []
+    private var isQueueRetryScheduled = false
     private var isOpeningDocument = false
     private var inFlightRevealSourceURL: URL?
     private var revealImportSuppressed = false
@@ -118,6 +124,9 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         let canonical = Self.canonicalFileURL(url)
         if !queuedExternalURLs.contains(where: { Self.canonicalFileURL($0) == canonical }) {
             queuedExternalURLs.append(url)
+        }
+        if presentedViewController?.isBeingDismissed == true {
+            drainQueuedExternalURLs()
         }
     }
 
@@ -195,23 +204,25 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         _ controller: UIDocumentPickerViewController,
         didPickDocumentsAt urls: [URL]
     ) {
+        let id = ObjectIdentifier(controller)
         Task { @MainActor [weak self] in
-            self?.cleanupExportTempFile()
-            let onDone = self?.pendingExportCompletion
-            self?.pendingExportCompletion = nil
-            onDone?()
+            self?.finishExport(id, succeeded: !urls.isEmpty)
         }
     }
 
     nonisolated func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        let id = ObjectIdentifier(controller)
         Task { @MainActor [weak self] in
-            self?.cleanupExportTempFile()
-            self?.pendingExportCompletion = nil
+            self?.finishExport(id, succeeded: false)
         }
     }
 
-    private struct DocumentBox: @unchecked Sendable {
-        let value: TesseraBoundDocument
+    @MainActor
+    private func finishExport(_ id: ObjectIdentifier, succeeded: Bool) {
+        guard let pendingExport, ObjectIdentifier(pendingExport.picker) == id else { return }
+        self.pendingExport = nil
+        try? FileManager.default.removeItem(at: pendingExport.directory)
+        if succeeded { pendingExport.onSuccess?() }
     }
 
     @MainActor
@@ -233,20 +244,20 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         guard opened else {
             presentAlert(
                 title: "Open Failed",
-                message: document.model.lastError ?? "Could not read \(url.lastPathComponent)."
+                message: document.model.issue?.message ?? "Could not read \(url.lastPathComponent)."
             ) { [weak self] in
                 self?.drainQueuedExternalURLs()
             }
             return
         }
 
-        let docBox = DocumentBox(value: document)
         let editor = EditorScreen(
             document: document,
             onExportUtf8Copy: { [weak self] in
                 Task { @MainActor [weak self] in
                     self?.exportCopy(
-                        box: docBox,
+                        document: document,
+                        version: document.model.version,
                         convertToUtf8: true,
                         allowLossy: false,
                         discardAndCloseOnSuccess: false
@@ -255,7 +266,7 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
             },
             onSaveAndClose: { [weak self] in
                 Task { @MainActor [weak self] in
-                    await self?.closeDocument(docBox)
+                    await self?.closeDocument(document)
                 }
             }
         )
@@ -266,40 +277,27 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     }
 
     @MainActor
-    private func closeDocument(_ box: DocumentBox) async {
-        let document = box.value
-        guard !document.model.isClosing else {
-            return
-        }
-        document.model.isClosing = true
-
-        if document.hasUnsavedChanges && document.model.lossless {
-            let saved = await box.value.save(to: document.fileURL, for: .forOverwriting)
-            document.syncFromState()
-            if !saved {
-                document.model.isClosing = false
-                if document.model.lastErrorWasLossy {
-                    presentLossySaveRecovery(for: box)
-                } else {
-                    presentConflictRecovery(for: box)
-                }
-                return
+    private func closeDocument(
+        _ document: TesseraBoundDocument,
+        discarding version: TesseraDocumentModel.Version? = nil
+    ) async {
+        switch await document.closeForEditor(discarding: version) {
+        case .closed:
+            dismissEditorAndDrainQueue()
+        case .saveFailed:
+            if document.model.issue?.kind == .lossy {
+                presentLossySaveRecovery(for: document)
+            } else {
+                presentConflictRecovery(for: document)
             }
+        case .keptOpen:
+            break
         }
-
-        let closed = await box.value.close()
-        document.syncFromState()
-        guard closed else {
-            document.model.isClosing = false
-            presentConflictRecovery(for: box)
-            return
-        }
-        dismissEditorAndDrainQueue()
     }
 
     @MainActor
-    private func presentLossySaveRecovery(for box: DocumentBox) {
-        let document = box.value
+    private func presentLossySaveRecovery(for document: TesseraBoundDocument) {
+        let version = document.model.version
         let presenter = presentedViewController ?? self
         let bomTarget: String? = switch document.model.encoding {
         case "UTF-8": "UTF-8 BOM"
@@ -314,14 +312,14 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
             : "Encoding May Not Reopen Losslessly (\(document.model.encoding))"
         let alert = UIAlertController(
             title: title,
-            message: document.model.lastError ?? "Some characters cannot be saved losslessly in \(document.model.encoding).",
+            message: document.model.issue?.message ?? "Some characters cannot be saved losslessly in \(document.model.encoding).",
             preferredStyle: .alert
         )
         if let bomTarget {
             alert.addAction(UIAlertAction(title: "Add BOM (\(bomTarget)) & Save", style: .default) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    if document.updateEncoding(bomTarget) {
-                        await self?.closeDocument(box)
+                    if document.acceptsRecovery(for: version), document.updateEncoding(bomTarget) {
+                        await self?.closeDocument(document)
                     }
                 }
             })
@@ -329,16 +327,16 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         if document.model.encoding != "UTF-8" {
             alert.addAction(UIAlertAction(title: "Convert to UTF-8 & Save", style: .default) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    if document.convertToUtf8() {
-                        await self?.closeDocument(box)
+                    if document.acceptsRecovery(for: version), document.convertToUtf8() {
+                        await self?.closeDocument(document)
                     }
                 }
             })
         }
         alert.addAction(UIAlertAction(title: isBomlessUtf16 ? "Save Anyway (No BOM)" : "Save Anyway (Lossy)", style: .destructive) { [weak self] _ in
             Task { @MainActor [weak self] in
-                document.allowLossySaveOnce()
-                await self?.closeDocument(box)
+                guard document.allowLossySaveOnce(for: version) else { return }
+                await self?.closeDocument(document)
             }
         })
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
@@ -346,10 +344,10 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     }
 
     @MainActor
-    private func presentConflictRecovery(for box: DocumentBox) {
-        let document = box.value
+    private func presentConflictRecovery(for document: TesseraBoundDocument) {
+        let version = document.model.version
         let presenter = presentedViewController ?? self
-        let isDirNotWritable = document.model.lastErrorWasDirectoryNotWritable
+        let isDirNotWritable = document.model.issue?.kind == .directoryNotWritable
         let title = isDirNotWritable
             ? "Folder Does Not Allow Safe Save"
             : "Unable to Overwrite Original File"
@@ -358,13 +356,14 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
             : "The file changed on disk since it was opened."
         let alert = UIAlertController(
             title: title,
-            message: document.model.lastError ?? defaultMessage,
+            message: document.model.issue?.message ?? defaultMessage,
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "Save a Copy…", style: .default) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.exportCopy(
-                    box: box,
+                    document: document,
+                    version: version,
                     convertToUtf8: false,
                     allowLossy: false,
                     discardAndCloseOnSuccess: true
@@ -373,9 +372,7 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         })
         alert.addAction(UIAlertAction(title: "Discard Changes & Close", style: .destructive) { [weak self] _ in
             Task { @MainActor [weak self] in
-                document.discardChangesForClose()
-                _ = await box.value.close()
-                self?.dismissEditorAndDrainQueue()
+                await self?.closeDocument(document, discarding: version)
             }
         })
         alert.addAction(UIAlertAction(title: "Keep Editing", style: .cancel))
@@ -410,13 +407,14 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
 
     @MainActor
     private func exportCopy(
-        box: DocumentBox,
+        document: TesseraBoundDocument,
+        version: TesseraDocumentModel.Version,
         convertToUtf8: Bool,
         allowLossy: Bool,
         discardAndCloseOnSuccess: Bool,
         encodingOverride: String? = nil
     ) {
-        let document = box.value
+        guard pendingExport == nil, document.acceptsRecovery(for: version) else { return }
         let exportDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("tessera-export-\(UUID().uuidString)", isDirectory: true)
         let copyURL = exportDir.appendingPathComponent(Self.boundedExportFileName(for: document.fileURL))
@@ -432,7 +430,8 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
             try? FileManager.default.removeItem(at: exportDir)
             let failedEncoding = encodingOverride ?? (convertToUtf8 ? "UTF-8" : document.model.encoding)
             presentLossyExportPrompt(
-                box: box,
+                document: document,
+                version: version,
                 message: message,
                 failedEncoding: failedEncoding,
                 discardAndCloseOnSuccess: discardAndCloseOnSuccess
@@ -444,26 +443,25 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
             return
         }
 
-        pendingExportTempURL = exportDir
-        if discardAndCloseOnSuccess {
-            pendingExportCompletion = { [weak self] in
-                Task { @MainActor [weak self] in
-                    box.value.discardChangesForClose()
-                    _ = await box.value.close()
-                    self?.dismissEditorAndDrainQueue()
-                }
-            }
-        } else {
-            pendingExportCompletion = nil
-        }
         let picker = UIDocumentPickerViewController(forExporting: [copyURL], asCopy: true)
         picker.delegate = self
+        let onSuccess: @MainActor () -> Void = { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.closeDocument(document, discarding: version)
+            }
+        }
+        pendingExport = PendingExport(
+            picker: picker,
+            directory: exportDir,
+            onSuccess: discardAndCloseOnSuccess ? onSuccess : nil
+        )
         (presentedViewController ?? self).present(picker, animated: true)
     }
 
     @MainActor
     private func presentLossyExportPrompt(
-        box: DocumentBox,
+        document: TesseraBoundDocument,
+        version: TesseraDocumentModel.Version,
         message: String,
         failedEncoding: String,
         discardAndCloseOnSuccess: Bool
@@ -483,7 +481,8 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.exportCopy(
-                    box: box,
+                    document: document,
+                    version: version,
                     convertToUtf8: !useUtf8Bom,
                     allowLossy: false,
                     discardAndCloseOnSuccess: discardAndCloseOnSuccess,
@@ -494,7 +493,8 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         alert.addAction(UIAlertAction(title: "Save Copy Anyway (Lossy)", style: .destructive) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.exportCopy(
-                    box: box,
+                    document: document,
+                    version: version,
                     convertToUtf8: false,
                     allowLossy: true,
                     discardAndCloseOnSuccess: discardAndCloseOnSuccess
@@ -521,24 +521,19 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
             return
         }
         if let presented = presentedViewController {
-            if presented.isBeingDismissed {
+            if presented.isBeingDismissed && !isQueueRetryScheduled {
+                isQueueRetryScheduled = true
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .milliseconds(350))
-                    self?.drainQueuedExternalURLs()
+                    guard let self else { return }
+                    self.isQueueRetryScheduled = false
+                    self.drainQueuedExternalURLs()
                 }
             }
             return
         }
         let nextURL = queuedExternalURLs.removeFirst()
         openExternalURL(nextURL)
-    }
-
-    @MainActor
-    private func cleanupExportTempFile() {
-        if let pendingExportTempURL {
-            try? FileManager.default.removeItem(at: pendingExportTempURL)
-            self.pendingExportTempURL = nil
-        }
     }
 
     @MainActor

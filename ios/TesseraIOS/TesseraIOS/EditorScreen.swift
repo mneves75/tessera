@@ -44,20 +44,6 @@ struct EditorScreen: View {
                 .disabled(model.isClosing || model.isDocumentEditingDisabled)
             }
 
-            if let errorMessage = model.lastError {
-                ErrorBanner(message: errorMessage) {
-                    model.lastError = nil
-                    model.lastErrorWasLossy = false
-                    model.lastErrorWasDirectoryNotWritable = false
-                }
-            }
-
-            if let statusBanner {
-                StatusFeedbackBanner(message: statusBanner) {
-                    self.statusBanner = nil
-                }
-            }
-
             EditorCanvas(
                 text: model.text,
                 revision: model.revision,
@@ -108,6 +94,16 @@ struct EditorScreen: View {
                 }
             )
 
+            if let issue = model.issue {
+                FeedbackBanner(message: issue.message, isError: true) {
+                    model.issue = nil
+                }
+            } else if let statusBanner {
+                FeedbackBanner(message: statusBanner, isError: false) {
+                    self.statusBanner = nil
+                }
+            }
+
             EditorStatusBar(
                 lines: stats.lines,
                 words: stats.words,
@@ -117,9 +113,9 @@ struct EditorScreen: View {
             )
         }
         .task(id: model.revision) {
-            let snapshot = model.text
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }
+            let snapshot = model.text
             let computed = await Task.detached(priority: .utility) {
                 TesseraCoreBridge.stats(for: snapshot)
             }.value
@@ -241,7 +237,7 @@ struct EditorScreen: View {
                 hasMixedEols: !model.exceptions.isEmpty,
                 isReadOnly: isEditingDisabled,
                 loadGeneration: model.syncedLoadGeneration,
-                errorMessage: model.lastError,
+                errorMessage: model.issue?.message,
                 onNormalizeEols: {
                     guard document.normalizeLineEndings() else {
                         return false
@@ -317,53 +313,34 @@ private struct LosslessWarningBanner: View {
     }
 }
 
-private struct ErrorBanner: View {
+private struct FeedbackBanner: View {
     let message: String
+    let isError: Bool
     let onDismiss: () -> Void
+
+    private var tint: Color { isError ? .red : .green }
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "xmark.octagon.fill")
-                .foregroundStyle(.red)
+            Image(systemName: isError ? "xmark.octagon.fill" : "checkmark.circle.fill")
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
             Text(message)
                 .font(.footnote)
-                .lineLimit(3)
+                .lineLimit(isError ? 3 : 2)
             Spacer(minLength: 0)
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss error")
+            .accessibilityLabel(isError ? "Dismiss error" : "Dismiss message")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color.red.opacity(0.12))
-    }
-}
-
-private struct StatusFeedbackBanner: View {
-    let message: String
-    let onDismiss: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-            Text(message)
-                .font(.footnote)
-                .lineLimit(2)
-            Spacer(minLength: 0)
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss message")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color.green.opacity(0.12))
+        .padding(.leading, 14)
+        .padding(.trailing, 4)
+        .background(tint.opacity(0.12))
     }
 }
 
@@ -963,7 +940,7 @@ struct TesseraTextView: UIViewRepresentable {
     }
 }
 
-private struct EditorStatusBar: View {
+struct EditorStatusBar: View {
     let lines: Int
     let words: Int
     let chars: Int
@@ -971,26 +948,59 @@ private struct EditorStatusBar: View {
     let eol: String
 
     var body: some View {
-        HStack(spacing: 12) {
-            Text("Ln \(lines)")
-                .monospacedDigit()
-            Text("Words \(words)")
-                .monospacedDigit()
-            Text("Ch \(chars)")
-                .monospacedDigit()
-            Spacer(minLength: 8)
-            Text(encoding)
-            Text(eol)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                counts
+                Spacer(minLength: 8)
+                format
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                counts
+                format
+            }
+            ScrollView(.horizontal) {
+                HStack(spacing: 12) {
+                    counts
+                    format
+                }
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .font(.caption.monospaced())
         .foregroundStyle(.secondary)
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .background(.bar)
     }
+
+    private var counts: some View {
+        HStack(spacing: 10) {
+            count("Ln", value: lines, digits: 6).accessibilityLabel("Lines")
+            count("Words", value: words, digits: 8).accessibilityLabel("Words")
+            count("Ch", value: chars, digits: 8).accessibilityLabel("Characters")
+        }
+        .fixedSize()
+    }
+
+    // Reserve the largest count allowed by the line and byte limits before statistics arrive.
+    private func count(_ label: String, value: Int, digits: Int) -> some View {
+        Text(verbatim: "\(label) " + String(repeating: "0", count: digits))
+            .hidden()
+            .overlay(alignment: .leading) { Text(verbatim: "\(label) \(value)") }
+            .accessibilityElement(children: .ignore)
+            .accessibilityValue(Text(verbatim: String(value)))
+    }
+
+    private var format: some View {
+        HStack(spacing: 10) {
+            Text(encoding)
+            Text(eol)
+        }
+        .fixedSize()
+    }
 }
 
-private struct EditorGlassBar: View {
+struct EditorGlassBar: View {
     @Binding var wrapLines: Bool
     let isReadOnly: Bool
     let isClosing: Bool
@@ -999,66 +1009,50 @@ private struct EditorGlassBar: View {
     let onLineTools: () -> Void
 
     var body: some View {
-        if #available(iOS 26, *) {
-            GlassEffectContainer(spacing: 12) {
-                HStack(spacing: 12) {
-                    Button(action: onFind) {
-                        Label("Find", systemImage: "magnifyingglass")
-                    }
-                    .buttonStyle(.glass)
-                    .disabled(isClosing)
-
-                    Button(action: onLineTools) {
-                        Label("Lines", systemImage: "text.alignleft")
-                    }
-                    .buttonStyle(.glass)
-                    .disabled(isReadOnly)
-
-                    Button(action: { wrapLines.toggle() }) {
-                        Label(
-                            wrapLines ? "Wrap" : "Scroll",
-                            systemImage: wrapLines ? "text.word.spacing" : "arrow.left.and.right.text.vertical"
-                        )
-                    }
-                    .buttonStyle(.glass)
-                    .disabled(isClosing)
-
-                    Button(action: onFormat) {
-                        Label("Encoding", systemImage: "doc.plaintext")
-                    }
-                    .buttonStyle(.glassProminent)
-                    .disabled(isClosing)
+        GlassEffectContainer(spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                controls.labelStyle(.titleAndIcon)
+                controls.labelStyle(.titleOnly)
+                controls.labelStyle(.iconOnly)
+                ScrollView(.horizontal) {
+                    controls.labelStyle(.iconOnly)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .glassEffect(.regular.interactive(), in: .capsule)
             }
-        } else {
-            HStack(spacing: 12) {
-                Button(action: onFind) {
-                    Label("Find", systemImage: "magnifyingglass")
-                }
-                .disabled(isClosing)
-                Button(action: onLineTools) {
-                    Label("Lines", systemImage: "text.alignleft")
-                }
-                .disabled(isReadOnly)
-                Button(action: { wrapLines.toggle() }) {
-                    Label(
-                        wrapLines ? "Wrap" : "Scroll",
-                        systemImage: wrapLines ? "text.word.spacing" : "arrow.left.and.right.text.vertical"
-                    )
-                }
-                .disabled(isClosing)
-                Button(action: onFormat) {
-                    Label("Encoding", systemImage: "doc.plaintext")
-                }
-                .disabled(isClosing)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(.ultraThinMaterial, in: Capsule())
+            .padding(.vertical, 6)
         }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 10) {
+            Button("Find", systemImage: "magnifyingglass", action: onFind)
+                .disabled(isClosing)
+            Button("Lines", systemImage: "text.alignleft", action: onLineTools)
+                .disabled(isReadOnly)
+            Toggle("Wrap", systemImage: "text.word.spacing", isOn: $wrapLines)
+                .toggleStyle(.button)
+                .disabled(isClosing)
+            Button("Encoding", systemImage: "doc.plaintext", action: onFormat)
+                .disabled(isClosing)
+        }
+        .controlSize(.large)
+        .buttonStyle(.glass)
+        .fixedSize()
+    }
+}
+
+private struct OperationProgressIndicator: View {
+    let isRunning: Bool
+
+    var body: some View {
+        Color.clear
+            .frame(width: 24, height: 24)
+            .overlay {
+                if isRunning {
+                    ProgressView()
+                        .accessibilityLabel("Operation in progress")
+                }
+            }
+            .accessibilityHidden(!isRunning)
     }
 }
 
@@ -1123,25 +1117,6 @@ private struct FindReplaceSheet: View {
                     }
                 }
 
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .foregroundStyle(.red)
-                            .font(.footnote)
-                    }
-                }
-
-                if isBackgroundBusy {
-                    Section {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                            Text("Finishing previous operation…")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
                 Section {
                     Button("Count Matches") {
                         runSearchAction()
@@ -1152,6 +1127,14 @@ private struct FindReplaceSheet: View {
                         runReplaceAction()
                     }
                     .disabled(isReadOnly || isRunning)
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .foregroundStyle(.red)
+                            .font(.footnote)
+                    }
                 }
 
                 if !matches.isEmpty {
@@ -1185,6 +1168,10 @@ private struct FindReplaceSheet: View {
                         dismiss()
                     }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    OperationProgressIndicator(isRunning: isRunning)
+                }
+                .sharedBackgroundVisibility(.hidden)
             }
             .onChange(of: pattern) {
                 activeTask?.cancel()
@@ -1377,7 +1364,9 @@ private struct FindReplaceSheet: View {
                       pat == pattern,
                       rep == replacement,
                       mc == matchCase,
-                      dot == dotMatchesNewline else {
+                      dot == dotMatchesNewline,
+                      targetRevision == currentDocumentRevision(),
+                      targetGeneration == currentLoadGeneration() else {
                     return
                 }
                 errorMessage = error.localizedDescription
@@ -1512,15 +1501,6 @@ private struct LineToolsSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if isBackgroundBusy {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text("Finishing previous operation…")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
                 Button("Sort Lines Ascending") {
                     apply("sort_asc", label: "Sorted lines ascending.")
                 }
@@ -1557,6 +1537,10 @@ private struct LineToolsSheet: View {
                         dismiss()
                     }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    OperationProgressIndicator(isRunning: isRunning)
+                }
+                .sharedBackgroundVisibility(.hidden)
             }
             .onDisappear {
                 activeTask?.cancel()

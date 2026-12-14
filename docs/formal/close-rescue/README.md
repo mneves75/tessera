@@ -7,7 +7,7 @@ Model of `crates/tessera/src/commands/close.rs` (`Asking`, `PromptAll`, `Closing
 ## Run
 
 ```sh
-EVERYSTATE=<path to everystate 0.4.1> docs/formal/check.sh docs/formal/close-rescue
+EVERYSTATE=/path/to/everystate docs/formal/check.sh docs/formal/close-rescue
 ```
 
 Observed (`everystate 0.4.1`, runner exit 0):

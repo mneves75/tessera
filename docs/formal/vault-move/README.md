@@ -7,7 +7,7 @@ Model of `notes_core::NoteMove` (`crates/notes_core/src/meta.rs:97-238`) and `ag
 ## Run
 
 ```sh
-EVERYSTATE=<path to everystate 0.4.1> docs/formal/check.sh docs/formal/vault-move
+EVERYSTATE=/path/to/everystate docs/formal/check.sh docs/formal/vault-move
 ```
 
 Observed (2026-12-01, runner exit 0):

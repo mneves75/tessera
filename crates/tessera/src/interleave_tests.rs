@@ -31,6 +31,7 @@ use super::{
 use crate::fs::gate;
 
 const DEFAULT_SEEDS: u64 = 40;
+const BATCHES: u64 = 4;
 
 const ENCODING_COMMANDS: &[&str] = &[
     "IDM_FORMAT_WIN_1251",
@@ -938,6 +939,32 @@ async fn open_window(
     panic!("the window shows {shown} of {items} files");
 }
 
+// Each GPUI test owns its registry, watchers and scratch files. Keep explicit replays in one
+// context so a failure that depends on earlier seeds can still be reproduced in order.
+mod random_interleavings_keep_formats_and_text {
+    use super::*;
+
+    #[gpui::test]
+    async fn first(cx: &mut TestAppContext) {
+        run_batch(0, cx).await;
+    }
+
+    #[gpui::test]
+    async fn second(cx: &mut TestAppContext) {
+        run_batch(1, cx).await;
+    }
+
+    #[gpui::test]
+    async fn third(cx: &mut TestAppContext) {
+        run_batch(2, cx).await;
+    }
+
+    #[gpui::test]
+    async fn fourth(cx: &mut TestAppContext) {
+        run_batch(3, cx).await;
+    }
+}
+
 /// Invariants (after every step, or once nothing runs):
 /// 1. once quiet, a clean document that alone has its file holds there its text in the format
 ///    its status bar shows;
@@ -949,31 +976,31 @@ async fn open_window(
 ///
 /// Not covered: EOL conversions, untitled documents, splits, closing tabs, quit, and lossy
 /// code-page saves beyond answering Notepad++'s prompt.
-#[gpui::test]
-async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
+async fn run_batch(batch: u64, cx: &mut TestAppContext) {
+    let seed = std::env::var("TESSERA_INTERLEAVE_SEED").ok();
+    let count = std::env::var("TESSERA_INTERLEAVE_SEEDS").ok();
+    let from = std::env::var("TESSERA_INTERLEAVE_FROM").ok();
+    let replay = seed.is_some() || count.is_some() || from.is_some();
+    if batch != 0 && replay {
+        return;
+    }
+    let seeds: Vec<u64> = if let Some(seed) = seed {
+        vec![u64::from_str_radix(seed.trim_start_matches("0x"), 16).expect("a hexadecimal seed")]
+    } else {
+        let indices = if replay {
+            let count = count.map_or(DEFAULT_SEEDS, |value| value.parse().expect("a seed count"));
+            let from = from.map_or(0u64, |value| value.parse().expect("a seed index"));
+            from..from + count
+        } else {
+            batch * DEFAULT_SEEDS / BATCHES..(batch + 1) * DEFAULT_SEEDS / BATCHES
+        };
+        indices.map(|index| splitmix(index ^ 0x5EED)).collect()
+    };
     let app_state = crate::tests::real_app_state(cx);
     let documents = registry(cx);
     let requests = record_requests(documents.clone(), cx);
-    // Document writes that landed, over every seed: refusals alone must not pass the run.
+    // Require actual writes in every batch. Refusals alone must not pass.
     let mut landed_saves = 0;
-    let seeds: Vec<u64> = match std::env::var("TESSERA_INTERLEAVE_SEED") {
-        Ok(seed) => {
-            let seed = seed.trim_start_matches("0x");
-            vec![u64::from_str_radix(seed, 16).expect("a hexadecimal seed")]
-        }
-        Err(_) => {
-            let count = std::env::var("TESSERA_INTERLEAVE_SEEDS")
-                .ok()
-                .map_or(DEFAULT_SEEDS, |count| count.parse().expect("a seed count"));
-            // The first seed's index, to run a failing seed after the seeds before it.
-            let from: u64 = std::env::var("TESSERA_INTERLEAVE_FROM")
-                .ok()
-                .map_or(0, |from| from.parse().expect("a seed index"));
-            (from..from + count)
-                .map(|index| splitmix(index ^ 0x5EED))
-                .collect()
-        }
-    };
     let mut utf16 = vec![0xFF, 0xFE];
     utf16.extend("twin\n".encode_utf16().flat_map(u16::to_le_bytes));
     let files: [(&str, Vec<u8>); 4] = [

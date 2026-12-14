@@ -1,0 +1,5 @@
+PreviewAssets.cfg PreviewAssets.tla 0
+MutNoMatchSize.cfg PreviewAssets.tla 12
+MutNoRetireMissing.cfg PreviewAssets.tla 12
+MutNoCheckOwner.cfg PreviewAssets.tla 12
+MutNoCheckPending.cfg PreviewAssets.tla 12

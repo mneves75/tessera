@@ -17,10 +17,7 @@ pub enum Kind {
 
 /// The last [`LOOKBEHIND`] bytes of `text` before `caret`, starting on a character.
 pub fn lookbehind(text: &str, caret: usize) -> &str {
-    let mut start = caret.saturating_sub(LOOKBEHIND);
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
+    let start = text.ceil_char_boundary(caret.saturating_sub(LOOKBEHIND));
     &text[start..caret]
 }
 

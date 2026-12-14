@@ -360,10 +360,26 @@ fn open_no_link(path: &Path) -> Result<File, FolderError> {
     Ok(file)
 }
 
+fn hash_file(mut file: File, hasher: &mut Sha256) -> io::Result<u64> {
+    let mut buffer = [0u8; 16 * 1024];
+    let mut total = 0;
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return Ok(total),
+            Ok(n) => {
+                hasher.update(&buffer[..n]);
+                total += n as u64;
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 /// The SHA-256, lowercase hex, of what `file` reads to its end.
-fn sha256_of(mut file: File, path: &Path) -> Result<String, FolderError> {
+fn sha256_of(file: File, path: &Path) -> Result<String, FolderError> {
     let mut hasher = Sha256::new();
-    io::copy(&mut file, &mut hasher).map_err(io_error(path))?;
+    hash_file(file, &mut hasher).map_err(io_error(path))?;
     Ok(hex::encode(hasher.finalize()))
 }
 
@@ -602,7 +618,7 @@ fn tree_digest(dir: &Path) -> Result<(String, Identities), FolderError> {
                 walk(&path, &inside, hasher, budget, ids)?;
                 continue;
             }
-            let mut file = open_no_follow(&path)?;
+            let file = open_no_follow(&path)?;
             let meta = file.metadata().map_err(io_error(&path))?;
             budget.take(&path, meta.len())?;
             ids.insert(inside.clone(), (meta.dev(), meta.ino()));
@@ -613,16 +629,7 @@ fn tree_digest(dir: &Path) -> Result<(String, Identities), FolderError> {
             };
             hasher.update(kind);
             hasher.update(meta.len().to_be_bytes());
-            let mut buffer = vec![0u8; 64 * 1024];
-            let mut total = 0u64;
-            loop {
-                let n = file.read(&mut buffer).map_err(io_error(&path))?;
-                if n == 0 {
-                    break;
-                }
-                total += n as u64;
-                hasher.update(&buffer[..n]);
-            }
+            let total = hash_file(file, hasher).map_err(io_error(&path))?;
             if total != meta.len() {
                 return Err(tree_error(&path, "it changed while it was read"));
             }

@@ -1,4 +1,4 @@
-# AGENTS.md — Tessera (`1.0.0-beta.5`)
+# AGENTS.md — Tessera (`1.0.0-beta.6`)
 
 Tessera (working name) is a GPL-3.0-or-later native macOS text editor compatible with Notepad++
 v8.9.9: it reads and writes Notepad++'s configuration and data formats and matches its editing,
@@ -11,9 +11,9 @@ Linux, with its own [AGENTS.md](crates/agentnotes/AGENTS.md)) plus sandboxed ACP
 ([ADR 0022](docs/adr/0022-acp-agents.md), [docs/SECURITY.md](docs/SECURITY.md)).
 The product name never contains "Notepad++" (a trademark).
 
-## Release status (`1.0.0-beta.5`)
+## Release status (`1.0.0-beta.6`)
 
-Tessera and Agents Notes are at public beta **`1.0.0-beta.5`** (with `TesseraIOS` SwiftUI companion via `crates/tessera_ios_core`). Compatibility with
+Tessera and Agents Notes are at public beta **`1.0.0-beta.6`** (with `TesseraIOS` SwiftUI companion via `crates/tessera_ios_core`). Compatibility with
 *Notepad++ v8.9.9* formats is the product contract and is strictly preserved; internal crate
 interfaces may evolve cleanly when all workspace callers are migrated together.
 
@@ -35,6 +35,9 @@ separate target folders; the real-filesystem ordering checks run serially ahead 
 Rust tests, which start only after the sanitizer lane ends. `--formal` uses the native macOS
 [everystate 0.4.12 executable](https://github.com/mattzcarey/everystate/releases/tag/v0.4.12)
 on `PATH` or at `$EVERYSTATE`. `docs/formal/check.sh` verifies its SHA-256 and runs offline.
+Keep [the workflow inventory](docs/formal/README.md) and the positive and negative cases in
+each model's `EXPECT` together. See [beta 6 measurements](docs/specs/perf-hillclimb/beta-6.md)
+for the baseline, workloads and limits of the performance results.
 If overriding `TMPDIR` for the macOS proof, use a directory reached through `/tmp` so the
 settings-door test exercises a symlinked ancestor.
 
@@ -51,6 +54,8 @@ python3 -I tools/gen_shortcuts.py [--check]                          # regenerat
 python3 -I tools/vendor_zed.py [--check]                             # rebuilds/checks vendor/zed/*
 TESSERA_UPDATE_COVERAGE=1 rustup run 1.100.0 cargo test -p tessera coverage_doc_is_current
 rustup run 1.100.0 cargo build --locked --release -p tessera --features perf-probe  # never shipped
+rustup run 1.100.0 cargo test --locked --release -p npp_core --test load measure_documents -- --ignored --nocapture
+./ios/build_ios.sh --all                                            # simulator tests and device build
 python3 -I tools/perf/lag.py --binary base=<perf> --binary cand=<perf> --runs 5 --json <out>
 python3 -I tools/perf/bench.py --binary base=<rel> --binary cand=<rel> --runs 5 --json <out>
 python3 -I tools/sweep/sweep.py run --app <Tessera.app> [--only IDS]

@@ -1,7 +1,6 @@
 //! MiaoYan-parity Markdown preview item and image zoom modal (plan U16).
 
 use std::{
-    collections::{HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
@@ -21,6 +20,7 @@ use workspace::{
 };
 
 use crate::preview::{
+    assets::{Asset, Assets, Jobs, RasterStyle, complete},
     math::MathRenderer,
     parse::{
         AlertKind, BacklinkEntry, Block, Inline, PreviewDoc, find_backlinks, load_vault_image,
@@ -35,29 +35,6 @@ const RASTER_SCALE: f32 = 2.0;
 pub fn shared_math_renderer() -> MathRenderer {
     static RENDERER: OnceLock<MathRenderer> = OnceLock::new();
     RENDERER.get_or_init(MathRenderer::start).clone()
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct MathCacheKey {
-    tex: String,
-    display: bool,
-    rgb: [u8; 3],
-}
-
-enum MathState {
-    Pending(u64),
-    Ready {
-        image: Arc<gpui::Image>,
-        width_px: f32,
-        height_px: f32,
-    },
-    Failed,
-}
-
-enum ImageState {
-    Pending,
-    Ready(Arc<gpui::Image>),
-    Unavailable,
 }
 
 /// Explicit index reload state (`docs/formal/preview-sync/`).
@@ -192,9 +169,7 @@ pub struct NotePreviewView {
     index_sync: IndexSync,
     next_nav_gen: u64,
     nav_sync: NavSync,
-    math_batch_id: u64,
-    math_cache: HashMap<MathCacheKey, MathState>,
-    image_cache: HashMap<String, ImageState>,
+    assets: Assets,
     scroll: ScrollHandle,
     block_lines: Vec<usize>,
     footnotes_block_index: Option<usize>,
@@ -303,8 +278,7 @@ impl NotePreviewView {
                 window,
                 |this, editor_entity, event: &EditorEvent, window, cx| match event {
                     EditorEvent::BufferEdited => {
-                        (this.doc, this.doc_snapshot) = parse_editor(editor_entity, cx);
-                        cx.notify();
+                        this.reparse(editor_entity, cx);
                     }
                     EditorEvent::Saved => {
                         this.reload_index(cx);
@@ -355,9 +329,7 @@ impl NotePreviewView {
             index_sync: IndexSync::Idle,
             next_nav_gen: 0,
             nav_sync: NavSync::Idle,
-            math_batch_id: 0,
-            math_cache: HashMap::new(),
-            image_cache: HashMap::new(),
+            assets: Assets::default(),
             scroll: ScrollHandle::new(),
             block_lines: Vec::new(),
             footnotes_block_index: None,
@@ -432,8 +404,7 @@ impl NotePreviewView {
             shown.remote_id() == current.remote_id() && *shown.version() == current.version()
         });
         if !drawn_from_current {
-            (self.doc, self.doc_snapshot) = parse_editor(&editor, cx);
-            cx.notify();
+            self.reparse(&editor, cx);
             return;
         }
         let text = buffer.read(cx).text();
@@ -446,7 +417,12 @@ impl NotePreviewView {
         buffer.update(cx, |buffer, cx| {
             buffer.edit([(marker, replacement)], None, cx);
         });
-        (self.doc, self.doc_snapshot) = parse_editor(&editor, cx);
+        self.reparse(&editor, cx);
+    }
+
+    fn reparse(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        (self.doc, self.doc_snapshot) = parse_editor(editor, cx);
+        self.assets.invalidate();
         cx.notify();
     }
 
@@ -516,8 +492,8 @@ impl NotePreviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let image = match self.image_cache.get(src) {
-            Some(ImageState::Ready(img)) => img.clone(),
+        let image = match self.assets.images.get(src) {
+            Some(Asset::Ready(img)) => img.clone(),
             _ => {
                 let Some(vault) = self.vault.as_deref() else {
                     return;
@@ -527,8 +503,9 @@ impl NotePreviewView {
                     return;
                 };
                 let img = Arc::new(gpui::Image::from_bytes(format, bytes));
-                self.image_cache
-                    .insert(src.to_owned(), ImageState::Ready(img.clone()));
+                if let Some(slot) = self.assets.images.get_mut(src) {
+                    *slot = Asset::Ready(img.clone());
+                }
                 img
             }
         };
@@ -767,65 +744,13 @@ impl NotePreviewView {
     }
 
     fn schedule_missing_assets(&mut self, fg_rgb: [u8; 3], em_px: f32, cx: &mut Context<Self>) {
-        let mut active_math: HashSet<(String, bool)> = HashSet::new();
-        let mut active_order: Vec<(String, bool)> = Vec::new();
-        let mut image_jobs: Vec<String> = Vec::new();
-
-        for block in &self.doc.blocks {
-            match block {
-                Block::DisplayMath { tex, .. } => {
-                    record_active_math(tex, true, &mut active_math, &mut active_order);
-                }
-                Block::Paragraph { runs, .. } => {
-                    collect_inline_math(runs, &mut active_math, &mut active_order);
-                }
-                Block::List { items, .. } => {
-                    for item in items {
-                        collect_inline_math(&item.runs, &mut active_math, &mut active_order);
-                    }
-                }
-                Block::Image { src, .. } if !self.image_cache.contains_key(src) => {
-                    self.image_cache.insert(src.clone(), ImageState::Pending);
-                    image_jobs.push(src.clone());
-                }
-                _ => {}
-            }
-        }
-
-        // Prune stale formulas from prior edits or themes so `math_cache` holds only formulas
-        // present in the current document at the active theme color, without cutting off valid
-        // formulas in math-heavy notes.
-        self.math_cache
-            .retain(|k, _| k.rgb == fg_rgb && active_math.contains(&(k.tex.clone(), k.display)));
-
-        let mut math_jobs: Vec<(String, bool)> = Vec::new();
-        let mut batch_id = 0u64;
-        if !active_order.is_empty() {
-            let any_missing = active_order.iter().any(|(tex, display)| {
-                !self.math_cache.contains_key(&MathCacheKey {
-                    tex: tex.clone(),
-                    display: *display,
-                    rgb: fg_rgb,
-                })
-            });
-            if any_missing {
-                self.math_batch_id = self.math_batch_id.wrapping_add(1);
-                batch_id = self.math_batch_id;
-            }
-            for (tex, display) in active_order {
-                let key = MathCacheKey {
-                    tex: tex.clone(),
-                    display,
-                    rgb: fg_rgb,
-                };
-                if let std::collections::hash_map::Entry::Vacant(slot) = self.math_cache.entry(key)
-                {
-                    slot.insert(MathState::Pending(batch_id));
-                    math_jobs.push((tex, display));
-                }
-            }
-        }
-
+        let Jobs {
+            math: math_jobs,
+            images: image_jobs,
+        } = self
+            .assets
+            .plan(&self.doc, RasterStyle { rgb: fg_rgb, em_px });
+        let batch_id = self.assets.batch;
         if !math_jobs.is_empty() {
             let math = self.math.clone();
             let raster_em = em_px * RASTER_SCALE;
@@ -842,38 +767,25 @@ impl NotePreviewView {
                                 )
                             })
                         });
-                        (
-                            MathCacheKey {
-                                tex,
-                                display,
-                                rgb: fg_rgb,
-                            },
-                            rendered,
-                        )
+                        (tex, display, rendered)
                     })
                     .collect::<Vec<_>>()
             });
             cx.spawn(async move |this, cx| {
                 let results = task.await;
                 let _ = this.update(cx, |this, cx| {
-                    for (key, outcome) in results {
-                        if !matches!(
-                            this.math_cache.get(&key),
-                            Some(MathState::Pending(id)) if *id == batch_id
-                        ) {
-                            continue;
-                        }
-                        let state = match outcome {
-                            Some((image, width_px, height_px)) => MathState::Ready {
-                                image,
-                                width_px,
-                                height_px,
-                            },
-                            None => MathState::Failed,
+                    let mut changed = false;
+                    for (tex, display, rendered) in results {
+                        let cache = if display {
+                            &mut this.assets.display
+                        } else {
+                            &mut this.assets.inline
                         };
-                        this.math_cache.insert(key, state);
+                        changed |= complete(cache, &tex, batch_id, rendered);
                     }
-                    cx.notify();
+                    if changed {
+                        cx.notify();
+                    }
                 });
             })
             .detach();
@@ -898,16 +810,13 @@ impl NotePreviewView {
             cx.spawn(async move |this, cx| {
                 let results = task.await;
                 let _ = this.update(cx, |this, cx| {
+                    let mut changed = false;
                     for (src, img) in results {
-                        this.image_cache.insert(
-                            src,
-                            match img {
-                                Some(image) => ImageState::Ready(image),
-                                None => ImageState::Unavailable,
-                            },
-                        );
+                        changed |= complete(&mut this.assets.images, &src, batch_id, img);
                     }
-                    cx.notify();
+                    if changed {
+                        cx.notify();
+                    }
                 });
             })
             .detach();
@@ -918,7 +827,6 @@ impl NotePreviewView {
         &self,
         id_prefix: (&'static str, usize),
         runs: &[Inline],
-        fg_rgb: [u8; 3],
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -960,17 +868,8 @@ impl NotePreviewView {
                     pending.clear();
                     seg_ix += 1;
                 }
-                let key = MathCacheKey {
-                    tex: tex.clone(),
-                    display: false,
-                    rgb: fg_rgb,
-                };
-                match self.math_cache.get(&key) {
-                    Some(MathState::Ready {
-                        image,
-                        width_px,
-                        height_px,
-                    }) => {
+                match self.assets.inline.get(tex) {
+                    Some(Asset::Ready((image, width_px, height_px))) => {
                         row = row.child(
                             gpui::img(image.clone())
                                 .w(px(*width_px))
@@ -1154,7 +1053,7 @@ impl Render for NotePreviewView {
                         .into_any_element()
                 }
                 Block::Paragraph { runs, .. } => {
-                    self.render_inline_runs(("preview-p", block_ix), runs, fg_rgb, window, cx)
+                    self.render_inline_runs(("preview-p", block_ix), runs, window, cx)
                 }
                 Block::CodeBlock { lang, code, .. } => v_flex()
                     .w_full()
@@ -1174,21 +1073,14 @@ impl Render for NotePreviewView {
                     )
                     .into_any_element(),
                 Block::DisplayMath { tex, .. } => {
-                    let key = MathCacheKey {
-                        tex: tex.clone(),
-                        display: true,
-                        rgb: fg_rgb,
-                    };
-                    let inner: AnyElement = match self.math_cache.get(&key) {
-                        Some(MathState::Ready {
-                            image,
-                            width_px,
-                            height_px,
-                        }) => gpui::img(image.clone())
-                            .w(px(*width_px))
-                            .h(px(*height_px))
-                            .object_fit(ObjectFit::Contain)
-                            .into_any_element(),
+                    let inner: AnyElement = match self.assets.display.get(tex) {
+                        Some(Asset::Ready((image, width_px, height_px))) => {
+                            gpui::img(image.clone())
+                                .w(px(*width_px))
+                                .h(px(*height_px))
+                                .object_fit(ObjectFit::Contain)
+                                .into_any_element()
+                        }
                         _ => Label::new(format!("$${tex}$$"))
                             .size(LabelSize::Small)
                             .buffer_font(cx)
@@ -1276,7 +1168,6 @@ impl Render for NotePreviewView {
                         let inline_el = self.render_inline_runs(
                             ("preview-li", global_item_ix),
                             &item.runs,
-                            fg_rgb,
                             window,
                             cx,
                         );
@@ -1360,8 +1251,8 @@ impl Render for NotePreviewView {
                     }
                     table_el.into_any_element()
                 }
-                Block::Image { alt, src, .. } => match self.image_cache.get(src) {
-                    Some(ImageState::Ready(image)) => {
+                Block::Image { alt, src, .. } => match self.assets.images.get(src) {
+                    Some(Asset::Ready(image)) => {
                         let src_click = src.clone();
                         let alt_click = alt.clone();
                         div()
@@ -1474,30 +1365,6 @@ impl Render for NotePreviewView {
                     }))
                     .child(content),
             )
-    }
-}
-
-fn record_active_math(
-    tex: &str,
-    display: bool,
-    active_math: &mut HashSet<(String, bool)>,
-    active_order: &mut Vec<(String, bool)>,
-) {
-    let key = (tex.to_owned(), display);
-    if active_math.insert(key.clone()) {
-        active_order.push(key);
-    }
-}
-
-fn collect_inline_math(
-    runs: &[Inline],
-    active_math: &mut HashSet<(String, bool)>,
-    active_order: &mut Vec<(String, bool)>,
-) {
-    for run in runs {
-        if let Inline::InlineMath(tex) = run {
-            record_active_math(tex, false, active_math, active_order);
-        }
     }
 }
 
@@ -1659,6 +1526,36 @@ mod tests {
     use super::*;
     use crate::app::tests::open_note_with;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    async fn preview_reuses_math_until_the_raster_size_changes(cx: &mut TestAppContext) {
+        let mut opened = open_note_with(cx, "Fórmula $x^2$ e novamente $x^2$.", &[]).await;
+        opened.cx.update(|window, cx| {
+            opened.workspace.update(cx, |workspace, cx| {
+                let preview = NotePreviewView::open_for_editor(
+                    workspace,
+                    opened.editor.clone(),
+                    None,
+                    None,
+                    window,
+                    cx,
+                );
+                preview.update(cx, |view, cx| {
+                    let ink = [37, 40, 43];
+                    view.schedule_missing_assets(ink, 14.0, cx);
+                    let original = view.assets.batch;
+                    assert!(original > 0);
+                    view.schedule_missing_assets(ink, 14.0, cx);
+                    assert_eq!(view.assets.batch, original);
+                    view.schedule_missing_assets(ink, 24.0, cx);
+                    assert_ne!(
+                        view.assets.batch, original,
+                        "a new em size needs fresh pixels"
+                    );
+                });
+            });
+        });
+    }
 
     #[gpui::test]
     async fn preview_toggles_task_opens_zoom_modal_and_syncs_scroll(cx: &mut TestAppContext) {

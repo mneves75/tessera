@@ -453,6 +453,20 @@ fn detection_follows_langs_xml() {
     // On save the whole document counts.
     assert_eq!(lang_on_save(LangType::Text, &outside), LangType::Xml);
     assert_eq!(lang_on_save(LangType::Cpp, b"<?xml "), LangType::Cpp);
+    let data = b"\xEF\xBB\xBF   \n#!/usr/bin/env python3\ntrailing text";
+    for width in 1..data.len() {
+        assert_eq!(
+            lang_on_save(LangType::Text, data.chunks(width).flatten()),
+            LangType::Python
+        );
+    }
+    // The rest of a rope can be arbitrarily large. Reading past the signature is unnecessary.
+    let prefix = b"#!/bin/sh\n";
+    let tail = std::iter::from_fn(|| panic!("read past the first significant line"));
+    assert_eq!(
+        lang_on_save(LangType::Text, prefix.iter().chain(tail)),
+        LangType::Bash
+    );
 
     // LANG-USER-1: a language picked from the menu survives a rename; another is decided again.
     assert_eq!(
@@ -1099,12 +1113,34 @@ fn unterminated_tags_are_bounded_too() {
     );
 }
 
-/// A reference to a surrogate or past U+10FFFF is refused with its position: roxmltree would
-/// turn it into U+FFFD (`tokenizer.rs:988-995`) and pugixml writes the raw value
-/// (`pugixml.cpp:2595-2602`), which a Rust string cannot hold.
+proptest::proptest! {
+    #[test]
+    fn invalid_references_keep_their_byte_offset_after_unicode(
+        prefix in "[a-zé界]{0,32}",
+        scalar in proptest::prop_oneof![0xD800u32..=0xDFFF, 0x110000u32..=u32::MAX],
+    ) {
+        let start = format!("<NotepadPlus>{prefix}");
+        let reference = format!("&#x{scalar:X};");
+        let xml = format!("{start}{reference}</NotepadPlus>");
+        proptest::prop_assert_eq!(StylersFile::parse(xml.as_bytes()).err(),
+            Some(FormatError::InvalidCharacterReference(start.len())));
+        let literal = format!("{start}<!--{reference}--><![CDATA[{reference}]]></NotepadPlus>");
+        proptest::prop_assert!(StylersFile::parse(literal.as_bytes()).is_ok());
+    }
+}
+
+/// pugixml writes the raw value (`pugixml.cpp:2595-2602`). A Rust string cannot
+/// hold a surrogate or a value past U+10FFFF. Report the original byte offset.
 #[test]
 fn invalid_character_references_are_refused() {
-    for reference in ["&#xD800;", "&#55296;", "&#x110000;", "&#1114112;"] {
+    for reference in [
+        "&#xD800;",
+        "&#55296;",
+        "&#x110000;",
+        "&#1114112;",
+        "&#x100000000;",
+        "&#4294967296;",
+    ] {
         let in_attribute = format!("<NotepadPlus a=\"x{reference}\"/>");
         assert_eq!(
             StylersFile::parse(in_attribute.as_bytes()).err(),

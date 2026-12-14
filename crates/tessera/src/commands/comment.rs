@@ -121,10 +121,7 @@ fn perform(name: &str, editor: &gpui::Entity<Editor>, window: &mut Window, cx: &
 /// between the two being on the `\n`.
 pub(super) fn lf_offset(view: &str, at: usize) -> usize {
     let bytes = view.as_bytes();
-    let mut at = at.min(bytes.len());
-    while at < bytes.len() && !view.is_char_boundary(at) {
-        at += 1;
-    }
+    let at = view.ceil_char_boundary(at);
     let pairs = (0..at)
         .filter(|&i| bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n'))
         .count();

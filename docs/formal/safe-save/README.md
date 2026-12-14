@@ -12,7 +12,7 @@ no crate edits).
 ## Run
 
 ```sh
-EVERYSTATE=<path to everystate 0.4.1> docs/formal/check.sh docs/formal/safe-save
+EVERYSTATE=/path/to/everystate docs/formal/check.sh docs/formal/safe-save
 ```
 
 `EXPECT` lists every configuration and its expected exit code. Observed (2026-11-29, runner exit 0):

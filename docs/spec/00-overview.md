@@ -12,7 +12,7 @@ calls through pi (ADR 0012).
 | Component | Version | Source |
 |---|---|---|
 | Notepad++ | v8.9.9, commit `41cd10385b579e1bfbf0c0e8d8036ccdd3110ca7` (2026-11-06) | github.com/notepad-plus-plus/notepad-plus-plus |
-| Zed | v1.31.0, commit `d62d34e` | github.com/zed-industries/zed (crates as git dependencies, `Cargo.lock`); ten vendored with patches ([01-architecture.md](01-architecture.md), Boundaries) |
+| Zed | v1.32.0, commit `53049128656d3c46bf910399794d78b2ae83c10e` | github.com/zed-industries/zed (crates as git dependencies, `Cargo.lock`); ten vendored with patches ([01-architecture.md](01-architecture.md), Boundaries) |
 | Rust | 1.100.0 (Zed's pin) | `rust-toolchain.toml` |
 | pi | 1.5.2 or later, the user's install | pi.dev (`@earendil-works/pi-coding-agent`) |
 
@@ -48,12 +48,12 @@ Upgrades follow [16-upstream-tracking.md](16-upstream-tracking.md).
 - Notepad++'s auto-updater, and Plugins Admin's Available and Updates tabs, which download a list
   from the network. Tessera's Plugins Admin manages installed plugins only (chapter 10).
 
-## Status (`1.0.0-beta.5`)
+## Status (`1.0.0-beta.6`)
 
 Milestones M0–M9, macOS power tools (`docs/specs/bbedit-features/spec.md`), speed and audit
 hardening, Agents Notes and sandboxed ACP agents (`docs/specs/agentnotes/plan.md`), formal
-verification (106 TLA+ checks), property-testing suites, security residual closure, and the
-native SwiftUI iOS/iPadOS companion (`TesseraIOS`) are all consolidated into **`1.0.0-beta.5`**
+verification ([144 model and trace checks](../formal/README.md)), property-testing suites, security residual closure, and the
+native SwiftUI iOS/iPadOS companion (`TesseraIOS`) are all consolidated into **`1.0.0-beta.6`**
 on **Zed v1.32.0** ([15-roadmap.md](15-roadmap.md)). Counts
 from the generated docs:
 

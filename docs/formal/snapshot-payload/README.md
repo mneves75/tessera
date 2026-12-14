@@ -11,7 +11,7 @@ a time, as `busy` guarantees (`lifecycle.rs:941-944`).
 ## Run
 
 ```sh
-EVERYSTATE=<path to everystate 0.4.1> docs/formal/check.sh docs/formal/snapshot-payload
+EVERYSTATE=/path/to/everystate docs/formal/check.sh docs/formal/snapshot-payload
 ```
 
 Observed (2026-11-29, runner exit 0):

@@ -35,8 +35,8 @@ pub fn format_range(
     range: Range<usize>,
     kind: MarkdownFormat,
 ) -> (Range<usize>, String, Range<usize>) {
-    let start = floor_char_boundary(text, range.start.min(text.len()));
-    let end = floor_char_boundary(text, range.end.min(text.len()).max(start));
+    let start = text.floor_char_boundary(range.start);
+    let end = text.floor_char_boundary(range.end.max(start));
     match kind {
         MarkdownFormat::Bold => toggle_wrap(text, start..end, "**"),
         MarkdownFormat::Italic => toggle_wrap(text, start..end, "*"),
@@ -80,14 +80,6 @@ pub fn apply_to_editor(
     });
     editor.finalize_last_transaction(cx);
     true
-}
-
-fn floor_char_boundary(s: &str, mut index: usize) -> usize {
-    index = index.min(s.len());
-    while index > 0 && !s.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
 }
 
 fn toggle_wrap(
@@ -134,17 +126,8 @@ fn toggle_wrap(
         return (outer, selected.to_owned(), new_start..new_end);
     }
     let replacement = format!("{delim}{selected}{delim}");
-    let caret = if selected.is_empty() {
-        range.start + dlen
-    } else {
-        range.start + replacement.len()
-    };
-    let new_sel = if selected.is_empty() {
-        caret..caret
-    } else {
-        (range.start + dlen)..(range.start + dlen + selected.len())
-    };
-    (range, replacement, new_sel)
+    let start = range.start + dlen;
+    (range, replacement, start..start + selected.len())
 }
 
 fn format_link(text: &str, range: Range<usize>) -> (Range<usize>, String, Range<usize>) {
@@ -200,25 +183,22 @@ fn line_span(text: &str, range: Range<usize>) -> Range<usize> {
 fn format_blockquote(text: &str, range: Range<usize>) -> (Range<usize>, String, Range<usize>) {
     let span = line_span(text, range);
     let slice = &text[span.clone()];
-    let lines: Vec<&str> = slice.split('\n').collect();
-    let all_quoted = !lines.is_empty()
-        && lines
-            .iter()
-            .all(|line| line.starts_with("> ") || *line == ">");
-    let updated: Vec<String> = lines
-        .iter()
-        .map(|line| {
-            if all_quoted {
-                line.strip_prefix("> ")
-                    .or_else(|| line.strip_prefix('>'))
-                    .unwrap_or(line)
-                    .to_owned()
-            } else {
-                format!("> {line}")
-            }
-        })
-        .collect();
-    let replacement = updated.join("\n");
+    let lines = slice.split('\n');
+    let all_quoted = lines
+        .clone()
+        .all(|line| line.starts_with("> ") || line == ">");
+    let mut replacement = String::with_capacity(slice.len());
+    for (index, line) in lines.enumerate() {
+        if index > 0 {
+            replacement.push('\n');
+        }
+        if all_quoted {
+            replacement.push_str(line.strip_prefix("> ").unwrap_or(""));
+        } else {
+            replacement.push_str("> ");
+            replacement.push_str(line);
+        }
+    }
     let new_end = span.start + replacement.len();
     (span.clone(), replacement, span.start..new_end)
 }
@@ -284,6 +264,34 @@ mod tests {
         let mut out = text.to_owned();
         out.replace_range(rep, &s);
         (out, sel)
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn wrapping_a_plain_selection_twice_restores_text_and_selection(
+            selected in "[a-z éá中🦀\n]{0,48}", prefix in "[a-zé中🦀]{0,8}", suffix in "[a-zé中🦀]{0,8}"
+        ) {
+            let text = format!("{prefix}{selected}{suffix}");
+            let range = prefix.len()..prefix.len() + selected.len();
+            for kind in [MarkdownFormat::Bold, MarkdownFormat::Italic,
+                         MarkdownFormat::InlineCode, MarkdownFormat::Strikethrough] {
+                let (wrapped, inner) = apply_str(&text, range.clone(), kind);
+                proptest::prop_assert_eq!(&wrapped[inner.clone()], selected.as_str());
+                let (restored, selection) = apply_str(&wrapped, inner, kind);
+                proptest::prop_assert_eq!(&restored, &text);
+                proptest::prop_assert_eq!(&selection, &range);
+            }
+        }
+
+        #[test]
+        fn formatting_clips_out_of_bounds_and_partial_utf8_offsets(
+            text in "[xé中🦀\n]{0,40}", start in 0usize..180, end in 0usize..180
+        ) {
+            let expected = |at| text.char_indices().map(|(pos, _)| pos)
+                .chain([text.len()]).take_while(|&pos| pos <= at).last().expect("offset zero");
+            let (replaced, _, _) = format_range(&text, start..end, MarkdownFormat::Bold);
+            proptest::prop_assert_eq!(replaced, expected(start)..expected(end.max(start)));
+        }
     }
 
     #[test]

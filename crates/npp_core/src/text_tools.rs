@@ -1127,22 +1127,6 @@ fn push_html_escaped(out: &mut String, s: &str) {
     }
 }
 
-fn snap_char_boundary_down(text: &str, idx: usize) -> usize {
-    let mut pos = idx.min(text.len());
-    while pos > 0 && !text.is_char_boundary(pos) {
-        pos -= 1;
-    }
-    pos
-}
-
-fn snap_char_boundary_up(text: &str, idx: usize) -> usize {
-    let mut pos = idx.min(text.len());
-    while pos < text.len() && !text.is_char_boundary(pos) {
-        pos += 1;
-    }
-    pos
-}
-
 /// Exports `text` with syntax `runs` as self-contained inline-styled HTML `<pre>`.
 pub fn styled_html_export(text: &str, runs: &[StyleRun], default_fg: u32, bg: u32) -> String {
     let mut out = String::with_capacity(text.len() * 2);
@@ -1152,8 +1136,8 @@ pub fn styled_html_export(text: &str, runs: &[StyleRun], default_fg: u32, bg: u3
     );
     let mut cursor = 0usize;
     for run in runs {
-        let start = snap_char_boundary_down(text, run.range.start).max(cursor);
-        let end = snap_char_boundary_up(text, run.range.end).max(start);
+        let start = text.floor_char_boundary(run.range.start).max(cursor);
+        let end = text.ceil_char_boundary(run.range.end).max(start);
         if start > cursor {
             push_html_escaped(&mut out, &text[cursor..start]);
             cursor = start;
@@ -1228,8 +1212,8 @@ pub fn styled_rtf_export(text: &str, runs: &[StyleRun], default_fg: u32) -> Stri
     out.push_str("}\\f0\\fs22\\cf1 ");
     let mut cursor = 0usize;
     for (range, cf, bold, italic) in indexed {
-        let start = snap_char_boundary_down(text, range.start).max(cursor);
-        let end = snap_char_boundary_up(text, range.end).max(start);
+        let start = text.floor_char_boundary(range.start).max(cursor);
+        let end = text.ceil_char_boundary(range.end).max(start);
         if start > cursor {
             push_rtf_escaped(&mut out, &text[cursor..start]);
             cursor = start;

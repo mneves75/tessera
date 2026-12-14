@@ -20,6 +20,7 @@ use language::language_settings::LanguageSettings;
 use workspace::Workspace;
 
 use npp_core::char_class::{Class, WordChars, class_in};
+use npp_core::doc::one_edit;
 
 use crate::autocomplete;
 
@@ -426,10 +427,7 @@ fn begin_or_end_select(
         return None;
     };
     // The stored offset may lie past the end or inside a character after later edits.
-    let mut begin = begin.min(doc.text.len());
-    while !doc.text.is_char_boundary(begin) {
-        begin -= 1;
-    }
+    let begin = doc.text.floor_char_boundary(begin);
     let sels = if column {
         rectangle_between(doc, begin, caret)
     } else {
@@ -2920,33 +2918,6 @@ fn duplicate_line(doc: &Doc) -> Option<Change> {
         edits,
         sels: Some(in_creation_order(&sels, doc)),
     })
-}
-
-/// `old` turned into `new` as one edit: the bytes between their common prefix and suffix.
-fn one_edit(old: &str, new: &str) -> (Range<usize>, String) {
-    let mut prefix = old
-        .bytes()
-        .zip(new.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !old.is_char_boundary(prefix) {
-        prefix -= 1;
-    }
-    let most = old.len().min(new.len()) - prefix;
-    let mut suffix = old
-        .bytes()
-        .rev()
-        .zip(new.bytes().rev())
-        .take(most)
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !old.is_char_boundary(old.len() - suffix) {
-        suffix -= 1;
-    }
-    (
-        prefix..old.len() - suffix,
-        new[prefix..new.len() - suffix].to_string(),
-    )
 }
 
 /// IDM_EDIT_LINE_UP and IDM_EDIT_LINE_DOWN (NppCommands.cpp:2149, 2153): `SCI_MOVESELECTEDLINESUP`

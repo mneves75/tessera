@@ -482,8 +482,9 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
 - STYLE-READ-5 (Tessera deviation, data safety). A character reference to a surrogate or past
   U+10FFFF (`&#xD800;`, `&#1114112;`) is refused as `FormatError::InvalidCharacterReference` with
   the byte offset of its `&`. pugixml encodes the raw value (`pugixml.cpp:2595-2602`,
-  `:1561-1602`), which no Rust string holds, and roxmltree would substitute U+FFFD
-  (`tokenizer.rs:988-995`), which a save would write back as a different character. A reference
+  `:1561-1602`), which no Rust string holds. The structural parser in roxmltree 0.21.3
+  would reject these references before Tessera could report their byte offsets. Tessera masks
+  them in the structural copy and validates the original text and attribute values. A reference
   to any other value is decoded as pugixml decodes it (`pugixml.cpp:2546-2602`), including the
   control characters Notepad++'s writer emits as `&#01;` (`:4061-4068`), which XML 1.0 and
   roxmltree refuse; U+FFFE and U+FFFF, which pugixml writes raw (`:1974`), are read too. roxmltree

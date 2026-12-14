@@ -884,15 +884,12 @@ fn a_write_stages_owner_only_and_keeps_the_mode_and_acl() {
     );
     let mode = |path: &Path| std::fs::metadata(path).expect("there").permissions().mode() & 0o777;
     assert_eq!(mode(&private), 0o600, "the destination's mode is kept");
-    let acl = std::process::Command::new("ls")
-        .arg("-le")
-        .arg(&private)
-        .output()
-        .expect("ls -le");
+    // Directory Services can print nobody (-2) as its membership UUID.
+    let rules = acl_rules(&private);
     assert!(
-        String::from_utf8_lossy(&acl.stdout).contains("user:nobody allow read"),
-        "the ACL is kept: {}",
-        String::from_utf8_lossy(&acl.stdout)
+        rules == ["0: user:nobody allow read"]
+            || rules == ["0: FFFFEEEE-DDDD-CCCC-BBBB-AAAAFFFFFFFE allow read"],
+        "the explicit read rule is kept: {rules:?}"
     );
     let plain = base.join("plain.xml");
     std::fs::write(&plain, b"plain").expect("plain");
@@ -1094,17 +1091,21 @@ fn private_files_removal_and_rename_never_follow_a_link() {
 }
 
 /// The ACL entries `ls -led` lists for `path`, not followed.
-fn acl_entries(path: &Path) -> usize {
+fn acl_rules(path: &Path) -> Vec<String> {
     let listed = std::process::Command::new("/bin/ls")
         .arg("-led")
         .arg(path)
         .output()
         .expect("ls runs");
+    assert!(
+        listed.status.success(),
+        "could not list the ACL on {path:?}"
+    );
     String::from_utf8_lossy(&listed.stdout)
         .lines()
         .skip(1)
-        .filter(|line| line.trim_start().starts_with(|c: char| c.is_ascii_digit()))
-        .count()
+        .map(|line| line.trim().to_owned())
+        .collect()
 }
 
 fn mode_of(path: &Path) -> u32 {
@@ -1123,8 +1124,6 @@ fn mode_of(path: &Path) -> u32 {
 /// entry lies in a staging folder of mode `0700` with no ACL entry, and has none of its own.
 #[test]
 fn private_folders_and_files_drop_inherited_acls() {
-    let entries = acl_entries;
-    let mode = mode_of;
     let dir = tempfile::tempdir().expect("temp");
     let settings = dir.path().canonicalize().expect("real").join("settings");
     let root = Root::open(&settings).expect("root");
@@ -1146,7 +1145,7 @@ fn private_folders_and_files_drop_inherited_acls() {
         (
             path.to_owned(),
             mode_of(path),
-            acl_entries(path),
+            acl_rules(path).len(),
             path.is_dir(),
         )
     };
@@ -1213,15 +1212,21 @@ fn private_folders_and_files_drop_inherited_acls() {
         created, 5,
         "the folder and four files, each when made: {seen:?}"
     );
-    assert!(entries(&settings) > 0, "the inheritable entry is there");
+    assert!(
+        !acl_rules(&settings).is_empty(),
+        "the inheritable entry is there"
+    );
     for (path, expected) in [
         (settings.join("backup"), 0o700),
         (settings.join("backup/seeded"), 0o600),
         (settings.join("backup/written"), 0o600),
         (settings.join("session.xml"), 0o600),
     ] {
-        assert_eq!(mode(&path), expected, "{path:?}");
-        assert_eq!(entries(&path), 0, "{path:?} kept an inherited ACL entry");
+        assert_eq!(mode_of(&path), expected, "{path:?}");
+        assert!(
+            acl_rules(&path).is_empty(),
+            "{path:?} kept an inherited ACL entry"
+        );
     }
     for folder in [settings.clone(), settings.join("backup")] {
         let leftovers: Vec<_> = std::fs::read_dir(&folder)

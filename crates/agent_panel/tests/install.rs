@@ -15,7 +15,9 @@ use agent_panel::install::{
     EgressProxy, MAX_TUNNELS, NPM_REGISTRY, Npm, NpmAgent, REGISTRY_URL, ScopedHttpClient,
     connect_target, fetch_registry, install, is_global_ip, parse_registry, resolve,
 };
+use flate2::{Compression, write::GzEncoder};
 use futures::AsyncReadExt as _;
+use http_client::http::header;
 use http_client::{AsyncBody, FakeHttpClient, HttpClient, Response};
 use proptest::prelude::*;
 
@@ -458,6 +460,96 @@ fn fetching_the_registry_asks_only_the_cdn() {
         assert_eq!(fetch_registry(&client).await.expect("test step").len(), 2);
         assert_eq!(count.load(Ordering::SeqCst), 1);
     });
+}
+
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(bytes).expect("gzip input");
+    encoder.finish().expect("gzip output")
+}
+
+fn registry_response(encoding: Option<&str>, bytes: Vec<u8>) -> Response<AsyncBody> {
+    let mut response = Response::builder().status(200);
+    if let Some(encoding) = encoding {
+        response = response.header(header::CONTENT_ENCODING, encoding);
+    }
+    response
+        .body(AsyncBody::from(bytes))
+        .expect("registry response")
+}
+
+proptest! {
+    #[test]
+    fn registry_gzip_matches_identity(name in "[a-z]{1,32}", copies in 1..40usize) {
+        let mut document: serde_json::Value = serde_json::from_str(&registry()).expect("fixture");
+        document["agents"][0]["name"] = format!("Codex ação {}", name.repeat(copies)).into();
+        let plaintext = document.to_string().into_bytes();
+        let (first, second) = plaintext.split_at(plaintext.len() / 2);
+        let mut compressed = gzip(first);
+        compressed.extend(gzip(second));
+        prop_assert!(compressed.len() < plaintext.len());
+
+        let (identity, _) = upstream(move |_| registry_response(Some("identity"), plaintext.clone()));
+        let (gzip, _) = upstream(move |_| registry_response(Some("GZip"), compressed.clone()));
+        let (identity, gzip) = futures::executor::block_on(async {
+            (fetch_registry(&identity).await, fetch_registry(&gzip).await)
+        });
+        prop_assert_eq!(gzip.expect("gzip registry"), identity.expect("identity registry"));
+    }
+}
+
+#[test]
+fn registry_negotiates_gzip_at_every_redirect_hop() {
+    let bytes = gzip(registry().as_bytes());
+    let fake = FakeHttpClient::create(move |request| {
+        assert_eq!(request.method(), http_client::http::Method::GET);
+        assert_eq!(
+            request
+                .headers()
+                .get(header::ACCEPT_ENCODING)
+                .expect("gzip negotiation header"),
+            "gzip"
+        );
+        let response = match request.uri().path() {
+            "/registry/v1/latest/registry.json" => redirect("/registry/v1/next"),
+            "/registry/v1/next" => redirect("/registry/v1/final"),
+            "/registry/v1/final" => registry_response(Some("gzip"), bytes.clone()),
+            path => panic!("unexpected registry path: {path}"),
+        };
+        async move { Ok(response) }
+    });
+    let client = ScopedHttpClient::new(fake);
+    let agents = futures::executor::block_on(fetch_registry(&client)).expect("gzip registry");
+    assert_eq!(
+        agents,
+        parse_registry(registry().as_bytes()).expect("fixture")
+    );
+}
+
+#[test]
+fn registry_rejects_corrupt_and_oversized_responses() {
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let text = registry();
+    let mut corrupt = gzip(text.as_bytes());
+    let checksum = corrupt.len() - 8;
+    corrupt[checksum] ^= 1;
+    let mut oversized = text.into_bytes();
+    oversized.resize(LIMIT + 1, b' ');
+    let compressed = gzip(&oversized);
+    assert!(compressed.len() < LIMIT);
+
+    for (case, encoding, bytes) in [
+        ("corrupt checksum", Some("gzip"), corrupt),
+        ("oversized transfer", None, oversized),
+        ("oversized expansion", Some("gzip"), compressed),
+        ("unsupported encoding", Some("br"), registry().into_bytes()),
+    ] {
+        let (client, _) = upstream(move |_| registry_response(encoding, bytes.clone()));
+        assert!(
+            futures::executor::block_on(fetch_registry(&client)).is_err(),
+            "{case} must fail"
+        );
+    }
 }
 
 fn package(dir: &std::path::Path, manifest: serde_json::Value) -> std::path::PathBuf {

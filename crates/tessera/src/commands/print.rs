@@ -337,18 +337,14 @@ fn in_utf16(printed: &Printed, paints: Paints) -> (Paints, Vec<usize>, Vec<u16>)
     let (mut byte, mut unit) = (0, 0);
     for offset in &mut offsets {
         // An offset inside a character counts from that character's start.
-        while !printed.text.is_char_boundary(*offset) {
-            *offset -= 1;
-        }
+        *offset = printed.text.floor_char_boundary(*offset);
         let offset = *offset;
         unit += printed.text[byte..offset].encode_utf16().count();
         byte = offset;
         units.push(unit);
     }
-    let at = |mut offset: usize| {
-        while !printed.text.is_char_boundary(offset) {
-            offset -= 1;
-        }
+    let at = |offset: usize| {
+        let offset = printed.text.floor_char_boundary(offset);
         units[offsets.binary_search(&offset).unwrap_or(0)]
     };
     let merged = coalesce_paints(
