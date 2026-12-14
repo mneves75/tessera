@@ -205,7 +205,7 @@ static void ColouriseObjCDoc(size_t startPos, int length, int initStyle, WordLis
 					else 
 						sc.GetCurrentLowered(s, sizeof(s));
 
-					if (!isspace(sc.ch) || !DoxygenList.InList(s + 1)) 
+					if (!IsASpace(sc.ch) || !DoxygenList.InList(s + 1))
 						sc.ChangeState(SCE_C_COMMENTDOCKEYWORDERROR);
 
 					sc.SetState(SCE_C_COMMENTDOC);
