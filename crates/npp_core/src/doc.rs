@@ -152,6 +152,13 @@ impl Applied {
     pub fn of_edits(edits: Vec<(Range<usize>, String)>, exceptions: &[(usize, Eol)]) -> Self {
         // Both inputs are in document order. An insertion at a break moves that
         // break, whereas a nonempty edit covering it removes it.
+        debug_assert!(edits.iter().all(|(range, _)| range.start <= range.end));
+        debug_assert!(
+            edits
+                .windows(2)
+                .all(|pair| pair[0].0.end <= pair[1].0.start)
+        );
+        debug_assert!(exceptions.windows(2).all(|pair| pair[0].0 < pair[1].0));
         let mut pending = edits.iter().peekable();
         let mut shift = 0isize;
         let mut moved = Vec::with_capacity(exceptions.len());

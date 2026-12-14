@@ -112,11 +112,11 @@ jobs:
           cargo fetch --locked --target host-tuple --target aarch64-apple-ios-sim
           python3 -I tools/vendor_zed.py --check
           python3 -I tools/vendor_zed_test.py
-      - name: Check workspace clippy & ACP refusals
+      - name: Check workspace clippy, ACP refusals and installation
         run: |
           cargo clippy --locked --workspace --all-targets -- -D warnings
-          cargo test --locked -p agent_panel --test refusals
+          cargo test --locked -p agent_panel --test refusals --test install
       - name: Verify tessera_ios_core iOS simulator cross-compile
         run: |
           rustup target add aarch64-apple-ios-sim
-          cargo build --locked --target aarch64-apple-ios-sim -p tessera_ios_core
+          IPHONEOS_DEPLOYMENT_TARGET=26.0 cargo build --locked --target aarch64-apple-ios-sim -p tessera_ios_core
