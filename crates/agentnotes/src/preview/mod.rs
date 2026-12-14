@@ -1,5 +1,6 @@
 //! What the preview draws beyond Markdown: formulas (U4), AST parsing and MiaoYan-parity view (U16).
 
+mod assets;
 pub mod math;
 pub mod parse;
 pub mod view;
