@@ -545,8 +545,9 @@ impl Tree {
 /// value (`strconv_escape`, `pugixml.cpp:2546-2602`) and Notepad++ writes control characters as
 /// `&#NN;` (`:4061-4068`): the digits of a reference to a control character become a reference
 /// to a tab, `&#01;` becoming `&#09;`. pugixml writes U+FFFE and U+FFFF raw (class 20,
-/// `:1974`); each becomes U+FFFD, also three bytes in UTF-8. A reference to a surrogate or past
-/// U+10FFFF is left for [`reference`] to refuse.
+/// `:1974`); each becomes U+FFFD, also three bytes in UTF-8. Mask non-scalars too so roxmltree can
+/// validate structure. [`reference`] rejects them at the original byte offset in text and
+/// attributes. Comments and CDATA keep their literal contents.
 fn mask(text: &str) -> std::borrow::Cow<'_, str> {
     let bytes = text.as_bytes();
     let mut out: Option<Vec<u8>> = None;
@@ -569,7 +570,7 @@ fn mask(text: &str) -> std::borrow::Cow<'_, str> {
                 if end > start
                     && bytes.get(end) == Some(&b';')
                     && let Ok(value) = value
-                    && char::from_u32(value).is_some_and(|c| !is_xml_char(c))
+                    && !char::from_u32(value).is_some_and(is_xml_char)
                 {
                     let out = out.get_or_insert_with(|| bytes.to_vec());
                     out[start..end].fill(b'0');
@@ -840,8 +841,8 @@ fn text_run(text: &str, mut at: usize, budget: usize, eol: bool) -> Result<Vec<K
 /// and returns what follows it. Without a DTD (refused before parsing) roxmltree accepts only the
 /// five predefined entities and character references, so nothing else reaches here.
 ///
-/// A character reference to a surrogate or past U+10FFFF is refused: roxmltree would hand over
-/// U+FFFD (`tokenizer.rs:988-995`), and pugixml encodes the raw value (`pugixml.cpp:2595-2602`,
+/// A character reference to a surrogate or past U+10FFFF is refused.
+/// pugixml encodes the raw value (`pugixml.cpp:2595-2602`,
 /// `:1561-1602`), which a Rust string cannot hold (Tessera deviation).
 fn reference<'a>(rest: &'a str, out: &mut String, at: usize) -> Result<&'a str, FormatError> {
     let Some(end) = rest.find(';') else {

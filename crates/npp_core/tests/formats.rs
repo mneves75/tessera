@@ -1116,6 +1116,22 @@ fn unterminated_tags_are_bounded_too() {
 /// A reference to a surrogate or past U+10FFFF is refused with its position: roxmltree would
 /// turn it into U+FFFD (`tokenizer.rs:988-995`) and pugixml writes the raw value
 /// (`pugixml.cpp:2595-2602`), which a Rust string cannot hold.
+proptest::proptest! {
+    #[test]
+    fn invalid_references_keep_their_byte_offset_after_unicode(
+        prefix in "[a-zé界]{0,32}",
+        scalar in proptest::prop_oneof![0xD800u32..=0xDFFF, 0x110000u32..=u32::MAX],
+    ) {
+        let start = format!("<NotepadPlus>{prefix}");
+        let reference = format!("&#x{scalar:X};");
+        let xml = format!("{start}{reference}</NotepadPlus>");
+        proptest::prop_assert_eq!(StylersFile::parse(xml.as_bytes()).err(),
+            Some(FormatError::InvalidCharacterReference(start.len())));
+        let literal = format!("{start}<!--{reference}--><![CDATA[{reference}]]></NotepadPlus>");
+        proptest::prop_assert!(StylersFile::parse(literal.as_bytes()).is_ok());
+    }
+}
+
 #[test]
 fn invalid_character_references_are_refused() {
     for reference in ["&#xD800;", "&#55296;", "&#x110000;", "&#1114112;"] {
