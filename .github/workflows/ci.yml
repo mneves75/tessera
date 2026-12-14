@@ -32,8 +32,6 @@ jobs:
 
   pure-crates:
     name: Shared crates (Linux)
-    # Pin the native toolchain. On ubuntu-26.04 both C++ test binaries abort
-    # with the default libstdc++. Run the full suite on the previous LTS.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,7 +51,14 @@ jobs:
           crates=(-p safe_save -p npp_core -p npp_regex -p uchardet -p lexilla
                   -p run_workspace -p notes_core -p shortcuts_text -p tessera_ios_core)
           cargo clippy --locked "${crates[@]}" --all-targets -- -D warnings
-          cargo test --locked "${crates[@]}"
+          cargo test --locked --no-fail-fast "${crates[@]}"
+      - name: Compare native test failures with single-threaded execution
+        if: failure()
+        run: |
+          rustc -vV
+          c++ --version
+          dpkg-query -W libstdc++6 libc6
+          cargo test --locked --no-fail-fast -p lexilla -p npp_regex --lib --test fuzz -- --test-threads=1 --no-capture
 
   formal-and-apple:
     name: Formal checks & native crates (macOS)
@@ -69,7 +74,7 @@ jobs:
         run: |
           bin="$RUNNER_TEMP/everystate"
           curl --fail --silent --show-error --location --retry 3 \
-            https://github.com/mattzcarey/everystate/releases/download/v0.4.11/everystate-darwin-arm64.tar.gz \
+            https://github.com/mattzcarey/everystate/releases/download/v0.4.12/everystate-darwin-arm64.tar.gz \
             | tar -xzO everystate > "$bin"
           chmod +x "$bin"
           EVERYSTATE="$bin" docs/formal/check.sh
