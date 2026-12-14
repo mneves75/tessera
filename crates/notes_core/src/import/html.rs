@@ -1381,6 +1381,19 @@ fn decode_entity(entity: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    proptest::proptest! {
+        #[test]
+        fn colon_entities_only_affect_the_scheme(zeros in 0..12usize, name in "[a-z]{1,18}") {
+            let pad = "0".repeat(zeros);
+            for entity in ["&colon;".to_owned(), format!("&#{pad}58;"), format!("&#x{pad}3A;")] {
+                assert!(is_unsafe_uri(&format!("{name}{entity}item")));
+                for separator in ['/', '?'] {
+                    assert!(!is_unsafe_uri(&format!("{name}{separator}a{entity}b")));
+                }
+            }
+        }
+    }
+
     #[test]
     fn literal_dollar_signs_stay_text_and_never_open_math() {
         let md = html_to_markdown(

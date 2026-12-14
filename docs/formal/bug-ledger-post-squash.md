@@ -43,17 +43,17 @@ The iOS fixed examples live in the
 | `1494c662` | **Regression** `ignores_macos_launchservices_psn_and_accepts_top_level_vault_flag` in the [Notes CLI](../../crates/agentnotes/src/cli.rs), plus the PNG and preview tests above. |
 | `7d295003` | **Regression** `nova_nota_action_creates_and_opens_note_without_reentrant_panic` in [Agents Notes](../../crates/agentnotes/src/app.rs) and `inline_math_renders_complete_formula_without_linebreaks` in [preview math](../../crates/agentnotes/src/preview/math.rs). |
 | `a74a5017` | **Regression** `disk_spelling_never_descends_into_symlinked_folder` in [Notes import](../../crates/notes_core/src/import/mod.rs). |
-| `0027416c` | **Property** `import_case_variants_keep_both_existing_notes` checks the observable result of path reuse. **Gap** for ordering and avoiding the optional lookup. |
-| `c2cef909` | **Property** `import_case_variants_keep_both_existing_notes` checks reuse success. **Gap** for the guarded lookup error path. |
+| `0027416c` | **Property** `import_case_variants_keep_both_existing_notes` checks the observable result of path reuse. **Property** `reuse_only_resolves_plausible_aliases` rejects mismatches and symlinks before lookup. |
+| `c2cef909` | **Property** `import_case_variants_keep_both_existing_notes` checks reuse success. **Property** `reuse_only_resolves_plausible_aliases` refuses an unresolved alias. |
 | `56b1ba8a` | **Property** `import_case_variants_keep_both_existing_notes` varies nested folder spelling and input order. |
 | `79a8946f` | **Property** `edits_retain_all_live_formulas_and_only_schedule_missing_ones` in the [asset planner](../../crates/agentnotes/src/preview/assets.rs) retains live keys even beyond the former cap. |
 | `451d6159` | **Docs only**. The change records the math cache fix in the changelog. |
 | `d27077e3` | **Model** [PreviewAssets](preview-assets/README.md) and the planner property above cover the new policy. Every formula in the parsed note stays live regardless of scroll position. |
-| `474e4be0` | **Regression** `duplicate_creates_numbered_copies_and_refuses_symlinks` checks file mode. **Gap** for the directory mode and numeric-colon handling in imported links. |
-| `1bff89b5` | **Model** [PreviewSync](preview-sync/PreviewSync.tla) checks index ownership and [PreviewAssets](preview-assets/README.md) checks batch IDs. **Gap** for formatting bindings. |
-| `f1b85e15` | **Model** PreviewSync and PreviewAssets cover stale index and math completion. **Gap** for scheme-prefix-specific entity handling. |
+| `474e4be0` | **Regression** `duplicate_creates_numbered_copies_and_refuses_symlinks` checks file mode. **Property** `colon_entities_only_affect_the_scheme` covers numeric colons. **Regression** `duplicate_checks_the_lock_before_reading_and_keeps_folder_mode` checks directory modes. |
+| `1bff89b5` | **Model** [PreviewSync](preview-sync/PreviewSync.tla) checks index ownership and [PreviewAssets](preview-assets/README.md) checks batch IDs. **Regression** `formatting_requires_a_full_editor` checks all eight actions. |
+| `f1b85e15` | **Model** PreviewSync and PreviewAssets cover stale index and math completion. **Property** `colon_entities_only_affect_the_scheme` varies prefix, path and query. |
 | `22935659` | **Model** PreviewSync checks stale navigation. **Property** the asset planner checks convergence above 256 formulas. |
-| `e73574a1` | **Model** PreviewSync and PreviewAssets check stale link navigation and worker invalidation. **Gap** for the duplicate read lock ordering. |
+| `e73574a1` | **Model** PreviewSync and PreviewAssets check stale link navigation and worker invalidation. **Model** [VaultDuplicate](vault-duplicate/README.md) checks lock ordering alongside `duplicate_checks_the_lock_before_reading_and_keeps_folder_mode`. |
 | `c13fee46` | **Regression** `duplicate_creates_numbered_copies_and_refuses_symlinks` in [Notes operations](../../crates/agentnotes/src/ops.rs) covers duplicate confinement. |
 | `d0c98f86` | **Property** `wrapping_a_plain_selection_twice_restores_text_and_selection` and `formatting_clips_out_of_bounds_and_partial_utf8_offsets`. **Regression** `inline_emphasis_wraps_and_toggles_off_with_utf8` in [Notes formatting](../../crates/agentnotes/src/format.rs) and `new_command_rejects_oversized_text` in the [Notes CLI](../../crates/agentnotes/src/cli.rs). The feature commit meets the ledger's subject filter. |
 | `1df3fa81` | **Model** [MutQueueGuardNoGen](external-monitor/MutQueueGuardNoGen.cfg) checks the monitor invariant. **Property** `backup_names_require_ascii_dates_and_lowercase_hex_at_every_position` checks Unicode in backup names. |

@@ -11,6 +11,7 @@ allowed by the configuration and need to be checked against the source.
 
 | Model | States and transitions | Properties checked |
 | --- | --- | --- |
+| [vault-duplicate](vault-duplicate/README.md) | Lock, read, cover and publish during a competing rename | The copy inherits the exclusion policy of the bytes read. |
 | [safe-save](safe-save/README.md) | Bind, stage, recheck, replace, restore, crash or power loss | Preserve the bound file, racing writes and prior backups under the modeled filesystem semantics. |
 | [reload](reload/README.md) | Prompt, read, apply or refuse while a version or its twin view changes | Stale reload cannot overwrite edits. Twin updates stay scoped to the loaded document. |
 | [snapshot-payload](snapshot-payload/README.md) | Create payload, publish index, retain backup, clean up | Retained session entries resolve to the correct document and format after failure or crash. |

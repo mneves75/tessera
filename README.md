@@ -1,4 +1,4 @@
-# Tessera (`1.0.0-beta.6`)
+# Tessera (`1.0.0-beta.7`)
 
 A native macOS text editor compatible with Notepad++ v8.9.9 (working name; GPL-3.0-or-later),
 together with **Agents Notes**, a cross-platform (macOS & Linux) Markdown notes app built on the
@@ -10,14 +10,16 @@ crates (**v1.32.0**), with Notepad++'s menu bar and behavior on top, and opt-in 
 user-defined languages, shortcuts, macros and sessions, and edits, searches and converts encodings
 as Notepad++ does.
 
-> **Status:** `1.0.0-beta.6` — feature-complete public beta. See [CHANGELOG.md](CHANGELOG.md) and
+> **Status:** `1.0.0-beta.7` — feature-complete public beta. See [CHANGELOG.md](CHANGELOG.md) and
 > [docs/SECURITY.md](docs/SECURITY.md) for verified boundaries and known residuals.
+
+Beta 7 lets idle I/O workers exit again. See the [upstream pin](docs/spec/16-upstream-tracking.md#beta-7-idle-worker-fix).
 
 [Beta 6 measurements and reproduction steps](docs/specs/perf-hillclimb/beta-6.md)
 cover document loading, the opt-in agent catalog, layout stability and test time.
 The [formal model inventory](docs/formal/README.md) lists the workflows and their assumptions.
 
-## What Tessera does (`1.0.0-beta.6`)
+## What Tessera does (`1.0.0-beta.7`)
 
 - **Commands:** 478 of Notepad++'s 480 main-menu commands are performed (58 by a Zed action, 420
   by Tessera code that follows Notepad++'s source). `View › View Current File in › IE` is adapted
@@ -59,7 +61,7 @@ The [formal model inventory](docs/formal/README.md) lists the workflows and thei
 - **Local by default:** editing and search stay completely local. Asking `pi` or an ACP agent,
   opening a link, or launching a user command are the only actions that can reach external services.
 
-## Agents Notes (`1.0.0-beta.6`)
+## Agents Notes (`1.0.0-beta.7`)
 
 `crates/agentnotes` is the companion app in this workspace for **macOS and Linux**: a Markdown
 notes app on Tessera's engine with MiaoYan's library, editor and preview, Tessera's search and text

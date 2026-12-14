@@ -23,11 +23,12 @@ command of v8.9.9's main menu, performed or shown disabled.
 The conformance oracle ([14-conformance.md](14-conformance.md)) is built during M1 and grows with
 each milestone.
 
-## State (`1.0.0-beta.6`, 2026-12-13)
+## State (`1.0.0-beta.7`, 2026-12-14)
 
 All milestones M0–M9, macOS power tools, Agents Notes (macOS & Linux), TesseraIOS (`iPhone`/`iPad`),
 and sandboxed ACP agents ship on **Zed v1.32.0** and **Rust 1.100.0**.
-Beta 6 adds [iOS workflow models](../formal/README.md), one-shot save approval, faster
+Beta 7 restores idle I/O worker retirement and models [note duplication](../formal/vault-duplicate/README.md).
+Beta 6 added [iOS workflow models](../formal/README.md), one-shot save approval, faster
 document loading and bounded catalog compression. The [measurement report](../specs/perf-hillclimb/beta-6.md)
 records the workloads, layout changes, regressions and remaining limits.
 
@@ -43,7 +44,7 @@ records the workloads, layout changes, regressions and remaining limits.
 | M8 | 969469f | — |
 | M9 | d9cba60 (tessera-cli, agent mode); Spotlight in 4c2ad48; the macOS waves d0da22b and 4432cc1; the command-line waves b2b76a7, 3a2926c and 928d783 | App Intents (MAC-INT-2), Quick Look (MAC-QL-1) and the text service (MAC-SVC-1) are built; they are proved in Shortcuts and `qlmanage` at install ([12-macos-integration.md](12-macos-integration.md)) |
 
-This table records the milestone baseline now shipped in **`1.0.0-beta.6`** (including 478/480
+This table records the milestone baseline now shipped in **`1.0.0-beta.7`** (including 478/480
 Notepad++ menu coverage, Liquid Glass icon, BBEdit-inspired `Tools › Tessera` power tools, lag
 probe and live menu sweep, Agents Notes on macOS and Linux, TesseraIOS companion, sandboxed ACP
 agents, 144 formal checks, historical-bug property suites, empirical Hillclimb speedups,

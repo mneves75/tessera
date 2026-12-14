@@ -1,4 +1,8 @@
-# Tessera `1.0.0-beta.6` progress
+# Tessera `1.0.0-beta.7` progress
+
+Beta 7 fixes idle worker retirement and adds checks for the six gaps in the post-squash ledger.
+
+## Beta 6
 
 The baseline is `f69c61db`. [CI and Lexilla](https://github.com/mneves75/tessera/pull/15)
 and [the editor changes](https://github.com/mneves75/tessera/pull/16) share

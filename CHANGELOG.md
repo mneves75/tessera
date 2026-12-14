@@ -2,6 +2,14 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.0.0-beta.7 — 2026-12-14
+
+- Idle I/O workers retire again after a burst of work. CI checks worker
+  shutdown. The launch probe reports interrupt and package wakeups separately.
+- Agents Notes checks import path reuse, link entities, formatting shortcuts,
+  duplicate permissions and lock ordering. A new model reproduces the race
+  that reading before locking would permit.
+
 ## 1.0.0-beta.6 — 2026-12-14
 
 - **Tessera** opens large LF documents with fewer copies, reads selections

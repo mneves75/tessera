@@ -507,18 +507,9 @@ fn prepare_import_candidates<'a>(
         let folder = disk_spelling(root, &sanitize_folder_path(&raw.folder), &mut spellings)?;
         let stem = sanitize_title_stem(&raw.title);
         let kept_rel_path = import_map.get(&raw.id).and_then(|entry| {
-            let existing_folder = entry.rel_path.rsplit_once('/').map_or("", |(dir, _)| dir);
-            let same_folder_key =
-                existing_folder == folder || path_key(existing_folder) == path_key(&folder);
-            if same_folder_key
-                && path_matches_folder_and_stem(&entry.rel_path, existing_folder, &stem)
-                && !has_symlink_component(root, &entry.rel_path)
-                && (existing_folder == folder
-                    || disk_spelling(root, existing_folder, &mut spellings)
-                        .ok()
-                        .as_deref()
-                        == Some(folder.as_str()))
-            {
+            if can_reuse_path(root, &entry.rel_path, &folder, &stem, |old| {
+                disk_spelling(root, old, &mut spellings).ok()
+            }) {
                 used_paths.insert(path_key(&entry.rel_path));
                 Some(entry.rel_path.clone())
             } else {
@@ -845,11 +836,23 @@ fn join_rel(folder: &str, name: &str) -> String {
     }
 }
 
-fn path_matches_folder_and_stem(rel_path: &str, folder: &str, stem: &str) -> bool {
-    let (existing_folder, existing_name) = rel_path.rsplit_once('/').unwrap_or(("", rel_path));
-    if existing_folder != folder {
-        return false;
-    }
+/// Only a plausible case alias needs another directory lookup. Failure to resolve
+/// the old spelling disqualifies that path without aborting the import.
+fn can_reuse_path(
+    root: &Path,
+    rel_path: &str,
+    folder: &str,
+    stem: &str,
+    resolve: impl FnOnce(&str) -> Option<String>,
+) -> bool {
+    let (old, name) = rel_path.rsplit_once('/').unwrap_or(("", rel_path));
+    (old == folder || path_key(old) == path_key(folder))
+        && matches_stem(name, stem)
+        && !has_symlink_component(root, rel_path)
+        && (old == folder || resolve(old).as_deref() == Some(folder))
+}
+
+fn matches_stem(existing_name: &str, stem: &str) -> bool {
     let Some(existing_stem) = existing_name.strip_suffix(".md") else {
         return false;
     };
@@ -1325,6 +1328,26 @@ mod seams {
 mod tests {
     use super::*;
     use crate::meta::META_FOLDER;
+
+    proptest::proptest! {
+        #[test]
+        fn reuse_only_resolves_plausible_aliases(stem in "[a-z]{1,18}", suffix in 2..500u16) {
+            let dir = tempfile::tempdir().expect("temporary vault");
+            let root = dir.path();
+            let path = format!("Notes/{stem} ({suffix}).md");
+            assert!(can_reuse_path(root, &path, "Notes", &stem, |_| unreachable!()));
+            assert!(!can_reuse_path(root, &path, "Other", &stem, |_| unreachable!()));
+            assert!(!can_reuse_path(root, &path, "notes", "Wrong", |_| unreachable!()));
+            assert!(!can_reuse_path(root, &path, "notes", &stem, |_| None));
+            assert!(!can_reuse_path(root, &path, "notes", &stem, |old| Some(old.into())));
+            assert!(can_reuse_path(root, &path, "notes", &stem, |old| {
+                assert_eq!(old, "Notes");
+                Some("notes".into())
+            }));
+            std::os::unix::fs::symlink("Other", root.join("Notes")).expect("alias");
+            assert!(!can_reuse_path(root, &path, "notes", &stem, |_| unreachable!()));
+        }
+    }
 
     #[test]
     fn a_bad_payload_says_where_it_failed_never_what_it_held() {
