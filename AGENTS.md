@@ -1,4 +1,4 @@
-# AGENTS.md — Tessera (`1.0.0-beta.6`)
+# AGENTS.md — Tessera (`1.0.0-beta.7`)
 
 Tessera (working name) is a GPL-3.0-or-later native macOS text editor compatible with Notepad++
 v8.9.9: it reads and writes Notepad++'s configuration and data formats and matches its editing,
@@ -11,9 +11,9 @@ Linux, with its own [AGENTS.md](crates/agentnotes/AGENTS.md)) plus sandboxed ACP
 ([ADR 0022](docs/adr/0022-acp-agents.md), [docs/SECURITY.md](docs/SECURITY.md)).
 The product name never contains "Notepad++" (a trademark).
 
-## Release status (`1.0.0-beta.6`)
+## Release status (`1.0.0-beta.7`)
 
-Tessera and Agents Notes are at public beta **`1.0.0-beta.6`** (with `TesseraIOS` SwiftUI companion via `crates/tessera_ios_core`). Compatibility with
+Tessera and Agents Notes are at public beta **`1.0.0-beta.7`** (with `TesseraIOS` SwiftUI companion via `crates/tessera_ios_core`). Compatibility with
 *Notepad++ v8.9.9* formats is the product contract and is strictly preserved; internal crate
 interfaces may evolve cleanly when all workspace callers are migrated together.
 
@@ -37,7 +37,7 @@ Rust tests, which start only after the sanitizer lane ends. `--formal` uses the 
 on `PATH` or at `$EVERYSTATE`. `docs/formal/check.sh` verifies its SHA-256 and runs offline.
 Keep [the workflow inventory](docs/formal/README.md) and the positive and negative cases in
 each model's `EXPECT` together. See [beta 6 measurements](docs/specs/perf-hillclimb/beta-6.md)
-for the baseline, workloads and limits of the performance results.
+for the baseline and [beta 7](docs/specs/perf-hillclimb/beta-7.md) for the idle worker test.
 If overriding `TMPDIR` for the macOS proof, use a directory reached through `/tmp` so the
 settings-door test exercises a symlinked ancestor.
 

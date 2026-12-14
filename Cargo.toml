@@ -5,7 +5,7 @@ members = ["crates/*", "examples/plugins/*"]
 exclude = ["vendor"]
 
 [workspace.package]
-version = "1.0.0-beta.6"
+version = "1.0.0-beta.7"
 edition = "2024"
 rust-version = "1.100.0"
 license = "GPL-3.0-or-later"
@@ -127,6 +127,9 @@ calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee
 notify = { git = "https://github.com/zed-industries/notify", rev = "d842f16b2716bd60f09caf3ae3a894237ab38f54" }
 notify-types = { git = "https://github.com/zed-industries/notify", rev = "d842f16b2716bd60f09caf3ae3a894237ab38f54" }
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
+
+# Tessera only. Remove after a published blocking release passes the idle_worker test.
+blocking = { git = "https://github.com/smol-rs/blocking", rev = "bbb3773a1ab06f867b256d13429927f9c97a4a41" }
 
 # Zed's dev profile: without the build-override half, ~400 crates compile twice.
 [profile.dev]

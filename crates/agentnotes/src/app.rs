@@ -594,6 +594,7 @@ fn bind_keys(cx: &mut App) {
             "ctrl-shift-t",
         ]
     };
+    let full_editor = Some("Editor && mode == full");
     // Bound after Zed's default keymap so MiaoYan's Markdown shortcuts (plan.md Appendix B:
     // cmd/ctrl-l Agente, cmd/ctrl-k Link, cmd/ctrl-e Inline Code, cmd/ctrl-n NovaNota) take
     // precedence over Zed's code-editor defaults (SelectLine, cmd-k chords, UseSelectionForFind);
@@ -625,22 +626,14 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(lixo, MoverParaLixo, Some("Biblioteca")),
         KeyBinding::new(duplicar, DuplicarNota, Some("Biblioteca")),
         KeyBinding::new(buscar_bib, FocarBuscaBiblioteca, Some("Biblioteca")),
-        KeyBinding::new(negrito, FormatarNegrito, Some("Editor && mode == full")),
-        KeyBinding::new(italico, FormatarItalico, Some("Editor && mode == full")),
-        KeyBinding::new(riscado, FormatarRiscado, Some("Editor && mode == full")),
-        KeyBinding::new(
-            cod_inline,
-            FormatarCodigoInline,
-            Some("Editor && mode == full"),
-        ),
-        KeyBinding::new(
-            cod_bloco,
-            FormatarBlocoCodigo,
-            Some("Editor && mode == full"),
-        ),
-        KeyBinding::new(link, FormatarLink, Some("Editor && mode == full")),
-        KeyBinding::new(citacao, FormatarCitacao, Some("Editor && mode == full")),
-        KeyBinding::new(tarefa, AlternarTarefa, Some("Editor && mode == full")),
+        KeyBinding::new(negrito, FormatarNegrito, full_editor),
+        KeyBinding::new(italico, FormatarItalico, full_editor),
+        KeyBinding::new(riscado, FormatarRiscado, full_editor),
+        KeyBinding::new(cod_inline, FormatarCodigoInline, full_editor),
+        KeyBinding::new(cod_bloco, FormatarBlocoCodigo, full_editor),
+        KeyBinding::new(link, FormatarLink, full_editor),
+        KeyBinding::new(citacao, FormatarCitacao, full_editor),
+        KeyBinding::new(tarefa, AlternarTarefa, full_editor),
         KeyBinding::new("right", crate::slides::ProximoSlide, Some("SlidesView")),
         KeyBinding::new("space", crate::slides::ProximoSlide, Some("SlidesView")),
         KeyBinding::new("down", crate::slides::ProximoSlide, Some("SlidesView")),
@@ -785,6 +778,42 @@ pub(crate) mod tests {
     use gpui::BorrowAppContext as _;
     use gpui::{Entity, TestAppContext};
     use notes_core::PathList;
+
+    #[gpui::test]
+    fn formatting_requires_a_full_editor(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().expect("data");
+        let _state = app_state(cx, data.path());
+        cx.update(|cx| {
+            let keys = cx.key_bindings();
+            let keys = keys.borrow();
+            let actions: [&dyn gpui::Action; 8] = [
+                &FormatarNegrito,
+                &FormatarItalico,
+                &FormatarRiscado,
+                &FormatarCodigoInline,
+                &FormatarBlocoCodigo,
+                &FormatarLink,
+                &FormatarCitacao,
+                &AlternarTarefa,
+            ];
+            for action in actions {
+                let mut bindings = keys.bindings_for_action(action).peekable();
+                assert!(bindings.peek().is_some());
+                for binding in bindings {
+                    let predicate = binding.predicate().expect("scoped binding");
+                    for (context, expected) in [
+                        ("Editor mode = full", true),
+                        ("Editor mode = single_line", false),
+                        ("Editor", false),
+                        ("Biblioteca mode = full", false),
+                    ] {
+                        let target = gpui::KeyContext::parse(context).expect("context");
+                        assert_eq!(predicate.eval(&[target]), expected, "{context}");
+                    }
+                }
+            }
+        });
+    }
 
     #[test]
     fn the_last_vault_is_reopened_while_it_is_a_folder() {

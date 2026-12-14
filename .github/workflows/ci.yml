@@ -115,7 +115,7 @@ jobs:
       - name: Check workspace clippy, ACP refusals and installation
         run: |
           cargo clippy --locked --workspace --all-targets -- -D warnings
-          cargo test --locked -p agent_panel --test refusals --test install
+          cargo test --locked -p agent_panel --test refusals --test install --test idle_worker
       - name: Verify tessera_ios_core iOS simulator cross-compile
         run: |
           rustup target add aarch64-apple-ios-sim

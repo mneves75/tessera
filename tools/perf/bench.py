@@ -32,6 +32,7 @@ FIXTURES = {
 METRICS = [
     "window_ms", "idle_ms", "cpu_to_idle_ms", "instructions_to_idle_m", "cycles_to_idle_m",
     "idle_instructions_m_per_s", "idle_cpu_ms_per_s", "idle_wakeups_per_s",
+    "idle_interrupt_wakeups_per_s", "idle_package_wakeups_per_s",
     "footprint_mb", "peak_footprint_mb", "disk_read_mb", "disk_written_kb", "inet_sockets",
 ]
 

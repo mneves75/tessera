@@ -23,6 +23,7 @@ transferred" for a local-only app means three things:
 | `idle_ms` | spawn until the process uses under 10 ms of CPU in a trailing 500 ms |
 | `cpu_to_idle_ms` | user + system CPU spent until idle |
 | `idle_cpu_ms_per_s`, `idle_wakeups_per_s` | CPU and wakeups per second over the next 5 s idle |
+| `idle_interrupt_wakeups_per_s`, `idle_package_wakeups_per_s` | Interrupt and package-idle counters. The historical total adds them and may count overlapping events. |
 | `footprint_mb`, `peak_footprint_mb` | physical footprint at the end, and its lifetime peak |
 
 Scenarios:

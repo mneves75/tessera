@@ -1207,6 +1207,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn duplicate_checks_the_lock_before_reading_and_keeps_folder_mode(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("vault");
+        let vault = dir.path().canonicalize().expect("real path");
+        let fs = fs(cx);
+        let folder = vault.join("Notas");
+        std::fs::create_dir(&folder).expect("folder");
+        let source = folder.join("A.md");
+        let lock = notes_core::VaultLock::acquire(&vault).expect("lock");
+        // A read before the lock would report a missing source.
+        let busy = notes_core::MetaError::Busy.to_string();
+        assert!(duplicate(&fs, &vault, &source).is_err_and(|e| e.contains(&busy)));
+        drop(lock);
+        assert!(duplicate(&fs, &vault, &source).is_err_and(|e| !e.contains(&busy)));
+        std::fs::write(&source, "A").expect("source");
+        for mode in [0o700, 0o750, 0o755] {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).expect("mode");
+            let copy = duplicate(&fs, &vault, &source).expect("copy");
+            assert_eq!(copy.to.parent(), Some(folder.as_path()));
+            assert_eq!(
+                folder.metadata().expect("folder").permissions().mode() & 0o777,
+                mode
+            );
+        }
+    }
+
+    #[gpui::test]
     fn duplicate_creates_numbered_copies_and_refuses_symlinks(cx: &mut gpui::TestAppContext) {
         use std::os::unix::fs::symlink;
 

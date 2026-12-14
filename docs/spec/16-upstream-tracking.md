@@ -38,6 +38,13 @@ constraints until the Zed pin or the affected upstream API changes, then rerun t
 - `yawc` stays at 0.4.3. Version 0.4.4 requires its TLS feature for `with_connector`,
   used by the pinned Zed build with default features disabled.
 
+## Beta 7 idle worker fix
+
+The published `blocking` 1.7.0 keeps idle workers under the pool limit alive.
+Use [the upstream fix](https://github.com/smol-rs/blocking/commit/bbb3773a1ab06f867b256d13429927f9c97a4a41),
+one commit after 1.7.0. Remove the Cargo patch when a published version passes
+`cargo test --locked -p agent_panel --test idle_worker` and the paired idle probe.
+
 ## Standalone GPUI (`zed-industries/gpui`)
 
 - `zed-industries/gpui` (`v0.3.0`) cannot replace Zed's in-tree `crates/gpui` directly while

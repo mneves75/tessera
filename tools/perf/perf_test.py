@@ -141,6 +141,9 @@ class Interleaving(unittest.TestCase):
             ("empty-A", 1.0), ("empty-B", 1.0),  # seeds
             ("empty-A", 5.0), ("empty-B", 5.0), ("empty-B", 5.0), ("empty-A", 5.0),
             ("empty-A", 5.0), ("empty-B", 5.0)])
+        self.assertIn("idle_interrupt_wakeups_per_s", out)
+        self.assertIn("idle_package_wakeups_per_s", out)
+        self.assertIn("idle_wakeups_per_s", out)
         self.assertIn("instructions_to_idle_m", out)
         self.assertIn("+100.0% clears", out)
         saved = json.loads(report.read_text())

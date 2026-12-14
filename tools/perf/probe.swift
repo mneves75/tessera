@@ -100,6 +100,9 @@ let result: [String: Any] = [
     "cycles_to_idle_m": Double(atIdle.ri_cycles) / 1e6,
     "idle_instructions_m_per_s": Double(after.ri_instructions - atIdle.ri_instructions) / 1e6 / idleSeconds,
     "idle_cpu_ms_per_s": (cpuMs(after) - cpuMs(atIdle)) / idleSeconds,
+    // Retain the historical sum for comparisons. The counters need not be disjoint.
+    "idle_interrupt_wakeups_per_s": Double(after.ri_interrupt_wkups - atIdle.ri_interrupt_wkups) / idleSeconds,
+    "idle_package_wakeups_per_s": Double(after.ri_pkg_idle_wkups - atIdle.ri_pkg_idle_wkups) / idleSeconds,
     "idle_wakeups_per_s": Double(wakeups(after) - wakeups(atIdle)) / idleSeconds,
     "footprint_mb": Double(after.ri_phys_footprint) / 1_048_576,
     "peak_footprint_mb": Double(after.ri_lifetime_max_phys_footprint) / 1_048_576,

@@ -25,7 +25,7 @@ measurements below. Build the probe only for testing. The shipping build omits i
 The startup run covered 60 warm launches. Small files and empty windows showed
 no reliable overall win. Idle internet sockets stayed at zero. Three more pairs
 with a 20 s idle interval confirmed higher wakeups (2.25 to 4.30 per second).
-Idle CPU time stayed at 0.69 ms/s. The cause of extra wakes remains open.
+Idle CPU time stayed at 0.69 ms/s. [Beta 7](beta-7.md) traces the extra wakes to idle I/O workers.
 
 The five-round lag run recorded 9,500 events without missing frames. The window
 was inactive and the display delivered roughly 30 frames/s. A deliberate 3 ms
