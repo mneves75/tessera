@@ -1113,9 +1113,6 @@ fn unterminated_tags_are_bounded_too() {
     );
 }
 
-/// A reference to a surrogate or past U+10FFFF is refused with its position: roxmltree would
-/// turn it into U+FFFD (`tokenizer.rs:988-995`) and pugixml writes the raw value
-/// (`pugixml.cpp:2595-2602`), which a Rust string cannot hold.
 proptest::proptest! {
     #[test]
     fn invalid_references_keep_their_byte_offset_after_unicode(
@@ -1132,6 +1129,8 @@ proptest::proptest! {
     }
 }
 
+/// pugixml writes the raw value (`pugixml.cpp:2595-2602`). A Rust string cannot
+/// hold a surrogate or a value past U+10FFFF. Report the original byte offset.
 #[test]
 fn invalid_character_references_are_refused() {
     for reference in ["&#xD800;", "&#55296;", "&#x110000;", "&#1114112;"] {
