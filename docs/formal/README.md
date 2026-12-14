@@ -1,6 +1,6 @@
 # Formal models
 
-Run `docs/formal/check.sh` with the pinned native `EVERYSTATE` executable, or
+Run `docs/formal/check.sh` with the pinned native [Everystate 0.4.12](https://github.com/mattzcarey/everystate/releases/tag/v0.4.12) executable, or
 `./init.sh --formal` with the release gate's tool installation. A folder's
 `EXPECT` lists its positive configurations, negative controls, and any trace
 checks. The runner checks each expected exit status. Positive results apply to
@@ -28,6 +28,7 @@ allowed by the configuration and need to be checked against the source.
 | [run-apply](run-apply/README.md) | Prepare, preflight, apply or roll back, retain undo | Concurrent vault changes stay intact and undo survives bookkeeping failures. |
 | [library-undo](library-undo/README.md) | Mutate, reserve undo, refuse if busy or complete | A refused undo keeps its place relative to later history. |
 | [preview-sync](preview-sync/PreviewSync.tla) | Load preview index, resolve navigation, supersede tasks | A stale completion cannot clear the active index task or navigate. |
+| [preview-assets](preview-assets/README.md) | Scan a note, change raster style, retire keys and deliver results | Live assets survive repaint. A response must match the pending batch and can settle only once. |
 | [ios-edit](ios-edit/README.md) | Stage range edit, commit or refuse, reload, normalize and undo | Reload wins over a prepared edit, a rejected batch is atomic, and no-op edits preserve the revision. |
 | [ios-find](ios-find/README.md) | Acquire native worker slot, cancel, finish, deliver | Workers remain exclusive until native completion and stale results cannot publish or mutate the document. |
 | [ios-open-queue](ios-open-queue/README.md) | Receive, queue, reveal, open, dismiss and retry | Every admitted request settles under the stated callback, user and scheduling assumptions. |

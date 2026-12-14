@@ -21,6 +21,23 @@
    40-second socket sample, the save round trip, and the window close and quit prompts.
 4. Record the new numbers in ADR 0011 and the tag in `00-overview.md`.
 
+### Beta 6 dependency decisions
+
+All 119 Zed sources still resolve to the [v1.32.0 release](https://github.com/zed-industries/zed/releases/tag/v1.32.0),
+commit `53049128656d3c46bf910399794d78b2ae83c10e`. [The fork sync](https://github.com/mneves75/zed/pull/1)
+preserved both parents in `4d67291ccc6a397884df458a608ded26aec6fe08`. Its tree equals
+the release tree. Cargo continues to use the official repository.
+
+The lock refresh changed the resolved entries for 392 dependency names. Keep the following
+constraints until the Zed pin or the affected upstream API changes, then rerun the full build.
+
+- Zed and the ACP bridge share `agent-client-protocol` 5.5.1. Updating only the bridge would
+  split protocol types or conflict with Zed's exact constraint.
+- `rust-embed`, `rust-embed-impl` and `rust-embed-utils` remain at 8.11.0. The newer macros
+  reference `EmbeddedCompressedFile`, absent from Zed's `util::__rust_embed` re-exports.
+- `yawc` stays at 0.4.3. Version 0.4.4 requires its TLS feature for `with_connector`,
+  used by the pinned Zed build with default features disabled.
+
 ## Standalone GPUI (`zed-industries/gpui`)
 
 - `zed-industries/gpui` (`v0.3.0`) cannot replace Zed's in-tree `crates/gpui` directly while

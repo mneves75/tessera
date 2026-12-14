@@ -5,7 +5,7 @@
 ## Run
 
 ```sh
-EVERYSTATE=<path to everystate 0.4.1> docs/formal/check.sh docs/formal/external-monitor
+EVERYSTATE=/path/to/everystate docs/formal/check.sh docs/formal/external-monitor
 ```
 
 Observed (`everystate 0.4.1`, runner exit 0):

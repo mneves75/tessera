@@ -47,11 +47,27 @@ crates/npp_regex Notepad++'s Boost regex search, compiled unchanged against a st
 crates/uchardet  the uchardet copy Notepad++ vendors (ADR 0014 and portability ledger)
 crates/tessera_cli the agent CLI's protocol and the `tessera-cli` client (ADR 0021, MAC-CLI-1);
                  no Zed, no GPUI
+crates/agentnotes the Markdown app on Zed, with preview, export and the shared editor commands
+crates/notes_core pure Markdown, note and vault operations
+crates/tessera_features the editor commands shared between both desktop apps
+crates/agent_panel the opt-in ACP catalog, installation and agent panel
+crates/run_workspace agent snapshots and reviewed changes
+crates/tessera_ios_core the iOS text, encoding, search and file bridge over a C ABI
+ios/TesseraIOS   SwiftUI document browser and editor with a UIKit text view
 crates/shortcuts_text pure text operations for the App Intents extension over a C ABI; no Zed, no GPUI
 ```
 
-One build system: Cargo through rustup with Zed's toolchain pin; `build.sh` assembles the `.app`.
-The pure crates build and test without Zed in seconds; the app crate takes about 7 minutes cold.
+Cargo uses Zed's toolchain pin through rustup. `build.sh` assembles Tessera.app,
+`crates/agentnotes/bundle.sh` assembles Agents Notes.app and `ios/build_ios.sh` links the
+Rust bridge into the Xcode project.
+
+The agent catalog request negotiates gzip on explicit refresh. Both the incoming body and
+the expanded JSON are limited to 4 MiB. Local editing requires no catalog request.
+
+On iOS, the browser serializes incoming files. Editing invalidates stale searches, and
+a lossy save requires approval for one load generation and snapshot revision. A writer
+for another revision cannot spend that approval. See [the state machines](../formal/README.md)
+for the transitions, counterexamples and runtime assumptions.
 
 ## Boundaries
 
@@ -59,14 +75,15 @@ The pure crates build and test without Zed in seconds; the app crate takes about
   API; where Notepad++ behaves differently and the API cannot express it, the difference is a
   recorded deviation until a vendored patch is justified (ADR 0011). A patch is a vendored copy
   under `vendor/zed/<crate>` plus its `.patch`, rebuilt and checked by `tools/vendor_zed.py`
-  (ADR 0016, ADR 0018), with a row in `portability-ledger.csv`. Nine crates are vendored:
+  (ADR 0016, ADR 0018), with a row in `portability-ledger.csv`. Ten crates are vendored:
   `paths` (Zed's state under Tessera's folder), `language` (a reload never drops typed text),
   `project` (the buffer writer, and a git store that tracks no repository), `project_panel`
   (Folder as Workspace moves, copies and creates nothing; `isFawSymlinkAllowed`), `gpui` and
   `gpui_apple` (per-run font sizes and directional shaping), `ui` and
   `workspace` (tab tints, the tab bar's settings, the window title) and `editor` (link finder
   and bracket highlight off, the double-click and representation hooks, line-end marks, the wrap
-  symbol, directional layout).
+  symbol, directional layout). `agent_servers` enforces the ACP protocol and refusal rules
+  ([ADR 0022](../adr/0022-acp-agents.md)).
 - Notepad++ semantics live in `npp_core` with their `path:line` citations and tests, so they can
   be tested without a window and reused by the oracle (14-conformance).
 

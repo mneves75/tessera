@@ -46,17 +46,17 @@ The iOS fixed examples live in the
 | `0027416c` | **Property** `import_case_variants_keep_both_existing_notes` checks the observable result of path reuse. **Gap** for ordering and avoiding the optional lookup. |
 | `c2cef909` | **Property** `import_case_variants_keep_both_existing_notes` checks reuse success. **Gap** for the guarded lookup error path. |
 | `56b1ba8a` | **Property** `import_case_variants_keep_both_existing_notes` varies nested folder spelling and input order. |
-| `79a8946f` | **Gap** for separating active formulas from cache entries eligible for pruning. |
+| `79a8946f` | **Property** `edits_retain_all_live_formulas_and_only_schedule_missing_ones` in the [asset planner](../../crates/agentnotes/src/preview/assets.rs) retains live keys even beyond the former cap. |
 | `451d6159` | **Docs only**. The change records the math cache fix in the changelog. |
-| `d27077e3` | **Gap** for anchoring the preview cache window to visible scroll position. |
-| `474e4be0` | **Gap** for preserving the source directory mode on duplicate and numeric-colon handling in imported links. |
-| `1bff89b5` | **Model** [PreviewSync](preview-sync/PreviewSync.tla) checks index ownership and stale completion. **Gap** for formatting bindings and math batch IDs. |
-| `f1b85e15` | **Model** [PreviewSync](preview-sync/PreviewSync.tla) checks stale index completion. **Gap** for stale math completions and scheme-prefix-specific entity handling. |
-| `22935659` | **Model** [PreviewSync](preview-sync/PreviewSync.tla) checks stale navigation. **Gap** for the active math cache settling at its cap. |
-| `e73574a1` | **Model** [PreviewSync](preview-sync/PreviewSync.tla) checks stale link navigation. **Gap** for the duplicate read lock ordering and worker math invalidation. |
+| `d27077e3` | **Model** [PreviewAssets](preview-assets/README.md) and the planner property above cover the new policy. Every formula in the parsed note stays live regardless of scroll position. |
+| `474e4be0` | **Regression** `duplicate_creates_numbered_copies_and_refuses_symlinks` checks file mode. **Gap** for the directory mode and numeric-colon handling in imported links. |
+| `1bff89b5` | **Model** [PreviewSync](preview-sync/PreviewSync.tla) checks index ownership and [PreviewAssets](preview-assets/README.md) checks batch IDs. **Gap** for formatting bindings. |
+| `f1b85e15` | **Model** PreviewSync and PreviewAssets cover stale index and math completion. **Gap** for scheme-prefix-specific entity handling. |
+| `22935659` | **Model** PreviewSync checks stale navigation. **Property** the asset planner checks convergence above 256 formulas. |
+| `e73574a1` | **Model** PreviewSync and PreviewAssets check stale link navigation and worker invalidation. **Gap** for the duplicate read lock ordering. |
 | `c13fee46` | **Regression** `duplicate_creates_numbered_copies_and_refuses_symlinks` in [Notes operations](../../crates/agentnotes/src/ops.rs) covers duplicate confinement. |
-| `d0c98f86` | **Regression** `inline_emphasis_wraps_and_toggles_off_with_utf8` in [Notes formatting](../../crates/agentnotes/src/format.rs) and `new_command_rejects_oversized_text` in the [Notes CLI](../../crates/agentnotes/src/cli.rs). The feature commit meets the ledger's subject filter. |
-| `1df3fa81` | **Model** [MutQueueGuardNoGen](external-monitor/MutQueueGuardNoGen.cfg) checks the monitor invariant. **Gap** for Unicode in the stylers backup filename matcher. |
+| `d0c98f86` | **Property** `wrapping_a_plain_selection_twice_restores_text_and_selection` and `formatting_clips_out_of_bounds_and_partial_utf8_offsets`. **Regression** `inline_emphasis_wraps_and_toggles_off_with_utf8` in [Notes formatting](../../crates/agentnotes/src/format.rs) and `new_command_rejects_oversized_text` in the [Notes CLI](../../crates/agentnotes/src/cli.rs). The feature commit meets the ledger's subject filter. |
+| `1df3fa81` | **Model** [MutQueueGuardNoGen](external-monitor/MutQueueGuardNoGen.cfg) checks the monitor invariant. **Property** `backup_names_require_ascii_dates_and_lowercase_hex_at_every_position` checks Unicode in backup names. |
 | `23dac50b` | **Regression** `upgrade_stylers_from_model_backs_up_newer_revision_after_stale_backup` in [themes](../../crates/tessera/src/themes.rs). **Model** [ExternalMonitor](external-monitor/ExternalMonitor.tla) and [VaultMove](vault-move/VaultMove.tla). |
 | `57e98660` | **Regression** `upgrade_stylers_from_model_refuses_non_regular_backup_path` in [themes](../../crates/tessera/src/themes.rs) and `matches_word_boundaries_handles_overlapping_hyphenated_needle` in [results](../../crates/tessera/src/results.rs). |
 | `20d71787` | **Regression** `write_observed_guarded_undo_preserves_third_writer_after_swap` in [settings](../../crates/safe_save/src/settings.rs) and `heading_inside_list_keeps_inline_code_in_heading_and_toc` in [Notes preview](../../crates/agentnotes/src/preview/parse.rs). |

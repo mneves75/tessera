@@ -4,6 +4,9 @@ Goal (owner, 2026-11-26): drive down Tessera's latency, bytes and lag, tracking 
 Each change keeps Notepad++ behavior, the local-only rule and the save and lifecycle rules of
 AGENTS.md.
 
+For the 2026-12-13 comparison, see [beta 6](beta-6.md). It separates network
+measurements for user-initiated catalog access from the local startup checks below.
+
 ## Metric ledger
 
 `tools/perf/bench.py` measures a release binary. It reports the median and the range of N launches,

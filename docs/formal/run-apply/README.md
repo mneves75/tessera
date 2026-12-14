@@ -7,7 +7,7 @@ Model of `RunWorkspace::apply` (`crates/run_workspace/src/apply.rs:474-534`) and
 ## Run
 
 ```sh
-EVERYSTATE=<path to everystate 0.4.1> docs/formal/check.sh docs/formal/run-apply
+EVERYSTATE=/path/to/everystate docs/formal/check.sh docs/formal/run-apply
 ```
 
 Observed (2026-12-01, runner exit 0):

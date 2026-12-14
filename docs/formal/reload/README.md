@@ -10,7 +10,7 @@ and two questions per buffer (`TypeBudget = 2`, `AskBudget = 2`, trigger queue b
 ## Run
 
 ```sh
-EVERYSTATE=<path to everystate 0.4.1> docs/formal/check.sh docs/formal/reload
+EVERYSTATE=/path/to/everystate docs/formal/check.sh docs/formal/reload
 ```
 
 Observed (2026-11-29, runner exit 0):

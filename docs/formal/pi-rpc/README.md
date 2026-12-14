@@ -4,41 +4,27 @@
 
 The AI panel runs one pi request at a time. Every request it sends ends once (Settled, Failed or
 Exited). An event from a pi the panel has already let go of never changes the panel. A pi client
-the panel drops takes its child with it (pi_rpc `Client::drop`, lib.rs:666-672). Stop ends a
-request.
+the panel drops shuts down its child. Stop ends a request.
 
-## State
+## Implementation map
 
-| Variable | Code | Values |
-|---|---|---|
-| `client` | `AiPanel.client` (ai_panel.rs:59-84) | 0 (None) or a generation |
-| `evTask` | `AiPanel._events`, the events loop task (ai_panel.rs:330-331) | 0 or the generation whose channel it drains |
-| `running`, `starting` | `AiPanel.running`; the "Starting pi…" task (ai_panel.rs:255-288) | bool |
-| `cur` | the request the panel shows, `[r, g]` | request number, generation |
-| `sent`, `ends` | requests sent; `ends[r]` = end events the panel acted on for request r | Nat |
-| `stale`, `overlap` | history flags for NoStaleEvent and NoOverlap | bool |
-| `child`, `stdinOpen`, `reader`, `dropped` | per generation: the pi process, `Client` stdin, `read_stdout` (lib.rs:745-799), Client dropped | |
-| `piRun`, `piReq`, `piDeltas` | pi's side: working on a request, which one, deltas sent | |
-| `chan` | per generation, the event channel (`event_channel`, ai_panel.rs:531-543), bounded by `MaxChan` | Seq |
-| `uiBusy` | the events loop holds the UI thread (it drains every ready event without yielding) | bool |
+The configurations include historical failure modes. The current implementation
+uses [AiPanel](../../../crates/tessera/src/ai_panel.rs) and
+[Client](../../../crates/pi_rpc/src/lib.rs).
 
-## Transitions
+| State | Transitions and owners |
+| --- | --- |
+| `client`, `evTask`, `running`, `starting` | `send` starts pi or dispatches to an existing client. `start_pi` and `spawn_pi` bind a generation to its event task. A dispatch failure calls `shutdown_client`, which drops the task before taking the client. |
+| `cur`, `sent`, `ends`, `stale`, `overlap` | The model counts request endings and records stale delivery and overlap. `on_event` handles settlement, failure, handled prompts and process exit. |
+| `piRun`, `piReq`, `piDeltas`, `chan`, `uiBusy` | The model simulates the external peer. `read_stdout` parses events, bounds lines and reports exit. The panel drains the bounded `event_channel`. |
+| `child`, `stdinOpen`, `reader`, `dropped` | The first Stop sends abort and sets a timer. Another Stop cannot extend it. Timeout triggers background shutdown. A new request or completed request cancels escalation. |
 
-| Action | Rust | file:line |
-|---|---|---|
-| `SendDispatchOk` | `send` with a client, then `dispatch` Ok: `running = true` | ai_panel.rs:248-251, :302-311 |
-| `SendDispatchErr` | `dispatch` Err: `client = None`, `_events` left in place | ai_panel.rs:313-316 |
-| `SendStart` | `send` with no client: "Starting pi…", the start task spawned | ai_panel.rs:255-288 |
-| `StartOk` / `StartFail` | the start task's `update_in`: `running = false`, `start_pi`, `dispatch` | ai_panel.rs:273-286, `start_pi` :321-341 (`_events` at :330) |
-| `StopWhileStarting` | Stop pressed with a start in flight | ai_panel.rs:492-506 |
-| `StopAbort` | `stop`: sends `abort` (pi_rpc `write_record` lib.rs:456-471); its Closed/Stalled branches | ai_panel.rs:492-506 |
-| `AbortTimeout` | the fix only (`StopEscalates`): a timer after Stop calls `shutdown_client` | (new) `shutdown_client` ai_panel.rs:477-490 |
-| `PiDelta`, `PiSettle`, `PiHandled`, `PiCrash`, `PiStopReading` | pi itself (a settled `abort` only if `PiHonorsAbort`) | pi's side, outside Tessera |
-| `Overflow` | `read_stdout` line cap: Failed, reader closing | lib.rs:769-776 |
-| `ReaderEOF` | `read_stdout` sees EOF, waits for exit, takes stdin, sends Exited | lib.rs:786-798 |
-| `ChildReap` | the child exits and is reaped | lib.rs:786-794 |
-| `Deliver` | the events loop calls `on_event`: Settled :384, Failed :398-402 and Exited :403-412 set `client = None` and drop the Client; the drop runs `stop` and joins the reader (`JoinChan`) | ai_panel.rs:384-412, lib.rs:601-649 |
-| `JoinsReader` / `JoinChan` | `Client::drop` → `stop(500 ms)` SIGTERM :615-621, SIGKILL :623-629, the join :633-647; a reader a grandchild keeps open (`LateExit`) is not joined | lib.rs:595-596, :633-647 |
+`Client::stop` closes stdin, checks for exit, sends TERM after one third of the
+budget and escalates after two thirds if required. All phases use the same start
+time. Helper completion disconnects a channel. A caller outside the helpers
+waits only for the remaining budget, then joins finished threads. A callback
+dropping its own client skips the wait. The model abstracts the wait and
+does not prove a bound on operating system scheduling or child reaping.
 
 Wrappers: `OnUI(A)` runs an action only while the events loop is not holding the UI thread.
 `OffUI` runs actions on pi's side and the reader thread.
@@ -47,20 +33,19 @@ Wrappers: `OnUI(A)` runs an action only while the events loop is not holding the
 
 - Request contents, deltas and text are abstracted away. Only how many and which generation
   matter to the properties.
-- Real time: 500 ms in `stop`, SIGTERM then SIGKILL. A process either exits within the join or,
-  with `LateExit`, a grandchild keeps the stdout pipe open and the reader outlives the join (the
-  case lib.rs:595-596 documents).
+- Real time: 500 ms on drop and 300 ms in panel shutdown, SIGTERM then SIGKILL. A process either exits within the join or,
+  with `LateExit`, a grandchild keeps the stdout pipe open and the reader outlives the join.
 - Timing assumption: a task woken inside a click handler runs before the next human input
   (`uiBusy` set in `SendDispatchErr`).
 - **Not modeled:**
   - pi's grandchildren themselves (pi_rpc kills only the pid, not a group);
-  - quit (`Quit`, ai_panel.rs:127-139, is a `shutdown_client`);
+  - quit (also calls `shutdown_client`);
   - login-shell PATH capture.
 
 ## Commands and results
 
 ```
-everystate -workers auto -json -config <cfg> PiPanel.tla      # everystate 0.4.1
+everystate -workers auto -json -config <cfg> PiPanel.tla      # everystate 0.4.12
 ```
 
 | cfg | Checks | Expected | Exit | generated / distinct | depth / trace |

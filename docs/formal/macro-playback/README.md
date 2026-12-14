@@ -7,7 +7,7 @@ Model of `crates/tessera/src/commands/macros.rs` (`Recorder`, `RecorderPhase`, `
 ## Run
 
 ```sh
-EVERYSTATE=<path to everystate 0.4.1> docs/formal/check.sh docs/formal/macro-playback
+EVERYSTATE=/path/to/everystate docs/formal/check.sh docs/formal/macro-playback
 ```
 
 Observed (`everystate 0.4.1`, runner exit 0):

@@ -1,4 +1,13 @@
-# Tessera `1.0.0-beta.5` Progress
+# Tessera `1.0.0-beta.6` progress
+
+The baseline is `f69c61db`. [CI and Lexilla](https://github.com/mneves75/tessera/pull/15)
+and [the editor changes](https://github.com/mneves75/tessera/pull/16) share
+the full test suite. Zed stays at v1.32.0. The [measurements](docs/specs/perf-hillclimb/beta-6.md)
+include slower cases. The [model inventory](docs/formal/README.md) and
+[regression ledger](docs/formal/bug-ledger-post-squash.md) separate bounded
+proofs, examples, properties and remaining gaps.
+
+## Historical beta 5 progress
 
 Branch: `feat/v1-0-0-beta-5`
 Baseline commit: `10b9ee5d` (`v1.0.0-beta.4`, Zed `v1.31.0`, Rust `1.100.0`)
