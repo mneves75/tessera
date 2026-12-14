@@ -5,7 +5,7 @@
 #                           release build, menu and shortcut tables, vendored Zed, sign args,
 #                           diff check
 #   ./init.sh --app         also ./build.sh (assembles Tessera.app under the build root; no install)
-#   ./init.sh --formal      also the TLA+ models in docs/formal (everystate 0.4.1, docs/formal/check.sh)
+#   ./init.sh --formal      also the TLA+ models in docs/formal (everystate 0.4.12, docs/formal/check.sh)
 #   ./init.sh --advisories  also cargo-audit on Cargo.lock, cached database only (tools/check-advisories.sh)
 #   ./init.sh --json PATH   writes the results to PATH instead of the default
 #   ./init.sh --print-plan  prints the commands it would run and runs nothing
@@ -67,13 +67,6 @@ main_checkout="$(git -C "$repo" rev-parse --path-format=absolute --git-common-di
 main_checkout="${main_checkout:+${main_checkout:h}}"
 if [[ -z "${TESSERA_NPP_ORACLE:-}" && -n "$main_checkout" && -d "$main_checkout/.scratch/upstream/npp" ]]; then
 	export TESSERA_NPP_ORACLE="$main_checkout/.scratch/upstream/npp"
-fi
-# The model checker is a local npm install in the main checkout's git-ignored .scratch/tools. Its
-# prebuilt binary runs directly: the npm launcher needs Node 20.11 or later only to find it.
-es_arch="$(uname -m)"; es_arch="${es_arch/x86_64/x64}"
-es_native="$main_checkout/.scratch/tools/node_modules/everystate/native/darwin-$es_arch/everystate"
-if [[ -z "${EVERYSTATE:-}" && -n "$main_checkout" && -x "$es_native" ]]; then
-	export EVERYSTATE="$es_native"
 fi
 source "$repo/tools/pinned_toolchain.zsh" || exit 1
 cargo=(rustup run "$toolchain" cargo)

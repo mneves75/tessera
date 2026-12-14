@@ -70,6 +70,19 @@ fn reserved_and_malformed_input_is_refused() {
     );
 }
 
+#[test]
+fn avs_accepts_unicode_at_the_start_of_an_identifier() {
+    for name in ["Clip", "Écran", "映像", "🎞"] {
+        let mut doc = Document::new("avs", name.as_bytes()).expect("lexer");
+        doc.colourise(0..doc.len()).expect("lex");
+        assert_eq!(
+            doc.styles(0..doc.len()).expect("styles"),
+            vec![6; name.len()],
+            "{name}"
+        );
+    }
+}
+
 /// LexObjC's folder reads its fold-header list (list 3) through `WordList::WordAt`, which
 /// dereferences null on a list nothing was set on (LexObjC.cxx:391-401, 521). The bridge gives
 /// every list an empty word array first; without that, this aborts the test process.
@@ -142,7 +155,8 @@ fn fortran_continuations_at_the_end_fold() {
 /// Scintilla does (PerLine.cxx:255-274, 319-334).
 #[test]
 fn short_texts_lex_and_fold_in_every_lexer() {
-    let texts: [&[u8]; 8] = [
+    let texts: [&[u8]; 9] = [
+        "File映像🎞 Écran\n".as_bytes(),
         b"",
         b"a",
         b"a\n",
@@ -220,6 +234,8 @@ fn random_bytes_never_crash_any_lexer() {
     let mut rng = Rng::new(0x9E37_79B9_7F4A_7C15);
     let mut errors = Vec::new();
     for &name in names {
+        // A native abort never returns a Rust error. Name the active lexer in uncaptured CI logs.
+        eprintln!("checking lexer {name}");
         for round in 0..40 {
             let len = rng.below(4096);
             let text: Vec<u8> = match round % 3 {

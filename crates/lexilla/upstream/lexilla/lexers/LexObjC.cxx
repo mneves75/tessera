@@ -48,7 +48,7 @@ inline bool IsASpace(unsigned int ch) {
 }
 
 static inline bool IsADoxygenChar(const int ch) {
-	return (islower(ch) || ch == '$' || ch == '@' ||
+	return (IsLowerCase(ch) || ch == '$' || ch == '@' ||
 	        ch == '\\' || ch == '&' || ch == '<' ||
 	        ch == '>' || ch == '#' || ch == '{' ||
 	        ch == '}' || ch == '[' || ch == ']');
@@ -205,7 +205,7 @@ static void ColouriseObjCDoc(size_t startPos, int length, int initStyle, WordLis
 					else 
 						sc.GetCurrentLowered(s, sizeof(s));
 
-					if (!isspace(sc.ch) || !DoxygenList.InList(s + 1)) 
+					if (!IsASpace(sc.ch) || !DoxygenList.InList(s + 1))
 						sc.ChangeState(SCE_C_COMMENTDOCKEYWORDERROR);
 
 					sc.SetState(SCE_C_COMMENTDOC);

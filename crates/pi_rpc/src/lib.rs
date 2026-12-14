@@ -11,7 +11,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread::{self, JoinHandle, ThreadId};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -438,10 +438,8 @@ type SharedStdin = Arc<Mutex<Option<SyncSender<Vec<u8>>>>>;
 pub struct Client {
     stdin: SharedStdin,
     child: Arc<Mutex<Child>>,
-    reader: Option<JoinHandle<()>>,
-    writer: Option<JoinHandle<()>>,
-    stderr: Option<JoinHandle<()>>,
-    reader_id: ThreadId,
+    helpers: Vec<JoinHandle<()>>,
+    finished: Mutex<mpsc::Receiver<()>>,
     next_id: AtomicU64,
     stopped: bool,
 }
@@ -494,6 +492,23 @@ fn write_stdin(mut pipe: ChildStdin, queue: mpsc::Receiver<Vec<u8>>) {
     }
 }
 
+// The receiver disconnects as soon as all three helpers return or unwind. No sends
+// are needed, and a client shared by other threads remains Sync.
+fn helper(
+    name: &str,
+    alive: &mpsc::Sender<()>,
+    run: impl FnOnce() + Send + 'static,
+) -> Result<JoinHandle<()>, Error> {
+    let alive = alive.clone();
+    thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            run();
+            drop(alive);
+        })
+        .map_err(Error::Spawn)
+}
+
 impl Client {
     /// Spawns `program` with `TESSERA_FLAGS` + `extra_args`; `on_event` is called from a reader
     /// thread.
@@ -537,32 +552,24 @@ impl Client {
         let stderr = child.stderr.take().ok_or_else(missing)?;
 
         let (queue, queued) = mpsc::sync_channel(QUEUE_MAX);
-        let writer = thread::Builder::new()
-            .name("pi-rpc-writer".into())
-            .spawn(move || write_stdin(stdin, queued))
-            .map_err(Error::Spawn)?;
+        let (alive, finished) = mpsc::channel();
+        let writer = helper("pi-rpc-writer", &alive, move || write_stdin(stdin, queued))?;
         let stdin: SharedStdin = Arc::new(Mutex::new(Some(queue)));
         let child = Arc::new(Mutex::new(child));
 
-        let stderr = thread::Builder::new()
-            .name("pi-rpc-stderr".into())
-            .spawn(move || drain_stderr(stderr))
-            .map_err(Error::Spawn)?;
+        let stderr = helper("pi-rpc-stderr", &alive, move || drain_stderr(stderr))?;
         let reader = {
             let stdin = Arc::clone(&stdin);
             let child = Arc::clone(&child);
-            thread::Builder::new()
-                .name("pi-rpc-reader".into())
-                .spawn(move || read_stdout(stdout, &stdin, &child, on_event))
-                .map_err(Error::Spawn)?
+            helper("pi-rpc-reader", &alive, move || {
+                read_stdout(stdout, &stdin, &child, on_event)
+            })?
         };
         Ok(Client {
             stdin,
             child,
-            reader_id: reader.thread().id(),
-            reader: Some(reader),
-            writer: Some(writer),
-            stderr: Some(stderr),
+            helpers: vec![reader, writer, stderr],
+            finished: Mutex::new(finished),
             next_id: AtomicU64::new(1),
             stopped: false,
         })
@@ -603,11 +610,13 @@ impl Client {
             return Ok(());
         }
         self.stopped = true;
-        let deadline = Instant::now() + grace;
+        let start = Instant::now();
+        let deadline = start + grace;
         let step = grace / 3;
         drop(lock(&self.stdin).take());
 
-        if !self.wait_exit(step)? {
+        // A late wakeup in the first phase must come out of the same quit budget.
+        if !self.wait_exit(start + step)? {
             {
                 // Signal under the lock, right after `try_wait` saw it running: a reaped pid
                 // could be reused.
@@ -620,7 +629,7 @@ impl Client {
                     }
                 }
             }
-            if !self.wait_exit(step)? {
+            if !self.wait_exit(start + step * 2)? {
                 let mut child = lock(&self.child);
                 if child.try_wait()?.is_none() {
                     log::debug!("pi_rpc: child ignored SIGTERM; killing");
@@ -630,35 +639,31 @@ impl Client {
             }
         }
 
-        // Join helper threads only when they are done and we are not one of them: a grandchild
-        // can keep the pipes open after the child died.
-        if thread::current().id() == self.reader_id {
-            return Ok(());
+        // A callback can drop its own client. A grandchild can also hold stdout open.
+        let here = thread::current().id();
+        if !self.helpers.iter().any(|h| h.thread().id() == here) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let _ = lock(&self.finished).recv_timeout(remaining);
         }
-        for slot in [&mut self.reader, &mut self.writer, &mut self.stderr] {
-            if let Some(handle) = slot.take() {
-                while !handle.is_finished() && Instant::now() < deadline {
-                    thread::sleep(POLL);
-                }
-                if handle.is_finished() && handle.join().is_err() {
-                    log::debug!("pi_rpc: helper thread panicked");
-                }
+        for handle in self.helpers.drain(..) {
+            if handle.is_finished() && handle.join().is_err() {
+                log::debug!("pi_rpc: helper thread panicked");
             }
         }
         Ok(())
     }
 
-    /// Polls for exit up to `limit`, never holding the lock across a sleep.
-    fn wait_exit(&self, limit: Duration) -> Result<bool, Error> {
-        let deadline = Instant::now() + limit;
+    /// Polls for exit until the deadline, never holding the lock across a sleep.
+    fn wait_exit(&self, deadline: Instant) -> Result<bool, Error> {
         loop {
             if lock(&self.child).try_wait()?.is_some() {
                 return Ok(true);
             }
-            if Instant::now() >= deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return Ok(false);
             }
-            thread::sleep(POLL);
+            thread::sleep(POLL.min(remaining));
         }
     }
 }

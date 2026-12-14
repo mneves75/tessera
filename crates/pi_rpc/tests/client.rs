@@ -10,8 +10,8 @@ use pi_rpc::{Agent, Client, Config, Error, Event, child_env};
 use serde_json::Value;
 
 const WAIT: Duration = Duration::from_secs(10);
-/// The stand-in that writes a 64 MiB record needs 21 s of wall time at a load of 150 on 18 cores
-/// (2.7 s of CPU); the wait ends at `Exited`, so only a failure costs the extra time.
+/// Writing 64 MiB through the pipe can take much longer under load. The wait ends at `Exited`,
+/// so only a failure uses the full budget.
 const RECORD_WAIT: Duration = Duration::from_secs(120);
 
 struct Rig {
@@ -436,7 +436,7 @@ fn a_record_over_the_cap_ends_the_session() {
     let rig = Rig::new();
     let program = rig.script(&format!(
         r#"{MARKER}
-head -c {} /dev/zero | tr '\0' x
+head -c {} /dev/zero
 printf '\n'
 {MARKER}
 sleep 30"#,
@@ -499,10 +499,13 @@ fn a_full_write_queue_ends_the_session() {
 #[test]
 fn shutdown_terminates_a_child_that_ignores_stdin_eof() {
     let rig = Rig::new();
+    // A foreground sleep defers shell traps. Block in the shell itself, independent of stdin.
     let program = rig.script(&format!(
-        r#"trap 'echo term > "$OUT"; exit 0' TERM
+        r#"mkfifo wait-pipe || exit 1
+exec 3<>wait-pipe
+trap 'echo term >> "$OUT"; exit 0' TERM
 {MARKER}
-while :; do sleep 0.05; done"#
+read -r line <&3"#
     ));
     let (client, rx) = rig.spawn(program, Vec::new());
     collect_until(&rx, marker);
@@ -528,7 +531,7 @@ fn shutdown_kills_a_child_that_ignores_sigterm() {
     let program = rig.script(&format!(
         r#"trap '' TERM
 {MARKER}
-while :; do sleep 0.05; done"#
+exec sleep 30"#
     ));
     let (client, rx) = rig.spawn(program, Vec::new());
     collect_until(&rx, marker);

@@ -118,7 +118,7 @@ class ScriptReview(unittest.TestCase):
             root = Path(directory)
             ran = root / "ran"
             fake = root / "everystate"
-            stub(fake, f'touch "{ran}"; echo "everystate 0.4.1"')
+            stub(fake, f'touch "{ran}"; echo "everystate 0.4.12"')
             env = dict(os.environ, EVERYSTATE=str(fake))
             result = subprocess.run(
                 ["/bin/sh", str(REPO / "docs/formal/check.sh"), str(REPO / "docs/formal/reload")],
