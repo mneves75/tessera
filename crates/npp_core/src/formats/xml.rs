@@ -569,8 +569,7 @@ fn mask(text: &str) -> std::borrow::Cow<'_, str> {
                 let value = u32::from_str_radix(&text[start..end], if hex { 16 } else { 10 });
                 if end > start
                     && bytes.get(end) == Some(&b';')
-                    && let Ok(value) = value
-                    && !char::from_u32(value).is_some_and(is_xml_char)
+                    && !value.ok().and_then(char::from_u32).is_some_and(is_xml_char)
                 {
                     let out = out.get_or_insert_with(|| bytes.to_vec());
                     out[start..end].fill(b'0');
@@ -861,10 +860,13 @@ fn reference<'a>(rest: &'a str, out: &mut String, at: usize) -> Result<&'a str, 
             .map(|hex| u32::from_str_radix(hex, 16))
             .or_else(|| body.strip_prefix('#').map(str::parse::<u32>))
         {
-            Some(Ok(value)) => {
-                Some(char::from_u32(value).ok_or(FormatError::InvalidCharacterReference(at))?)
-            }
-            _ => None,
+            Some(value) => Some(
+                value
+                    .ok()
+                    .and_then(char::from_u32)
+                    .ok_or(FormatError::InvalidCharacterReference(at))?,
+            ),
+            None => None,
         },
     };
     Ok(match decoded {

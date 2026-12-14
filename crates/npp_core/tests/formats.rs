@@ -1133,7 +1133,14 @@ proptest::proptest! {
 /// hold a surrogate or a value past U+10FFFF. Report the original byte offset.
 #[test]
 fn invalid_character_references_are_refused() {
-    for reference in ["&#xD800;", "&#55296;", "&#x110000;", "&#1114112;"] {
+    for reference in [
+        "&#xD800;",
+        "&#55296;",
+        "&#x110000;",
+        "&#1114112;",
+        "&#x100000000;",
+        "&#4294967296;",
+    ] {
         let in_attribute = format!("<NotepadPlus a=\"x{reference}\"/>");
         assert_eq!(
             StylersFile::parse(in_attribute.as_bytes()).err(),
