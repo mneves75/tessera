@@ -50,7 +50,7 @@ bool IsAWordStart(int ch) noexcept {
 }
 
 bool IsADoxygenChar(int ch) noexcept {
-	return (islower(ch) || ch == '$' || ch == '@' ||
+	return (IsLowerCase(ch) || ch == '$' || ch == '@' ||
 	        ch == '\\' || ch == '&' || ch == '<' ||
 	        ch == '>' || ch == '#' || ch == '{' ||
 	        ch == '}' || ch == '[' || ch == ']');

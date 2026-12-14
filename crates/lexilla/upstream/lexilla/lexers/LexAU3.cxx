@@ -244,7 +244,7 @@ static void ColouriseAU3Doc(Sci_PositionU startPos,
 			strcpy(s_save,s);
 			int tp = static_cast<int>(strlen(s_save));
 			if (tp < 99) {
-				s_save[tp] = static_cast<char>(tolower(sc.ch));
+				s_save[tp] = static_cast<char>(MakeLowerCase(sc.ch));
 				s_save[tp+1] = '\0';
 			}
 		}

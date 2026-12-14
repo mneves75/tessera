@@ -95,7 +95,7 @@ void ColouriseFortranDoc(Sci_PositionU startPos, Sci_Position length, int initSt
 		// Handle the fix format generically
 		Sci_Position toLineStart = sc.currentPos - posLineStart;
 		if (isFixFormat && (toLineStart < 6 || toLineStart >= 72)) {
-			if ((toLineStart == 0 && (tolower(sc.ch) == 'c' || sc.ch == '*')) || sc.ch == '!') {
+			if ((toLineStart == 0 && (MakeLowerCase(sc.ch) == 'c' || sc.ch == '*')) || sc.ch == '!') {
 				if (sc.MatchIgnoreCase("cdec$") || sc.MatchIgnoreCase("*dec$") || sc.MatchIgnoreCase("!dec$") ||
 				        sc.MatchIgnoreCase("cdir$") || sc.MatchIgnoreCase("*dir$") || sc.MatchIgnoreCase("!dir$") ||
 				        sc.MatchIgnoreCase("cms$")  || sc.MatchIgnoreCase("*ms$")  || sc.MatchIgnoreCase("!ms$")  ||
@@ -242,8 +242,8 @@ void ColouriseFortranDoc(Sci_PositionU startPos, Sci_Position length, int initSt
 				sc.SetState(SCE_F_LABEL);
 			} else if (IsADigit(sc.ch) || (sc.ch == '.' && IsADigit(sc.chNext))) {
 				sc.SetState(SCE_F_NUMBER);
-			} else if ((tolower(sc.ch) == 'b' || tolower(sc.ch) == 'o' ||
-				tolower(sc.ch) == 'z') && (sc.chNext == '\"' || sc.chNext == '\'')) {
+			} else if ((MakeLowerCase(sc.ch) == 'b' || MakeLowerCase(sc.ch) == 'o' ||
+				MakeLowerCase(sc.ch) == 'z') && (sc.chNext == '\"' || sc.chNext == '\'')) {
 				sc.SetState(SCE_F_NUMBER);
 				sc.Forward();
 			} else if (sc.ch == '.' && IsUpperOrLowerCase(sc.chNext)) {

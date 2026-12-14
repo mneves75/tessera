@@ -123,7 +123,7 @@ static void ColouriseLabel(StyleContext& sc, WordList& keywords, bool& apostroph
 	std::string identifier;
 
 	while (!sc.atLineEnd && !IsSeparatorOrDelimiterCharacter(sc.ch)) {
-		identifier += static_cast<char>(tolower(sc.ch));
+		identifier += static_cast<char>(MakeLowerCase(sc.ch));
 		sc.Forward();
 	}
 
@@ -198,7 +198,7 @@ static void ColouriseWord(StyleContext& sc, WordList& keywords, bool& apostrophe
 	std::string word;
 
 	while (!sc.atLineEnd && !IsSeparatorOrDelimiterCharacter(sc.ch)) {
-		word += static_cast<char>(tolower(sc.ch));
+		word += static_cast<char>(MakeLowerCase(sc.ch));
 		sc.Forward();
 	}
 
