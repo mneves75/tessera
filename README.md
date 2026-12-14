@@ -89,7 +89,7 @@ with Rust **1.100.0** (`rustup toolchain install 1.100.0`).
                       # vendored Zed check, sign args, diff check
 ./init.sh --app       # also assemble Tessera.app
 ./init.sh --app --formal --advisories
-                      # full release verification (adds 144 formal checks and offline RustSec scan)
+                      # full release verification (adds 146 formal checks and offline RustSec scan)
 ./init.sh --print-plan
 ./ios/build_ios.sh --all  # iOS Simulator tests and unsigned device build
 ```

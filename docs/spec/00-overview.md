@@ -52,7 +52,7 @@ Upgrades follow [16-upstream-tracking.md](16-upstream-tracking.md).
 
 Milestones M0–M9, macOS power tools (`docs/specs/bbedit-features/spec.md`), speed and audit
 hardening, Agents Notes and sandboxed ACP agents (`docs/specs/agentnotes/plan.md`), formal
-verification ([144 model and trace checks](../formal/README.md)), property-testing suites, security residual closure, and the
+verification ([146 model and trace checks](../formal/README.md)), property-testing suites, security residual closure, and the
 native SwiftUI iOS/iPadOS companion (`TesseraIOS`) are all consolidated into **`1.0.0-beta.7`**
 on **Zed v1.32.0** ([15-roadmap.md](15-roadmap.md)). Counts
 from the generated docs:

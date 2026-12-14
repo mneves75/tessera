@@ -47,7 +47,7 @@ records the workloads, layout changes, regressions and remaining limits.
 This table records the milestone baseline now shipped in **`1.0.0-beta.7`** (including 478/480
 Notepad++ menu coverage, Liquid Glass icon, BBEdit-inspired `Tools › Tessera` power tools, lag
 probe and live menu sweep, Agents Notes on macOS and Linux, TesseraIOS companion, sandboxed ACP
-agents, 144 formal checks, historical-bug property suites, empirical Hillclimb speedups,
+agents, 146 formal checks, historical-bug property suites, empirical Hillclimb speedups,
 Notepad++ `v8.9.9.1` & Nextpad++ macOS parity enhancements, and security audit findings closed). The full build proof runs
 `./init.sh --app --formal --advisories` at the release commit with
 the pinned compiler (`tools/pinned_toolchain.zsh`). Live app verification and the security gate are

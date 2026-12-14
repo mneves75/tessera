@@ -37,7 +37,7 @@ Rust tests, which start only after the sanitizer lane ends. `--formal` uses the 
 on `PATH` or at `$EVERYSTATE`. `docs/formal/check.sh` verifies its SHA-256 and runs offline.
 Keep [the workflow inventory](docs/formal/README.md) and the positive and negative cases in
 each model's `EXPECT` together. See [beta 6 measurements](docs/specs/perf-hillclimb/beta-6.md)
-for the baseline, workloads and limits of the performance results.
+for the baseline and [beta 7](docs/specs/perf-hillclimb/beta-7.md) for the idle worker test.
 If overriding `TMPDIR` for the macOS proof, use a directory reached through `/tmp` so the
 settings-door test exercises a symlinked ancestor.
 

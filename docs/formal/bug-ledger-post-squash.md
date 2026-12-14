@@ -49,7 +49,7 @@ The iOS fixed examples live in the
 | `79a8946f` | **Property** `edits_retain_all_live_formulas_and_only_schedule_missing_ones` in the [asset planner](../../crates/agentnotes/src/preview/assets.rs) retains live keys even beyond the former cap. |
 | `451d6159` | **Docs only**. The change records the math cache fix in the changelog. |
 | `d27077e3` | **Model** [PreviewAssets](preview-assets/README.md) and the planner property above cover the new policy. Every formula in the parsed note stays live regardless of scroll position. |
-| `474e4be0` | **Regression** `duplicate_creates_numbered_copies_and_refuses_symlinks` checks file mode. **Property** `colon_entities_only_affect_the_scheme` covers numeric colons. **Regression** `duplicate_checks_the_lock_before_reading_and_keeps_folder_mode` checks directory modes. |
+| `474e4be0` | **Regression** `duplicate_creates_numbered_copies_and_refuses_symlinks` checks file mode. **Property** `colon_entities_only_affect_the_scheme` covers numeric colons. `duplicate_checks_the_lock_before_reading_and_keeps_folder_mode` also checks that duplication leaves the parent mode unchanged. This is a guard on existing behavior. |
 | `1bff89b5` | **Model** [PreviewSync](preview-sync/PreviewSync.tla) checks index ownership and [PreviewAssets](preview-assets/README.md) checks batch IDs. **Regression** `formatting_requires_a_full_editor` checks all eight actions. |
 | `f1b85e15` | **Model** PreviewSync and PreviewAssets cover stale index and math completion. **Property** `colon_entities_only_affect_the_scheme` varies prefix, path and query. |
 | `22935659` | **Model** PreviewSync checks stale navigation. **Property** the asset planner checks convergence above 256 formulas. |
