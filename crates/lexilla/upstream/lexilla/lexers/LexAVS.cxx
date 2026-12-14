@@ -34,7 +34,7 @@ static inline bool IsAWordChar(const int ch) {
 }
 
 static inline bool IsAWordStart(int ch) {
-	return isalpha(ch) || (ch != ' ' && ch != '\n' && ch != '(' && ch != '.' && ch != ',');
+	return ch != ' ' && ch != '\n' && ch != '(' && ch != '.' && ch != ',';
 }
 
 static inline bool IsANumberChar(int ch) {

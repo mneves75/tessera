@@ -70,6 +70,19 @@ fn reserved_and_malformed_input_is_refused() {
     );
 }
 
+#[test]
+fn avs_accepts_unicode_at_the_start_of_an_identifier() {
+    for name in ["Clip", "Écran", "映像", "🎞"] {
+        let mut doc = Document::new("avs", name.as_bytes()).expect("lexer");
+        doc.colourise(0..doc.len()).expect("lex");
+        assert_eq!(
+            doc.styles(0..doc.len()).expect("styles"),
+            vec![6; name.len()],
+            "{name}"
+        );
+    }
+}
+
 /// LexObjC's folder reads its fold-header list (list 3) through `WordList::WordAt`, which
 /// dereferences null on a list nothing was set on (LexObjC.cxx:391-401, 521). The bridge gives
 /// every list an empty word array first; without that, this aborts the test process.

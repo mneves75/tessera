@@ -246,7 +246,7 @@ void ColouriseFortranDoc(Sci_PositionU startPos, Sci_Position length, int initSt
 				tolower(sc.ch) == 'z') && (sc.chNext == '\"' || sc.chNext == '\'')) {
 				sc.SetState(SCE_F_NUMBER);
 				sc.Forward();
-			} else if (sc.ch == '.' && isalpha(sc.chNext)) {
+			} else if (sc.ch == '.' && IsUpperOrLowerCase(sc.chNext)) {
 				sc.SetState(SCE_F_OPERATOR2);
 			} else if (IsAWordStart(sc.ch)) {
 				sc.SetState(SCE_F_IDENTIFIER);
