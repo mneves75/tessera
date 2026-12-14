@@ -48,7 +48,7 @@ inline bool IsASpace(unsigned int ch) {
 }
 
 static inline bool IsADoxygenChar(const int ch) {
-	return (islower(ch) || ch == '$' || ch == '@' ||
+	return (IsLowerCase(ch) || ch == '$' || ch == '@' ||
 	        ch == '\\' || ch == '&' || ch == '<' ||
 	        ch == '>' || ch == '#' || ch == '{' ||
 	        ch == '}' || ch == '[' || ch == ']');

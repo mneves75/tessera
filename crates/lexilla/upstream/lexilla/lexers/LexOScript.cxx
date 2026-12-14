@@ -61,8 +61,8 @@ static inline bool IsNumberChar(int ch, int chNext) {
 	// recognized and it will be styled together with the preceding number.
 	// This should not occur; at least not often. The coding style recommends
 	// putting spaces around operators.
-	return IsADigit(ch) || toupper(ch) == 'E' || ch == '.' ||
-		   ((ch == '-' || ch == '+') && toupper(chNext) == 'E');
+	return IsADigit(ch) || MakeUpperCase(ch) == 'E' || ch == '.' ||
+		   ((ch == '-' || ch == '+') && MakeUpperCase(chNext) == 'E');
 }
 
 // This function checks for the start or a natural number without any symbols

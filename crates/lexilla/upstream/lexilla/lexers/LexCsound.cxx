@@ -129,7 +129,7 @@ static void ColouriseCsoundDoc(Sci_PositionU startPos, Sci_Position length, int 
 		if (sc.state == SCE_CSOUND_DEFAULT) {
 			if (sc.ch == ';'){
 				sc.SetState(SCE_CSOUND_COMMENT);
-			} else if (isdigit(sc.ch) || (sc.ch == '.' && isdigit(sc.chNext))) {
+			} else if (IsADigit(sc.ch) || (sc.ch == '.' && IsADigit(sc.chNext))) {
 				sc.SetState(SCE_CSOUND_NUMBER);
 			} else if (IsAWordStart(sc.ch)) {
 				sc.SetState(SCE_CSOUND_IDENTIFIER);

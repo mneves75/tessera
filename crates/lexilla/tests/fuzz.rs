@@ -155,7 +155,8 @@ fn fortran_continuations_at_the_end_fold() {
 /// Scintilla does (PerLine.cxx:255-274, 319-334).
 #[test]
 fn short_texts_lex_and_fold_in_every_lexer() {
-    let texts: [&[u8]; 8] = [
+    let texts: [&[u8]; 9] = [
+        "File映像🎞 Écran\n".as_bytes(),
         b"",
         b"a",
         b"a\n",
