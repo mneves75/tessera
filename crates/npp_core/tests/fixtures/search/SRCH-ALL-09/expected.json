@@ -1,0 +1,26 @@
+{
+  "id": "SRCH-ALL-09",
+  "rule": "SRCH-ALL-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3593-3830, :3804-3810; boostregex/BoostRegExSearch.cxx:377-396; boostregex/boost/regex/v5/basic_regex_parser.hpp:828-836; boostregex/boost/regex/v5/perl_matcher_non_recursive.hpp:540-545, :1300-1308, :1332-1342",
+  "why": "\\K in a lookbehind starts a match before the search start; Notepad++ replaces each match in turn on the live text: aaaa -> baaa (0..2) -> bbaa (1..3) -> bbba (2..4, ends at the range end)",
+  "checks": [
+    {
+      "kind": "replace_all",
+      "text": "aaaa",
+      "query": "(?<=\\Ka)a",
+      "replacement": "ba",
+      "options": {
+        "mode": "regex",
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "result": "bbba",
+      "count": 3,
+      "selection_after": null
+    }
+  ]
+}

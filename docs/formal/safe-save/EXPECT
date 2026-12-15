@@ -1,0 +1,22 @@
+# cfg spec expected-exit  (0 pass, 12 invariant violated)
+# positive models: every promise holds
+SafeSave.cfg              SafeSave.tla 0
+SafeSaveNoBackup.cfg      SafeSave.tla 0
+SafeSaveNoPrior.cfg       SafeSave.tla 0
+SafeSaveNoSwap.cfg        SafeSave.tla 0
+SafeSavePowerFixed.cfg    SafeSave.tla 0
+# documented limits and findings: the counterexample is the result (FINDINGS-save.md)
+SafeSaveLimit7.cfg        SafeSave.tla 12
+SafeSaveLimit7Bound.cfg   SafeSave.tla 12
+SafeSaveLimit7Edit.cfg    SafeSave.tla 12
+SafeSaveLimit1.cfg        SafeSave.tla 12
+SafeSavePostPublish.cfg   SafeSave.tla 12
+SafeSavePower.cfg         SafeSave.tla 12
+SafeSaveNoSwapCrash.cfg   SafeSave.tla 12
+# negative controls: a guard removed from the model must be caught
+MutNoSwapCheck.cfg        SafeSave.tla 12
+MutNoRestore.cfg          SafeSave.tla 12
+# trace conformance (hand-derived traces; see README)
+conform traces/k7-5-swap-undone.jsonl SafeSaveNoBackup.cfg SafeSave.tla 0
+conform traces/ok-with-backup.jsonl SafeSave.cfg SafeSave.tla 0
+conform traces/bad-ok-over-racer.jsonl SafeSaveNoBackup.cfg SafeSave.tla 20

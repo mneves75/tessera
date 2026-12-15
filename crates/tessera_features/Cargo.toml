@@ -1,0 +1,36 @@
+[package]
+name = "tessera_features"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+editor.workspace = true
+gpui.workspace = true
+language.workspace = true
+npp_core.workspace = true
+pulldown-cmark.workspace = true
+safe_save.workspace = true
+settings.workspace = true
+theme.workspace = true
+ui.workspace = true
+workspace.workspace = true
+
+[dev-dependencies]
+db = { workspace = true, features = ["test-support"] }
+editor = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+paths.workspace = true
+project = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+theme_settings.workspace = true
+# Embeds Zed's assets (settings/default.json) in test builds; see the workspace `util` entry.
+util.workspace = true
+workspace = { workspace = true, features = ["test-support"] }

@@ -1,0 +1,4 @@
+proc add(a, b: int): int =
+  a + b
+
+func `$`(x: Foo): string = "foo"

@@ -1,0 +1,8 @@
+package Foo::Bar;
+sub new {
+}
+sub Other::helper {
+}
+package main;
+sub run {
+}

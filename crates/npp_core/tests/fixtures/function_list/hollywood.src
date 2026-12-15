@@ -1,0 +1,4 @@
+Function p_Main(a)
+EndFunction
+Local f = Function(x)
+EndFunction

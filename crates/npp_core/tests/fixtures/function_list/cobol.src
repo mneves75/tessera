@@ -1,0 +1,6 @@
+       IDENTIFICATION DIVISION.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           DISPLAY "HI".
+       INIT SECTION.
+           STOP RUN.

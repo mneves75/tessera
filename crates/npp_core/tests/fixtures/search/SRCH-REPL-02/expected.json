@@ -1,0 +1,54 @@
+{
+  "id": "SRCH-REPL-02",
+  "rule": "SRCH-REPL-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3185-3317 (processReplace), :2972-3179 (processFindNext, FirstIncremental :3036-3061, flags :3063-3077); FindReplaceDlg.h:61-62; boostregex/BoostRegExSearch.cxx:104-111, :144-163, :319-325 (continuation)",
+  "why": "Replace then the next search: the check search allows an empty match at its start, the next one continues the replaced match, so x* replaced at 0 next finds 2..2, not 1..1",
+  "checks": [
+    {
+      "kind": "replace",
+      "text": "ab",
+      "query": "x*",
+      "replacement": "y",
+      "options": {
+        "mode": "regex"
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "steps": [
+        {
+          "outcome": "replaced",
+          "result": "yab",
+          "selection": [
+            2,
+            2
+          ],
+          "caret": 1,
+          "next": "found"
+        },
+        {
+          "outcome": "replaced",
+          "result": "yayb",
+          "selection": [
+            4,
+            4
+          ],
+          "caret": 3,
+          "next": "found"
+        },
+        {
+          "outcome": "replaced",
+          "result": "yayby",
+          "selection": [
+            5,
+            5
+          ],
+          "caret": 5,
+          "next": "not_found"
+        }
+      ]
+    }
+  ]
+}

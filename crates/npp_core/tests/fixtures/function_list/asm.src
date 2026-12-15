@@ -1,0 +1,4 @@
+start:
+    mov ax, 1 ; loop: not a label
+loop1:
+    jmp loop1

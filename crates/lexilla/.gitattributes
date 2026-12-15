@@ -1,0 +1,5 @@
+# Lexilla, Scintilla's lexer headers, upstream's test corpus and the archived shim are vendored
+# byte-identical (SHA256SUMS): the corpus mixes LF and CR LF on purpose, so no end-of-line
+# conversion and no whitespace check applies.
+upstream/** -text -whitespace
+compat/** -text -whitespace

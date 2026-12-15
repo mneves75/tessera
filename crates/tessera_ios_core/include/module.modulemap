@@ -1,0 +1,4 @@
+module TesseraIOSCore {
+    header "tessera_ios_core.h"
+    export *
+}

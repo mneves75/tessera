@@ -1,0 +1,67 @@
+name: AgentNotesIOS
+options:
+  bundleIdPrefix: com.agentnotes
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "26.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    CLANG_ENABLE_OBJC_ARC: YES
+    GCC_WARN_UNINITIALIZED_AUTOS: YES_AGGRESSIVE
+    CLANG_ANALYZER_SECURITY_INSECUREAPI_STRCPY: YES
+    CLANG_ANALYZER_SECURITY_INSECUREAPI_GETPW_GETS: YES
+    CLANG_ANALYZER_SECURITY_INSECUREAPI_MKSTEMP: YES
+    CLANG_ANALYZER_SECURITY_INSECUREAPI_RAND: YES
+    DEAD_CODE_STRIPPING: YES
+    ENABLE_STRICT_OBJC_MSGSEND: YES
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGNING_ALLOWED: NO
+    HEADER_SEARCH_PATHS:
+      - $(SRCROOT)/../../crates/agentnotes_ios_core/include
+targets:
+  AgentNotesIOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: AgentNotesIOS
+        excludes:
+          - AppIcon.icon
+      - path: AgentNotesIOS/AppIcon.icon
+        buildPhase: resources
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        PRODUCT_BUNDLE_IDENTIFIER: com.agentnotes.ios
+        INFOPLIST_FILE: AgentNotesIOS/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_OBJC_BRIDGING_HEADER: AgentNotesIOS/AgentNotesBridgingHeader.h
+        AGENTNOTES_IOS_SIM_LIB_DIR: $(HOME)/Library/Developer/Tessera/cargo-target/aarch64-apple-ios-sim/release
+        AGENTNOTES_IOS_DEVICE_LIB_DIR: $(HOME)/Library/Developer/Tessera/cargo-target/aarch64-apple-ios/release
+        LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]:
+          - $(inherited)
+          - $(AGENTNOTES_IOS_SIM_LIB_DIR)
+        LIBRARY_SEARCH_PATHS[sdk=iphoneos*]:
+          - $(inherited)
+          - $(AGENTNOTES_IOS_DEVICE_LIB_DIR)
+        OTHER_LDFLAGS:
+          - -lagentnotes_ios_core
+          - -lc++
+          - -framework
+          - CoreFoundation
+        ENABLE_TESTABILITY: YES
+  AgentNotesIOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: AgentNotesIOSTests
+    dependencies:
+      - target: AgentNotesIOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.agentnotes.ios.tests
+        GENERATE_INFOPLIST_FILE: YES

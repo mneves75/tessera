@@ -1,0 +1,6 @@
+Function .onInit
+FunctionEnd
+SectionGroup "Tools"
+Section "Core"
+SectionEnd
+SectionGroupEnd

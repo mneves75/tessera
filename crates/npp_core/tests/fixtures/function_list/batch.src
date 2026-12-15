@@ -1,0 +1,8 @@
+@echo off
+:start
+echo go
+REM :hidden
+call :sub-1
+goto :eof
+:sub-1
+echo hi

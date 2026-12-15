@@ -1,0 +1,71 @@
+{
+  "id": "SRCH-EMPTY-07",
+  "rule": "flags table",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3341-3420, :3593-3830; boostregex/BoostRegExSearch.cxx:290-330, :378-396, :444-450; boostregex/boost/regex/v5/perl_matcher_common.hpp:368-402",
+  "why": "^ under Count and Replace All (EMPTYMATCH_NOTAFTERMATCH): the empty last line counts, CR LF is one break; a replacement at the match moves the continuation point past it (BoostRegExSearch.cxx:143-162)",
+  "checks": [
+    {
+      "kind": "count",
+      "text": "ab\ncd\n",
+      "query": "^",
+      "options": {
+        "mode": "regex",
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "count": 3
+    },
+    {
+      "kind": "count",
+      "text": "ab\r\ncd\r\n",
+      "query": "^",
+      "options": {
+        "mode": "regex",
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "count": 3
+    },
+    {
+      "kind": "replace_all",
+      "text": "ab\ncd\n",
+      "query": "^",
+      "replacement": "> ",
+      "options": {
+        "mode": "regex",
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "result": "> ab\n> cd\n> ",
+      "count": 3,
+      "selection_after": null
+    },
+    {
+      "kind": "replace_all",
+      "text": "ab\r\ncd\r\n",
+      "query": "^",
+      "replacement": "> ",
+      "options": {
+        "mode": "regex",
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "result": "> ab\r\n> cd\r\n> ",
+      "count": 3,
+      "selection_after": null
+    }
+  ]
+}

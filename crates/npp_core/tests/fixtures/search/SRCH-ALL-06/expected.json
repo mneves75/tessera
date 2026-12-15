@@ -1,0 +1,28 @@
+{
+  "id": "SRCH-ALL-06",
+  "rule": "SRCH-ALL-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3445-3451; PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3378-3410, :3593-3830",
+  "why": "after Replace All in selection the selection runs from the range start to its end moved by the change",
+  "checks": [
+    {
+      "kind": "replace_all",
+      "text": "a a a",
+      "query": "a",
+      "replacement": "xyz",
+      "options": {
+        "in_selection": true
+      },
+      "selection": [
+        2,
+        5
+      ],
+      "result": "a xyz xyz",
+      "count": 2,
+      "selection_after": [
+        2,
+        9
+      ]
+    }
+  ]
+}

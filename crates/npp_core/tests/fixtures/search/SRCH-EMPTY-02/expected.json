@@ -1,0 +1,57 @@
+{
+  "id": "SRCH-EMPTY-02",
+  "rule": "flags table",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3029-3112; boostregex/BoostRegExSearch.cxx:290-330, :378-396, :444-450; boostregex/boost/regex/v5/perl_matcher_common.hpp:368-402; PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:277-286",
+  "why": "^ under Find Next in a CRLF file: never between CR and LF",
+  "checks": [
+    {
+      "kind": "find_next",
+      "text": "ab\r\ncd",
+      "query": "^",
+      "options": {
+        "mode": "regex",
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "steps": [
+        {
+          "target": [
+            0,
+            0
+          ],
+          "selection": [
+            0,
+            0
+          ],
+          "status": "found"
+        },
+        {
+          "target": [
+            4,
+            4
+          ],
+          "selection": [
+            4,
+            4
+          ],
+          "status": "found"
+        },
+        {
+          "target": [
+            0,
+            0
+          ],
+          "selection": [
+            0,
+            0
+          ],
+          "status": "end_reached"
+        }
+      ]
+    }
+  ]
+}

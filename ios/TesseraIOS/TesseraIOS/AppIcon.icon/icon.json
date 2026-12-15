@@ -1,0 +1,89 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.06275,0.34902,0.29412,1.00000",
+      "srgb:0.02353,0.14510,0.13725,1.00000"
+    ],
+    "orientation": {
+      "start": { "x": 0.5, "y": 0.0 },
+      "stop": { "x": 0.5, "y": 1.0 }
+    }
+  },
+  "fill-specializations": [
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.03922,0.19608,0.16863,1.00000",
+          "srgb:0.01569,0.08235,0.07843,1.00000"
+        ],
+        "orientation": {
+          "start": { "x": 0.5, "y": 0.0 },
+          "stop": { "x": 0.5, "y": 1.0 }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "tessera-mark",
+      "layers": [
+        {
+          "image-name": "tessera-mark.svg",
+          "name": "tessera-mark",
+          "glass": true
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.52
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.14
+      }
+    },
+    {
+      "name": "editor-lines",
+      "layers": [
+        {
+          "image-name": "editor-lines.svg",
+          "name": "editor-lines",
+          "glass": true
+        }
+      ],
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.42
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.22
+      }
+    },
+    {
+      "name": "mosaic-tiles",
+      "layers": [
+        {
+          "image-name": "mosaic-tiles.svg",
+          "name": "mosaic-tiles",
+          "glass": true
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.35
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.48
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

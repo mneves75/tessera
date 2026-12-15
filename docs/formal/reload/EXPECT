@@ -1,0 +1,7 @@
+# cfg spec expected-exit
+Reload.cfg Reload.tla 0
+ReloadAsShipped.cfg Reload.tla 12
+ReloadAsShippedLoss.cfg Reload.tla 12
+MutNoVersionGuard.cfg Reload.tla 12
+MutNoTwinScope.cfg Reload.tla 12
+MutNoRefusal.cfg Reload.tla 12

@@ -1,0 +1,199 @@
+# tools/gen_lexer_goldens.py from the archived extract; do not edit
+[light]
+== gdscript gdscript
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER gdscript
+STYLE 0	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 1	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 2	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 3	fore=408000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 4	fore=808080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 5	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 6	fore=0080FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 7	fore=0080FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 8	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 9	fore=FF8000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 10	fore=800000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 11	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 12	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 13	fore=880088	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 14	fore=0080FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 15	fore=808080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 16	fore=004000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 128	fore=000000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 129	fore=000000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 130	fore=000000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 131	fore=000000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 132	fore=000000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 133	fore=000000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 134	fore=000000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 135	fore=000000	back=80FFFF	bold=1	italic=0	underline=0
+SETKEYWORDS 0 180 6e4eba92258ae902
+SETKEYWORDS 1 12509 3899cf623f9d25f3
+ALLOCATESUBSTYLES 11 8 -> 128
+SETIDENTIFIERS 128 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 129 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 130 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 131 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 132 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 133 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 134 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 135 1 36a9e7f1c95b82ff
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+SETPROPERTY lexer.gdscript.keywords2.no.sub.identifiers	1
+SETPROPERTY lexer.gdscript.whinge.level	1
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 2 0
+[dark]
+== gdscript gdscript
+STYLE 32	fore=CCDCDC	back=3F3F3F	font=Consolas	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 8388863
+INDICSETFORE 29 3508789
+INDICSETFORE 28 10469315
+INDICSETFORE 27 50886
+INDICSETFORE 26 7311992
+INDICSETFORE 25 9482376
+INDICSETFORE 24 9697528
+INDICSETFORE 23 9866481
+INDICSETFORE 22 4227136
+INDICSETFORE 21 15830166
+SETMARGINWIDTHN 3 14
+CREATELEXER gdscript
+STYLE 0	fore=FFFFFF	back=2A2A2A	bold=0	italic=0	underline=0
+STYLE 1	fore=808080	back=2A2A2A	bold=0	italic=0	underline=0
+STYLE 2	fore=C08000	back=2A2A2A	bold=0	italic=0	underline=0
+STYLE 3	fore=80FF80	back=2A2A2A	bold=0	italic=0	underline=0
+STYLE 4	fore=80FF80	back=2A2A2A	bold=0	italic=0	underline=0
+STYLE 5	fore=8080FF	back=2A2A2A	bold=1	italic=0	underline=0
+STYLE 6	fore=80FFFF	back=2A2A2A	bold=0	italic=0	underline=0
+STYLE 7	fore=80FFFF	back=2A2A2A	bold=0	italic=0	underline=0
+STYLE 8	fore=FFFF80	back=2A2A2A	bold=1	italic=0	underline=0
+STYLE 9	fore=FF80FF	back=2A2A2A	bold=0	italic=0	underline=0
+STYLE 10	fore=B6B6CB	back=2A2A2A	bold=1	italic=0	underline=0
+STYLE 11	fore=FFFFFF	back=2A2A2A	bold=0	italic=0	underline=0
+STYLE 12	fore=008000	back=2A2A2A	bold=0	italic=0	underline=0
+STYLE 13	fore=C080FF	back=2A2A2A	bold=1	italic=0	underline=0
+STYLE 14	fore=C080FF	back=2A2A2A	bold=0	italic=0	underline=0
+STYLE 15	fore=80FFFF	back=2A2A2A	bold=0	italic=2	underline=0
+STYLE 16	fore=408000	back=2A2A2A	bold=1	italic=0	underline=0
+STYLE 128	fore=8080FF	back=2A2A2A	bold=1	italic=0	underline=0
+STYLE 129	fore=8080FF	back=2A2A2A	bold=1	italic=0	underline=0
+STYLE 130	fore=8080FF	back=2A2A2A	bold=1	italic=0	underline=0
+STYLE 131	fore=8080FF	back=2A2A2A	bold=1	italic=0	underline=0
+STYLE 132	fore=8080FF	back=2A2A2A	bold=1	italic=0	underline=0
+STYLE 133	fore=8080FF	back=2A2A2A	bold=1	italic=0	underline=0
+STYLE 134	fore=8080FF	back=2A2A2A	bold=1	italic=0	underline=0
+STYLE 135	fore=8080FF	back=2A2A2A	bold=1	italic=0	underline=0
+SETKEYWORDS 0 180 6e4eba92258ae902
+SETKEYWORDS 1 12509 3899cf623f9d25f3
+ALLOCATESUBSTYLES 11 8 -> 128
+SETIDENTIFIERS 128 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 129 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 130 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 131 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 132 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 133 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 134 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 135 1 36a9e7f1c95b82ff
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+SETPROPERTY lexer.gdscript.keywords2.no.sub.identifiers	1
+SETPROPERTY lexer.gdscript.whinge.level	1
+STYLE 37	fore=5F5F4F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 34	fore=F9F9F0	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 35	fore=9F9FF0	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 33	fore=8A8A8A	back=0C0C0C	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 2 0
+[own]
+== gdscript gdscript
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER gdscript
+STYLE 0	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 1	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 2	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 3	fore=408000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 4	fore=808080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 5	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 6	fore=0080FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 7	fore=0080FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 8	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 9	fore=FF8000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 10	fore=800000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 11	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 12	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 13	fore=880088	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 14	fore=0080FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 15	fore=808080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 16	fore=004000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 128	fore=000000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 129	fore=000000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 130	fore=000000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 131	fore=000000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 132	fore=000000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 133	fore=000000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 134	fore=000000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 135	fore=000000	back=80FFFF	bold=1	italic=0	underline=0
+SETKEYWORDS 0 187 007ae42a67806c1d
+SETKEYWORDS 1 12516 fda09ae7873e9299
+ALLOCATESUBSTYLES 11 8 -> 128
+SETIDENTIFIERS 128 8 7d43ccb6ea6d9d71
+SETIDENTIFIERS 129 8 bc7effc234d66e6a
+SETIDENTIFIERS 130 8 7241591af1f45208
+SETIDENTIFIERS 131 8 3427359eb43a113e
+SETIDENTIFIERS 132 8 535684c2003493fb
+SETIDENTIFIERS 133 8 f9ae4b328b061245
+SETIDENTIFIERS 134 8 6bc2eaa6c43776f8
+SETIDENTIFIERS 135 8 7cca8fcc5ec0a8e1
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+SETPROPERTY lexer.gdscript.keywords2.no.sub.identifiers	1
+SETPROPERTY lexer.gdscript.whinge.level	1
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 2 0

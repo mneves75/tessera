@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="mintAccent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#6EE7B7"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <linearGradient id="codeLine" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ECFDF5" stop-opacity="0.82"/>
+      <stop offset="100%" stop-color="#A7F3D0" stop-opacity="0.54"/>
+    </linearGradient>
+  </defs>
+  <!-- Left-pane syntax strokes, completely clear of the centered T stem (x=442..582) -->
+  <rect x="206" y="594" width="124" height="24" rx="12" fill="url(#mintAccent)"/>
+  <rect x="206" y="652" width="188" height="24" rx="12" fill="url(#codeLine)"/>
+  <rect x="236" y="710" width="146" height="24" rx="12" fill="url(#codeLine)"/>
+  <rect x="206" y="768" width="112" height="24" rx="12" fill="url(#mintAccent)"/>
+
+  <!-- Right-pane syntax strokes + crisp inline editor caret -->
+  <rect x="630" y="594" width="154" height="24" rx="12" fill="url(#mintAccent)"/>
+  <rect x="630" y="652" width="188" height="24" rx="12" fill="url(#codeLine)"/>
+  <rect x="660" y="710" width="104" height="24" rx="12" fill="url(#codeLine)"/>
+  <rect x="780" y="698" width="20" height="48" rx="10" fill="url(#mintAccent)"/>
+  <rect x="630" y="768" width="144" height="24" rx="12" fill="url(#codeLine)"/>
+</svg>

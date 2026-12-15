@@ -1,0 +1,226 @@
+# tools/gen_lexer_goldens.py from the archived extract; do not edit
+[light]
+== errorlist errorlist
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER errorlist
+STYLE 0	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 1	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 2	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 3	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 4	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 5	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 6	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 7	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 8	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 9	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 10	fore=8000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 11	fore=0EA113	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 12	fore=0000CC	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 13	fore=DD963A	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 14	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 15	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 16	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 17	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 18	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 19	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 20	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 21	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 22	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 23	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 24	fore=78FFFF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 25	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 26	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 40	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 41	fore=0000CD	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 42	fore=00CD00	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 43	fore=0055AA	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 44	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 45	fore=CD00CD	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 46	fore=888800	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 47	fore=E5E5E5	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 48	fore=7F7F7F	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 49	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 50	fore=00FC00	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 51	fore=00CCCC	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 52	fore=FF783B	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 53	fore=FF00FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 54	fore=CDCD00	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 55	fore=FFFFFF	back=FFFFFF	bold=0	italic=0	underline=0
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+STYLESETVISIBLE 23 1
+STYLESETVISIBLE 24 1
+SETPROPERTY lexer.errorlist.value.separate	0
+SETPROPERTY lexer.errorlist.escape.sequences	1
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
+[dark]
+== errorlist errorlist
+STYLE 32	fore=CCDCDC	back=3F3F3F	font=Consolas	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 8388863
+INDICSETFORE 29 3508789
+INDICSETFORE 28 10469315
+INDICSETFORE 27 50886
+INDICSETFORE 26 7311992
+INDICSETFORE 25 9482376
+INDICSETFORE 24 9697528
+INDICSETFORE 23 9866481
+INDICSETFORE 22 4227136
+INDICSETFORE 21 15830166
+SETMARGINWIDTHN 3 14
+CREATELEXER errorlist
+STYLE 0	fore=CCDCDC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 1	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 2	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 3	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 4	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 5	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 6	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 7	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 8	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 9	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 10	fore=8000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 11	fore=0EA113	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 12	fore=0000CC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 13	fore=DD963A	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 14	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 15	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 16	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 17	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 18	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 19	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 20	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 21	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 22	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 23	fore=C0C0C0	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 24	fore=78FFFF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 25	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 26	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 40	fore=000000	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 41	fore=0000CD	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 42	fore=00CD00	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 43	fore=0055AA	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 44	fore=FF0000	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 45	fore=CD00CD	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 46	fore=888800	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 47	fore=E5E5E5	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 48	fore=7F7F7F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 49	fore=0000FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 50	fore=00FC00	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 51	fore=00CCCC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 52	fore=FF783B	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 53	fore=FF00FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 54	fore=CDCD00	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 55	fore=FFFFFF	back=3F3F3F	bold=0	italic=0	underline=0
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+STYLESETVISIBLE 23 1
+STYLESETVISIBLE 24 1
+SETPROPERTY lexer.errorlist.value.separate	0
+SETPROPERTY lexer.errorlist.escape.sequences	1
+STYLE 37	fore=5F5F4F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 34	fore=F9F9F0	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 35	fore=9F9FF0	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 33	fore=8A8A8A	back=0C0C0C	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
+[own]
+== errorlist errorlist
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER errorlist
+STYLE 0	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 1	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 2	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 3	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 4	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 5	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 6	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 7	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 8	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 9	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 10	fore=8000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 11	fore=0EA113	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 12	fore=0000CC	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 13	fore=DD963A	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 14	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 15	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 16	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 17	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 18	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 19	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 20	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 21	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 22	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 23	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 24	fore=78FFFF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 25	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 26	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 40	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 41	fore=0000CD	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 42	fore=00CD00	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 43	fore=0055AA	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 44	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 45	fore=CD00CD	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 46	fore=888800	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 47	fore=E5E5E5	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 48	fore=7F7F7F	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 49	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 50	fore=00FC00	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 51	fore=00CCCC	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 52	fore=FF783B	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 53	fore=FF00FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 54	fore=CDCD00	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 55	fore=FFFFFF	back=FFFFFF	bold=0	italic=0	underline=0
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+STYLESETVISIBLE 23 1
+STYLESETVISIBLE 24 1
+SETPROPERTY lexer.errorlist.value.separate	0
+SETPROPERTY lexer.errorlist.escape.sequences	1
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0

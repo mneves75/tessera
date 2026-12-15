@@ -1,0 +1,80 @@
+diff --git a/src/components/tab.rs b/src/components/tab.rs
+--- a/src/components/tab.rs
++++ b/src/components/tab.rs
+@@ -1,6 +1,6 @@
+ use std::cmp::Ordering;
+ 
+-use gpui::{AnyElement, IntoElement, Stateful};
++use gpui::{AnyElement, Hsla, IntoElement, Stateful};
+ use smallvec::SmallVec;
+ 
+ use crate::prelude::*;
+@@ -38,7 +38,13 @@
+     start_slot: Option<AnyElement>,
+     end_slot: Option<AnyElement>,
+     children: SmallVec<[AnyElement; 2]>,
+-}
++    tint: (Option<Hsla>, Option<Hsla>),
++}
++
++/// Tessera: tabs and their bar are drawn taller (Notepad++'s `TabBar reduce` off).
++pub struct LargeTabs;
++
++impl gpui::Global for LargeTabs {}
+ 
+ impl Tab {
+     pub fn new(id: impl Into<ElementId>) -> Self {
+@@ -53,7 +59,14 @@
+             start_slot: None,
+             end_slot: None,
+             children: SmallVec::new(),
++            tint: (None, None),
+         }
++    }
++
++    /// Tessera: the background in place of the theme's, and a bar along the top edge.
++    pub fn tint(mut self, background: Option<Hsla>, top_bar: Option<Hsla>) -> Self {
++        self.tint = (background, top_bar);
++        self
+     }
+ 
+     pub fn position(mut self, position: TabPosition) -> Self {
+@@ -77,11 +90,18 @@
+     }
+ 
+     pub fn content_height(cx: &App) -> Pixels {
+-        DynamicSpacing::Base32.px(cx) - px(1.)
+-    }
+-
++        Tab::container_height(cx) - px(1.)
++    }
++
++    /// Tessera: with [`LargeTabs`] set, taller in Notepad++'s proportion (`g_TabHeightLarge`
++    /// 25 over `g_TabHeight` 22).
+     pub fn container_height(cx: &App) -> Pixels {
+-        DynamicSpacing::Base32.px(cx)
++        let height = DynamicSpacing::Base32.px(cx);
++        if cx.has_global::<LargeTabs>() {
++            (height * 25. / 22.).round()
++        } else {
++            height
++        }
+     }
+ }
+ 
+@@ -141,9 +161,14 @@
+             }
+         };
+ 
++        let (tint, top_bar) = self.tint;
+         self.div
+             .h(Tab::container_height(cx))
+-            .bg(tab_bg)
++            .bg(tint.unwrap_or(tab_bg))
++            .when_some(top_bar, |this, bar| {
++                this.relative()
++                    .child(div().absolute().top_0().left_0().right_0().h(px(3.)).bg(bar))
++            })
+             .border_color(cx.theme().colors().border)
+             .map(|this| match self.position {
+                 TabPosition::First => {

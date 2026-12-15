@@ -1,0 +1,5 @@
+100 PRINT "X"
+MAIN.LOOP: X = 1
+* LABEL: not
+GOSUB 100
+STOP

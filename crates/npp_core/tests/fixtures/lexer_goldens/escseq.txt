@@ -1,0 +1,586 @@
+# tools/gen_lexer_goldens.py from the archived extract; do not edit
+[light]
+== escseq escseq
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER escseq
+STYLE 0	bold=0	italic=0	underline=0
+STYLE 1	fore=000000	bold=0	italic=0	underline=0
+STYLE 2	fore=0000CD	bold=0	italic=0	underline=0
+STYLE 3	fore=00CD00	bold=0	italic=0	underline=0
+STYLE 4	fore=0055AA	bold=0	italic=0	underline=0
+STYLE 5	fore=FF0000	bold=0	italic=0	underline=0
+STYLE 6	fore=CD00CD	bold=0	italic=0	underline=0
+STYLE 7	fore=888800	bold=0	italic=0	underline=0
+STYLE 8	fore=E5E5E5	bold=0	italic=0	underline=0
+STYLE 9	back=000000	bold=0	italic=0	underline=0
+STYLE 10	fore=000000	back=000000	bold=0	italic=0	underline=0
+STYLE 11	fore=0000CD	back=000000	bold=0	italic=0	underline=0
+STYLE 12	fore=00CD00	back=000000	bold=0	italic=0	underline=0
+STYLE 13	fore=0055AA	back=000000	bold=0	italic=0	underline=0
+STYLE 14	fore=FF0000	back=000000	bold=0	italic=0	underline=0
+STYLE 15	fore=CD00CD	back=000000	bold=0	italic=0	underline=0
+STYLE 16	fore=888800	back=000000	bold=0	italic=0	underline=0
+STYLE 17	fore=E5E5E5	back=000000	bold=0	italic=0	underline=0
+STYLE 18	back=0000CD	bold=0	italic=0	underline=0
+STYLE 19	fore=000000	back=0000CD	bold=0	italic=0	underline=0
+STYLE 20	fore=0000CD	back=0000CD	bold=0	italic=0	underline=0
+STYLE 21	fore=00CD00	back=0000CD	bold=0	italic=0	underline=0
+STYLE 22	fore=0055AA	back=0000CD	bold=0	italic=0	underline=0
+STYLE 23	fore=FF0000	back=0000CD	bold=0	italic=0	underline=0
+STYLE 24	fore=CD00CD	back=0000CD	bold=0	italic=0	underline=0
+STYLE 25	fore=888800	back=0000CD	bold=0	italic=0	underline=0
+STYLE 26	fore=E5E5E5	back=0000CD	bold=0	italic=0	underline=0
+STYLE 27	back=00CD00	bold=0	italic=0	underline=0
+STYLE 28	fore=000000	back=00CD00	bold=0	italic=0	underline=0
+STYLE 29	fore=0000CD	back=00CD00	bold=0	italic=0	underline=0
+STYLE 30	fore=00CD00	back=00CD00	bold=0	italic=0	underline=0
+STYLE 40	fore=0055AA	back=00CD00	bold=0	italic=0	underline=0
+STYLE 41	fore=FF0000	back=00CD00	bold=0	italic=0	underline=0
+STYLE 42	fore=CD00CD	back=00CD00	bold=0	italic=0	underline=0
+STYLE 43	fore=888800	back=00CD00	bold=0	italic=0	underline=0
+STYLE 44	fore=E5E5E5	back=00CD00	bold=0	italic=0	underline=0
+STYLE 45	back=0055AA	bold=0	italic=0	underline=0
+STYLE 46	fore=000000	back=0055AA	bold=0	italic=0	underline=0
+STYLE 47	fore=0000CD	back=0055AA	bold=0	italic=0	underline=0
+STYLE 48	fore=00CD00	back=0055AA	bold=0	italic=0	underline=0
+STYLE 49	fore=0055AA	back=0055AA	bold=0	italic=0	underline=0
+STYLE 50	fore=FF0000	back=0055AA	bold=0	italic=0	underline=0
+STYLE 51	fore=CD00CD	back=0055AA	bold=0	italic=0	underline=0
+STYLE 52	fore=888800	back=0055AA	bold=0	italic=0	underline=0
+STYLE 53	fore=E5E5E5	back=0055AA	bold=0	italic=0	underline=0
+STYLE 54	back=FF0000	bold=0	italic=0	underline=0
+STYLE 55	fore=000000	back=FF0000	bold=0	italic=0	underline=0
+STYLE 56	fore=0000CD	back=FF0000	bold=0	italic=0	underline=0
+STYLE 57	fore=00CD00	back=FF0000	bold=0	italic=0	underline=0
+STYLE 58	fore=0055AA	back=FF0000	bold=0	italic=0	underline=0
+STYLE 59	fore=FF0000	back=FF0000	bold=0	italic=0	underline=0
+STYLE 60	fore=CD00CD	back=FF0000	bold=0	italic=0	underline=0
+STYLE 61	fore=888800	back=FF0000	bold=0	italic=0	underline=0
+STYLE 62	fore=E5E5E5	back=FF0000	bold=0	italic=0	underline=0
+STYLE 63	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 64	fore=000000	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 65	fore=0000CD	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 66	fore=00CD00	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 67	fore=0055AA	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 68	fore=FF0000	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 69	fore=CD00CD	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 70	fore=888800	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 71	fore=E5E5E5	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 72	back=888800	bold=0	italic=0	underline=0
+STYLE 73	fore=000000	back=888800	bold=0	italic=0	underline=0
+STYLE 74	fore=0000CD	back=888800	bold=0	italic=0	underline=0
+STYLE 75	fore=00CD00	back=888800	bold=0	italic=0	underline=0
+STYLE 76	fore=0055AA	back=888800	bold=0	italic=0	underline=0
+STYLE 77	fore=FF0000	back=888800	bold=0	italic=0	underline=0
+STYLE 78	fore=CD00CD	back=888800	bold=0	italic=0	underline=0
+STYLE 79	fore=888800	back=888800	bold=0	italic=0	underline=0
+STYLE 80	fore=E5E5E5	back=888800	bold=0	italic=0	underline=0
+STYLE 81	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 82	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 83	fore=0000CD	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 84	fore=00CD00	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 85	fore=0055AA	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 86	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 87	fore=CD00CD	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 88	fore=888800	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 89	fore=E5E5E5	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 90	bold=1	italic=0	underline=0
+STYLE 91	fore=000000	bold=1	italic=0	underline=0
+STYLE 92	fore=0000CD	bold=1	italic=0	underline=0
+STYLE 93	fore=00CD00	bold=1	italic=0	underline=0
+STYLE 94	fore=0055AA	bold=1	italic=0	underline=0
+STYLE 95	fore=FF0000	bold=1	italic=0	underline=0
+STYLE 96	fore=CD00CD	bold=1	italic=0	underline=0
+STYLE 97	fore=888800	bold=1	italic=0	underline=0
+STYLE 98	fore=E5E5E5	bold=1	italic=0	underline=0
+STYLE 99	back=000000	bold=1	italic=0	underline=0
+STYLE 100	fore=000000	back=000000	bold=1	italic=0	underline=0
+STYLE 101	fore=0000CD	back=000000	bold=1	italic=0	underline=0
+STYLE 102	fore=00CD00	back=000000	bold=1	italic=0	underline=0
+STYLE 103	fore=0055AA	back=000000	bold=1	italic=0	underline=0
+STYLE 104	fore=FF0000	back=000000	bold=1	italic=0	underline=0
+STYLE 105	fore=CD00CD	back=000000	bold=1	italic=0	underline=0
+STYLE 106	fore=888800	back=000000	bold=1	italic=0	underline=0
+STYLE 107	fore=E5E5E5	back=000000	bold=1	italic=0	underline=0
+STYLE 108	back=0000CD	bold=1	italic=0	underline=0
+STYLE 109	fore=000000	back=0000CD	bold=1	italic=0	underline=0
+STYLE 110	fore=0000CD	back=0000CD	bold=1	italic=0	underline=0
+STYLE 111	fore=00CD00	back=0000CD	bold=1	italic=0	underline=0
+STYLE 112	fore=0055AA	back=0000CD	bold=1	italic=0	underline=0
+STYLE 113	fore=FF0000	back=0000CD	bold=1	italic=0	underline=0
+STYLE 114	fore=CD00CD	back=0000CD	bold=1	italic=0	underline=0
+STYLE 115	fore=888800	back=0000CD	bold=1	italic=0	underline=0
+STYLE 116	fore=E5E5E5	back=0000CD	bold=1	italic=0	underline=0
+STYLE 117	back=00CD00	bold=1	italic=0	underline=0
+STYLE 118	fore=000000	back=00CD00	bold=1	italic=0	underline=0
+STYLE 119	fore=0000CD	back=00CD00	bold=1	italic=0	underline=0
+STYLE 120	fore=00CD00	back=00CD00	bold=1	italic=0	underline=0
+STYLE 121	fore=0055AA	back=00CD00	bold=1	italic=0	underline=0
+STYLE 122	fore=FF0000	back=00CD00	bold=1	italic=0	underline=0
+STYLE 123	fore=CD00CD	back=00CD00	bold=1	italic=0	underline=0
+STYLE 124	fore=888800	back=00CD00	bold=1	italic=0	underline=0
+STYLE 125	fore=E5E5E5	back=00CD00	bold=1	italic=0	underline=0
+STYLE 126	back=0055AA	bold=1	italic=0	underline=0
+STYLE 127	fore=000000	back=0055AA	bold=1	italic=0	underline=0
+STYLE 128	fore=0000CD	back=0055AA	bold=1	italic=0	underline=0
+STYLE 129	fore=00CD00	back=0055AA	bold=1	italic=0	underline=0
+STYLE 130	fore=0055AA	back=0055AA	bold=1	italic=0	underline=0
+STYLE 131	fore=FF0000	back=0055AA	bold=1	italic=0	underline=0
+STYLE 132	fore=CD00CD	back=0055AA	bold=1	italic=0	underline=0
+STYLE 133	fore=888800	back=0055AA	bold=1	italic=0	underline=0
+STYLE 134	fore=E5E5E5	back=0055AA	bold=1	italic=0	underline=0
+STYLE 135	back=FF0000	bold=1	italic=0	underline=0
+STYLE 136	fore=000000	back=FF0000	bold=1	italic=0	underline=0
+STYLE 137	fore=0000CD	back=FF0000	bold=1	italic=0	underline=0
+STYLE 138	fore=00CD00	back=FF0000	bold=1	italic=0	underline=0
+STYLE 139	fore=0055AA	back=FF0000	bold=1	italic=0	underline=0
+STYLE 140	fore=FF0000	back=FF0000	bold=1	italic=0	underline=0
+STYLE 141	fore=CD00CD	back=FF0000	bold=1	italic=0	underline=0
+STYLE 142	fore=888800	back=FF0000	bold=1	italic=0	underline=0
+STYLE 143	fore=E5E5E5	back=FF0000	bold=1	italic=0	underline=0
+STYLE 144	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 145	fore=000000	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 146	fore=0000CD	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 147	fore=00CD00	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 148	fore=0055AA	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 149	fore=FF0000	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 150	fore=CD00CD	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 151	fore=888800	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 152	fore=E5E5E5	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 153	back=888800	bold=1	italic=0	underline=0
+STYLE 154	fore=000000	back=888800	bold=1	italic=0	underline=0
+STYLE 155	fore=0000CD	back=888800	bold=1	italic=0	underline=0
+STYLE 156	fore=00CD00	back=888800	bold=1	italic=0	underline=0
+STYLE 157	fore=0055AA	back=888800	bold=1	italic=0	underline=0
+STYLE 158	fore=FF0000	back=888800	bold=1	italic=0	underline=0
+STYLE 159	fore=CD00CD	back=888800	bold=1	italic=0	underline=0
+STYLE 160	fore=888800	back=888800	bold=1	italic=0	underline=0
+STYLE 161	fore=E5E5E5	back=888800	bold=1	italic=0	underline=0
+STYLE 162	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 163	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 164	fore=0000CD	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 165	fore=00CD00	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 166	fore=0055AA	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 167	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 168	fore=CD00CD	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 169	fore=888800	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 170	fore=E5E5E5	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 171	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 172	fore=78FFFF	back=FFFFFF	bold=0	italic=0	underline=0
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+STYLESETVISIBLE 171 1
+STYLESETVISIBLE 172 1
+SETPROPERTY lexer.escseq.colour.text	1
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
+[dark]
+== escseq escseq
+STYLE 32	fore=CCDCDC	back=3F3F3F	font=Consolas	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 8388863
+INDICSETFORE 29 3508789
+INDICSETFORE 28 10469315
+INDICSETFORE 27 50886
+INDICSETFORE 26 7311992
+INDICSETFORE 25 9482376
+INDICSETFORE 24 9697528
+INDICSETFORE 23 9866481
+INDICSETFORE 22 4227136
+INDICSETFORE 21 15830166
+SETMARGINWIDTHN 3 14
+CREATELEXER escseq
+STYLE 0	bold=0	italic=0	underline=0
+STYLE 1	fore=000000	bold=0	italic=0	underline=0
+STYLE 2	fore=0000CD	bold=0	italic=0	underline=0
+STYLE 3	fore=00CD00	bold=0	italic=0	underline=0
+STYLE 4	fore=0055AA	bold=0	italic=0	underline=0
+STYLE 5	fore=FF0000	bold=0	italic=0	underline=0
+STYLE 6	fore=CD00CD	bold=0	italic=0	underline=0
+STYLE 7	fore=888800	bold=0	italic=0	underline=0
+STYLE 8	fore=E5E5E5	bold=0	italic=0	underline=0
+STYLE 9	back=000000	bold=0	italic=0	underline=0
+STYLE 10	fore=000000	back=000000	bold=0	italic=0	underline=0
+STYLE 11	fore=0000CD	back=000000	bold=0	italic=0	underline=0
+STYLE 12	fore=00CD00	back=000000	bold=0	italic=0	underline=0
+STYLE 13	fore=0055AA	back=000000	bold=0	italic=0	underline=0
+STYLE 14	fore=FF0000	back=000000	bold=0	italic=0	underline=0
+STYLE 15	fore=CD00CD	back=000000	bold=0	italic=0	underline=0
+STYLE 16	fore=888800	back=000000	bold=0	italic=0	underline=0
+STYLE 17	fore=E5E5E5	back=000000	bold=0	italic=0	underline=0
+STYLE 18	back=0000CD	bold=0	italic=0	underline=0
+STYLE 19	fore=000000	back=0000CD	bold=0	italic=0	underline=0
+STYLE 20	fore=0000CD	back=0000CD	bold=0	italic=0	underline=0
+STYLE 21	fore=00CD00	back=0000CD	bold=0	italic=0	underline=0
+STYLE 22	fore=0055AA	back=0000CD	bold=0	italic=0	underline=0
+STYLE 23	fore=FF0000	back=0000CD	bold=0	italic=0	underline=0
+STYLE 24	fore=CD00CD	back=0000CD	bold=0	italic=0	underline=0
+STYLE 25	fore=888800	back=0000CD	bold=0	italic=0	underline=0
+STYLE 26	fore=E5E5E5	back=0000CD	bold=0	italic=0	underline=0
+STYLE 27	back=00CD00	bold=0	italic=0	underline=0
+STYLE 28	fore=000000	back=00CD00	bold=0	italic=0	underline=0
+STYLE 29	fore=0000CD	back=00CD00	bold=0	italic=0	underline=0
+STYLE 30	fore=00CD00	back=00CD00	bold=0	italic=0	underline=0
+STYLE 40	fore=0055AA	back=00CD00	bold=0	italic=0	underline=0
+STYLE 41	fore=FF0000	back=00CD00	bold=0	italic=0	underline=0
+STYLE 42	fore=CD00CD	back=00CD00	bold=0	italic=0	underline=0
+STYLE 43	fore=888800	back=00CD00	bold=0	italic=0	underline=0
+STYLE 44	fore=E5E5E5	back=00CD00	bold=0	italic=0	underline=0
+STYLE 45	back=0055AA	bold=0	italic=0	underline=0
+STYLE 46	fore=000000	back=0055AA	bold=0	italic=0	underline=0
+STYLE 47	fore=0000CD	back=0055AA	bold=0	italic=0	underline=0
+STYLE 48	fore=00CD00	back=0055AA	bold=0	italic=0	underline=0
+STYLE 49	fore=0055AA	back=0055AA	bold=0	italic=0	underline=0
+STYLE 50	fore=FF0000	back=0055AA	bold=0	italic=0	underline=0
+STYLE 51	fore=CD00CD	back=0055AA	bold=0	italic=0	underline=0
+STYLE 52	fore=888800	back=0055AA	bold=0	italic=0	underline=0
+STYLE 53	fore=E5E5E5	back=0055AA	bold=0	italic=0	underline=0
+STYLE 54	back=FF0000	bold=0	italic=0	underline=0
+STYLE 55	fore=000000	back=FF0000	bold=0	italic=0	underline=0
+STYLE 56	fore=0000CD	back=FF0000	bold=0	italic=0	underline=0
+STYLE 57	fore=00CD00	back=FF0000	bold=0	italic=0	underline=0
+STYLE 58	fore=0055AA	back=FF0000	bold=0	italic=0	underline=0
+STYLE 59	fore=FF0000	back=FF0000	bold=0	italic=0	underline=0
+STYLE 60	fore=CD00CD	back=FF0000	bold=0	italic=0	underline=0
+STYLE 61	fore=888800	back=FF0000	bold=0	italic=0	underline=0
+STYLE 62	fore=E5E5E5	back=FF0000	bold=0	italic=0	underline=0
+STYLE 63	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 64	fore=000000	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 65	fore=0000CD	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 66	fore=00CD00	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 67	fore=0055AA	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 68	fore=FF0000	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 69	fore=CD00CD	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 70	fore=888800	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 71	fore=E5E5E5	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 72	back=888800	bold=0	italic=0	underline=0
+STYLE 73	fore=000000	back=888800	bold=0	italic=0	underline=0
+STYLE 74	fore=0000CD	back=888800	bold=0	italic=0	underline=0
+STYLE 75	fore=00CD00	back=888800	bold=0	italic=0	underline=0
+STYLE 76	fore=0055AA	back=888800	bold=0	italic=0	underline=0
+STYLE 77	fore=FF0000	back=888800	bold=0	italic=0	underline=0
+STYLE 78	fore=CD00CD	back=888800	bold=0	italic=0	underline=0
+STYLE 79	fore=888800	back=888800	bold=0	italic=0	underline=0
+STYLE 80	fore=E5E5E5	back=888800	bold=0	italic=0	underline=0
+STYLE 81	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 82	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 83	fore=0000CD	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 84	fore=00CD00	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 85	fore=0055AA	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 86	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 87	fore=CD00CD	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 88	fore=888800	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 89	fore=E5E5E5	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 90	bold=1	italic=0	underline=0
+STYLE 91	fore=000000	bold=1	italic=0	underline=0
+STYLE 92	fore=0000CD	bold=1	italic=0	underline=0
+STYLE 93	fore=00CD00	bold=1	italic=0	underline=0
+STYLE 94	fore=0055AA	bold=1	italic=0	underline=0
+STYLE 95	fore=FF0000	bold=1	italic=0	underline=0
+STYLE 96	fore=CD00CD	bold=1	italic=0	underline=0
+STYLE 97	fore=888800	bold=1	italic=0	underline=0
+STYLE 98	fore=E5E5E5	bold=1	italic=0	underline=0
+STYLE 99	back=000000	bold=1	italic=0	underline=0
+STYLE 100	fore=000000	back=000000	bold=1	italic=0	underline=0
+STYLE 101	fore=0000CD	back=000000	bold=1	italic=0	underline=0
+STYLE 102	fore=00CD00	back=000000	bold=1	italic=0	underline=0
+STYLE 103	fore=0055AA	back=000000	bold=1	italic=0	underline=0
+STYLE 104	fore=FF0000	back=000000	bold=1	italic=0	underline=0
+STYLE 105	fore=CD00CD	back=000000	bold=1	italic=0	underline=0
+STYLE 106	fore=888800	back=000000	bold=1	italic=0	underline=0
+STYLE 107	fore=E5E5E5	back=000000	bold=1	italic=0	underline=0
+STYLE 108	back=0000CD	bold=1	italic=0	underline=0
+STYLE 109	fore=000000	back=0000CD	bold=1	italic=0	underline=0
+STYLE 110	fore=0000CD	back=0000CD	bold=1	italic=0	underline=0
+STYLE 111	fore=00CD00	back=0000CD	bold=1	italic=0	underline=0
+STYLE 112	fore=0055AA	back=0000CD	bold=1	italic=0	underline=0
+STYLE 113	fore=FF0000	back=0000CD	bold=1	italic=0	underline=0
+STYLE 114	fore=CD00CD	back=0000CD	bold=1	italic=0	underline=0
+STYLE 115	fore=888800	back=0000CD	bold=1	italic=0	underline=0
+STYLE 116	fore=E5E5E5	back=0000CD	bold=1	italic=0	underline=0
+STYLE 117	back=00CD00	bold=1	italic=0	underline=0
+STYLE 118	fore=000000	back=00CD00	bold=1	italic=0	underline=0
+STYLE 119	fore=0000CD	back=00CD00	bold=1	italic=0	underline=0
+STYLE 120	fore=00CD00	back=00CD00	bold=1	italic=0	underline=0
+STYLE 121	fore=0055AA	back=00CD00	bold=1	italic=0	underline=0
+STYLE 122	fore=FF0000	back=00CD00	bold=1	italic=0	underline=0
+STYLE 123	fore=CD00CD	back=00CD00	bold=1	italic=0	underline=0
+STYLE 124	fore=888800	back=00CD00	bold=1	italic=0	underline=0
+STYLE 125	fore=E5E5E5	back=00CD00	bold=1	italic=0	underline=0
+STYLE 126	back=0055AA	bold=1	italic=0	underline=0
+STYLE 127	fore=000000	back=0055AA	bold=1	italic=0	underline=0
+STYLE 128	fore=0000CD	back=0055AA	bold=1	italic=0	underline=0
+STYLE 129	fore=00CD00	back=0055AA	bold=1	italic=0	underline=0
+STYLE 130	fore=0055AA	back=0055AA	bold=1	italic=0	underline=0
+STYLE 131	fore=FF0000	back=0055AA	bold=1	italic=0	underline=0
+STYLE 132	fore=CD00CD	back=0055AA	bold=1	italic=0	underline=0
+STYLE 133	fore=888800	back=0055AA	bold=1	italic=0	underline=0
+STYLE 134	fore=E5E5E5	back=0055AA	bold=1	italic=0	underline=0
+STYLE 135	back=FF0000	bold=1	italic=0	underline=0
+STYLE 136	fore=000000	back=FF0000	bold=1	italic=0	underline=0
+STYLE 137	fore=0000CD	back=FF0000	bold=1	italic=0	underline=0
+STYLE 138	fore=00CD00	back=FF0000	bold=1	italic=0	underline=0
+STYLE 139	fore=0055AA	back=FF0000	bold=1	italic=0	underline=0
+STYLE 140	fore=FF0000	back=FF0000	bold=1	italic=0	underline=0
+STYLE 141	fore=CD00CD	back=FF0000	bold=1	italic=0	underline=0
+STYLE 142	fore=888800	back=FF0000	bold=1	italic=0	underline=0
+STYLE 143	fore=E5E5E5	back=FF0000	bold=1	italic=0	underline=0
+STYLE 144	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 145	fore=000000	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 146	fore=0000CD	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 147	fore=00CD00	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 148	fore=0055AA	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 149	fore=FF0000	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 150	fore=CD00CD	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 151	fore=888800	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 152	fore=E5E5E5	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 153	back=888800	bold=1	italic=0	underline=0
+STYLE 154	fore=000000	back=888800	bold=1	italic=0	underline=0
+STYLE 155	fore=0000CD	back=888800	bold=1	italic=0	underline=0
+STYLE 156	fore=00CD00	back=888800	bold=1	italic=0	underline=0
+STYLE 157	fore=0055AA	back=888800	bold=1	italic=0	underline=0
+STYLE 158	fore=FF0000	back=888800	bold=1	italic=0	underline=0
+STYLE 159	fore=CD00CD	back=888800	bold=1	italic=0	underline=0
+STYLE 160	fore=888800	back=888800	bold=1	italic=0	underline=0
+STYLE 161	fore=E5E5E5	back=888800	bold=1	italic=0	underline=0
+STYLE 162	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 163	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 164	fore=0000CD	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 165	fore=00CD00	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 166	fore=0055AA	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 167	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 168	fore=CD00CD	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 169	fore=888800	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 170	fore=E5E5E5	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 171	fore=C0C0C0	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 172	fore=78FFFF	back=3F3F3F	bold=0	italic=0	underline=0
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+STYLESETVISIBLE 171 1
+STYLESETVISIBLE 172 1
+SETPROPERTY lexer.escseq.colour.text	1
+STYLE 37	fore=5F5F4F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 34	fore=F9F9F0	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 35	fore=9F9FF0	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 33	fore=8A8A8A	back=0C0C0C	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
+[own]
+== escseq escseq
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER escseq
+STYLE 0	bold=0	italic=0	underline=0
+STYLE 1	fore=000000	bold=0	italic=0	underline=0
+STYLE 2	fore=0000CD	bold=0	italic=0	underline=0
+STYLE 3	fore=00CD00	bold=0	italic=0	underline=0
+STYLE 4	fore=0055AA	bold=0	italic=0	underline=0
+STYLE 5	fore=FF0000	bold=0	italic=0	underline=0
+STYLE 6	fore=CD00CD	bold=0	italic=0	underline=0
+STYLE 7	fore=888800	bold=0	italic=0	underline=0
+STYLE 8	fore=E5E5E5	bold=0	italic=0	underline=0
+STYLE 9	back=000000	bold=0	italic=0	underline=0
+STYLE 10	fore=000000	back=000000	bold=0	italic=0	underline=0
+STYLE 11	fore=0000CD	back=000000	bold=0	italic=0	underline=0
+STYLE 12	fore=00CD00	back=000000	bold=0	italic=0	underline=0
+STYLE 13	fore=0055AA	back=000000	bold=0	italic=0	underline=0
+STYLE 14	fore=FF0000	back=000000	bold=0	italic=0	underline=0
+STYLE 15	fore=CD00CD	back=000000	bold=0	italic=0	underline=0
+STYLE 16	fore=888800	back=000000	bold=0	italic=0	underline=0
+STYLE 17	fore=E5E5E5	back=000000	bold=0	italic=0	underline=0
+STYLE 18	back=0000CD	bold=0	italic=0	underline=0
+STYLE 19	fore=000000	back=0000CD	bold=0	italic=0	underline=0
+STYLE 20	fore=0000CD	back=0000CD	bold=0	italic=0	underline=0
+STYLE 21	fore=00CD00	back=0000CD	bold=0	italic=0	underline=0
+STYLE 22	fore=0055AA	back=0000CD	bold=0	italic=0	underline=0
+STYLE 23	fore=FF0000	back=0000CD	bold=0	italic=0	underline=0
+STYLE 24	fore=CD00CD	back=0000CD	bold=0	italic=0	underline=0
+STYLE 25	fore=888800	back=0000CD	bold=0	italic=0	underline=0
+STYLE 26	fore=E5E5E5	back=0000CD	bold=0	italic=0	underline=0
+STYLE 27	back=00CD00	bold=0	italic=0	underline=0
+STYLE 28	fore=000000	back=00CD00	bold=0	italic=0	underline=0
+STYLE 29	fore=0000CD	back=00CD00	bold=0	italic=0	underline=0
+STYLE 30	fore=00CD00	back=00CD00	bold=0	italic=0	underline=0
+STYLE 40	fore=0055AA	back=00CD00	bold=0	italic=0	underline=0
+STYLE 41	fore=FF0000	back=00CD00	bold=0	italic=0	underline=0
+STYLE 42	fore=CD00CD	back=00CD00	bold=0	italic=0	underline=0
+STYLE 43	fore=888800	back=00CD00	bold=0	italic=0	underline=0
+STYLE 44	fore=E5E5E5	back=00CD00	bold=0	italic=0	underline=0
+STYLE 45	back=0055AA	bold=0	italic=0	underline=0
+STYLE 46	fore=000000	back=0055AA	bold=0	italic=0	underline=0
+STYLE 47	fore=0000CD	back=0055AA	bold=0	italic=0	underline=0
+STYLE 48	fore=00CD00	back=0055AA	bold=0	italic=0	underline=0
+STYLE 49	fore=0055AA	back=0055AA	bold=0	italic=0	underline=0
+STYLE 50	fore=FF0000	back=0055AA	bold=0	italic=0	underline=0
+STYLE 51	fore=CD00CD	back=0055AA	bold=0	italic=0	underline=0
+STYLE 52	fore=888800	back=0055AA	bold=0	italic=0	underline=0
+STYLE 53	fore=E5E5E5	back=0055AA	bold=0	italic=0	underline=0
+STYLE 54	back=FF0000	bold=0	italic=0	underline=0
+STYLE 55	fore=000000	back=FF0000	bold=0	italic=0	underline=0
+STYLE 56	fore=0000CD	back=FF0000	bold=0	italic=0	underline=0
+STYLE 57	fore=00CD00	back=FF0000	bold=0	italic=0	underline=0
+STYLE 58	fore=0055AA	back=FF0000	bold=0	italic=0	underline=0
+STYLE 59	fore=FF0000	back=FF0000	bold=0	italic=0	underline=0
+STYLE 60	fore=CD00CD	back=FF0000	bold=0	italic=0	underline=0
+STYLE 61	fore=888800	back=FF0000	bold=0	italic=0	underline=0
+STYLE 62	fore=E5E5E5	back=FF0000	bold=0	italic=0	underline=0
+STYLE 63	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 64	fore=000000	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 65	fore=0000CD	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 66	fore=00CD00	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 67	fore=0055AA	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 68	fore=FF0000	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 69	fore=CD00CD	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 70	fore=888800	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 71	fore=E5E5E5	back=CD00CD	bold=0	italic=0	underline=0
+STYLE 72	back=888800	bold=0	italic=0	underline=0
+STYLE 73	fore=000000	back=888800	bold=0	italic=0	underline=0
+STYLE 74	fore=0000CD	back=888800	bold=0	italic=0	underline=0
+STYLE 75	fore=00CD00	back=888800	bold=0	italic=0	underline=0
+STYLE 76	fore=0055AA	back=888800	bold=0	italic=0	underline=0
+STYLE 77	fore=FF0000	back=888800	bold=0	italic=0	underline=0
+STYLE 78	fore=CD00CD	back=888800	bold=0	italic=0	underline=0
+STYLE 79	fore=888800	back=888800	bold=0	italic=0	underline=0
+STYLE 80	fore=E5E5E5	back=888800	bold=0	italic=0	underline=0
+STYLE 81	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 82	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 83	fore=0000CD	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 84	fore=00CD00	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 85	fore=0055AA	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 86	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 87	fore=CD00CD	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 88	fore=888800	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 89	fore=E5E5E5	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 90	bold=1	italic=0	underline=0
+STYLE 91	fore=000000	bold=1	italic=0	underline=0
+STYLE 92	fore=0000CD	bold=1	italic=0	underline=0
+STYLE 93	fore=00CD00	bold=1	italic=0	underline=0
+STYLE 94	fore=0055AA	bold=1	italic=0	underline=0
+STYLE 95	fore=FF0000	bold=1	italic=0	underline=0
+STYLE 96	fore=CD00CD	bold=1	italic=0	underline=0
+STYLE 97	fore=888800	bold=1	italic=0	underline=0
+STYLE 98	fore=E5E5E5	bold=1	italic=0	underline=0
+STYLE 99	back=000000	bold=1	italic=0	underline=0
+STYLE 100	fore=000000	back=000000	bold=1	italic=0	underline=0
+STYLE 101	fore=0000CD	back=000000	bold=1	italic=0	underline=0
+STYLE 102	fore=00CD00	back=000000	bold=1	italic=0	underline=0
+STYLE 103	fore=0055AA	back=000000	bold=1	italic=0	underline=0
+STYLE 104	fore=FF0000	back=000000	bold=1	italic=0	underline=0
+STYLE 105	fore=CD00CD	back=000000	bold=1	italic=0	underline=0
+STYLE 106	fore=888800	back=000000	bold=1	italic=0	underline=0
+STYLE 107	fore=E5E5E5	back=000000	bold=1	italic=0	underline=0
+STYLE 108	back=0000CD	bold=1	italic=0	underline=0
+STYLE 109	fore=000000	back=0000CD	bold=1	italic=0	underline=0
+STYLE 110	fore=0000CD	back=0000CD	bold=1	italic=0	underline=0
+STYLE 111	fore=00CD00	back=0000CD	bold=1	italic=0	underline=0
+STYLE 112	fore=0055AA	back=0000CD	bold=1	italic=0	underline=0
+STYLE 113	fore=FF0000	back=0000CD	bold=1	italic=0	underline=0
+STYLE 114	fore=CD00CD	back=0000CD	bold=1	italic=0	underline=0
+STYLE 115	fore=888800	back=0000CD	bold=1	italic=0	underline=0
+STYLE 116	fore=E5E5E5	back=0000CD	bold=1	italic=0	underline=0
+STYLE 117	back=00CD00	bold=1	italic=0	underline=0
+STYLE 118	fore=000000	back=00CD00	bold=1	italic=0	underline=0
+STYLE 119	fore=0000CD	back=00CD00	bold=1	italic=0	underline=0
+STYLE 120	fore=00CD00	back=00CD00	bold=1	italic=0	underline=0
+STYLE 121	fore=0055AA	back=00CD00	bold=1	italic=0	underline=0
+STYLE 122	fore=FF0000	back=00CD00	bold=1	italic=0	underline=0
+STYLE 123	fore=CD00CD	back=00CD00	bold=1	italic=0	underline=0
+STYLE 124	fore=888800	back=00CD00	bold=1	italic=0	underline=0
+STYLE 125	fore=E5E5E5	back=00CD00	bold=1	italic=0	underline=0
+STYLE 126	back=0055AA	bold=1	italic=0	underline=0
+STYLE 127	fore=000000	back=0055AA	bold=1	italic=0	underline=0
+STYLE 128	fore=0000CD	back=0055AA	bold=1	italic=0	underline=0
+STYLE 129	fore=00CD00	back=0055AA	bold=1	italic=0	underline=0
+STYLE 130	fore=0055AA	back=0055AA	bold=1	italic=0	underline=0
+STYLE 131	fore=FF0000	back=0055AA	bold=1	italic=0	underline=0
+STYLE 132	fore=CD00CD	back=0055AA	bold=1	italic=0	underline=0
+STYLE 133	fore=888800	back=0055AA	bold=1	italic=0	underline=0
+STYLE 134	fore=E5E5E5	back=0055AA	bold=1	italic=0	underline=0
+STYLE 135	back=FF0000	bold=1	italic=0	underline=0
+STYLE 136	fore=000000	back=FF0000	bold=1	italic=0	underline=0
+STYLE 137	fore=0000CD	back=FF0000	bold=1	italic=0	underline=0
+STYLE 138	fore=00CD00	back=FF0000	bold=1	italic=0	underline=0
+STYLE 139	fore=0055AA	back=FF0000	bold=1	italic=0	underline=0
+STYLE 140	fore=FF0000	back=FF0000	bold=1	italic=0	underline=0
+STYLE 141	fore=CD00CD	back=FF0000	bold=1	italic=0	underline=0
+STYLE 142	fore=888800	back=FF0000	bold=1	italic=0	underline=0
+STYLE 143	fore=E5E5E5	back=FF0000	bold=1	italic=0	underline=0
+STYLE 144	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 145	fore=000000	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 146	fore=0000CD	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 147	fore=00CD00	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 148	fore=0055AA	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 149	fore=FF0000	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 150	fore=CD00CD	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 151	fore=888800	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 152	fore=E5E5E5	back=CD00CD	bold=1	italic=0	underline=0
+STYLE 153	back=888800	bold=1	italic=0	underline=0
+STYLE 154	fore=000000	back=888800	bold=1	italic=0	underline=0
+STYLE 155	fore=0000CD	back=888800	bold=1	italic=0	underline=0
+STYLE 156	fore=00CD00	back=888800	bold=1	italic=0	underline=0
+STYLE 157	fore=0055AA	back=888800	bold=1	italic=0	underline=0
+STYLE 158	fore=FF0000	back=888800	bold=1	italic=0	underline=0
+STYLE 159	fore=CD00CD	back=888800	bold=1	italic=0	underline=0
+STYLE 160	fore=888800	back=888800	bold=1	italic=0	underline=0
+STYLE 161	fore=E5E5E5	back=888800	bold=1	italic=0	underline=0
+STYLE 162	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 163	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 164	fore=0000CD	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 165	fore=00CD00	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 166	fore=0055AA	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 167	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 168	fore=CD00CD	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 169	fore=888800	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 170	fore=E5E5E5	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 171	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 172	fore=78FFFF	back=FFFFFF	bold=0	italic=0	underline=0
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+STYLESETVISIBLE 171 1
+STYLESETVISIBLE 172 1
+SETPROPERTY lexer.escseq.colour.text	1
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0

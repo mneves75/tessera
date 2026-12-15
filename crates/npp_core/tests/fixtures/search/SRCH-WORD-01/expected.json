@@ -1,0 +1,57 @@
+{
+  "id": "SRCH-WORD-01",
+  "rule": "flags table",
+  "provenance": "source-derived",
+  "citation": "scintilla/src/Document.cxx:2049-2110, :2229-2290; scintilla/src/CharClassify.cxx:22-34; PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:507-517",
+  "why": "whole word with the default word characters: _ is a word character, ( and ) are not",
+  "checks": [
+    {
+      "kind": "find_next",
+      "text": "ab abc ab_ (ab)",
+      "query": "ab",
+      "options": {
+        "whole_word": true,
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "steps": [
+        {
+          "target": [
+            0,
+            2
+          ],
+          "selection": [
+            0,
+            2
+          ],
+          "status": "found"
+        },
+        {
+          "target": [
+            12,
+            14
+          ],
+          "selection": [
+            12,
+            14
+          ],
+          "status": "found"
+        },
+        {
+          "target": [
+            0,
+            2
+          ],
+          "selection": [
+            0,
+            2
+          ],
+          "status": "end_reached"
+        }
+      ]
+    }
+  ]
+}

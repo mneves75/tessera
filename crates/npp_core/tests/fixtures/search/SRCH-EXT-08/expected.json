@@ -1,0 +1,18 @@
+{
+  "id": "SRCH-EXT-08",
+  "rule": "SRCH-EXT-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:191, :202-210",
+  "why": "\\x4: one character left is fewer than 2, so backslash and x stay",
+  "checks": [
+    {
+      "kind": "extended",
+      "query": "\\x4",
+      "units": [
+        92,
+        120,
+        52
+      ]
+    }
+  ]
+}

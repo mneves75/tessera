@@ -1,0 +1,9 @@
+# cfg spec expected-exit
+SnapshotPayload.cfg SnapshotPayload.tla 0
+SnapshotBackupStrict.cfg SnapshotPayload.tla 12
+MutRemoveBeforePublish.cfg SnapshotPayload.tla 0
+MutRemoveEarlyUnchecked.cfg SnapshotPayload.tla 12
+MutNoNameCheck.cfg SnapshotPayload.tla 12
+MutPrimaryOnlyForReplaced.cfg SnapshotPayload.tla 12
+MutInPlaceOnFormatChange.cfg SnapshotPayload.tla 12
+MutSeedOverwrite.cfg SnapshotPayload.tla 12

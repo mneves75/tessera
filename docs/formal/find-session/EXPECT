@@ -1,0 +1,4 @@
+# cfg spec expected-exit  (0 holds, 12 invariant violated)
+FindSession.cfg        FindSession.tla 0
+MutNoGenCheck.cfg      FindSession.tla 12
+MutOverlapReplace.cfg  FindSession.tla 12

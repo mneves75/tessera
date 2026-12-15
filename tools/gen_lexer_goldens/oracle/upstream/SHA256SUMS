@@ -1,0 +1,8 @@
+c4f7572ff70a0ae3dbe7743dd7eaaff40b794aa73e78eac2f4e4d5e8e7989c58  ./MISC/Common/NppConstants.h
+04ec75eb96bb425d44dbeda4cefdee11e2630460d34fc5c7681f250900e3ee89  ./NppXml.h
+bca1613a1305cb5c1dd2fd57bb447e3d7fb544f8005cc37d1ae6eac7ede350b2  ./Utf8.h
+46c6bee79ccd8742f3f7de04ff9e674ee3f4e9bdaf32c512f4868071fb62b700  ./menuCmdID.h
+90974fbb120e966b452654eaae3ba6ee55f3647db3b28918a7649733ee99da97  ./pugixml/LICENSE.md
+f751ce3f4fcf6f5958bfd98e6e171fdd87a735d924e5ce7fcb633c5282120b51  ./pugixml/pugiconfig.hpp
+5a2aeffd2aec60ff9dd34968ea1da40fa6da0956c81cdb23401fd480908d6b59  ./pugixml/pugixml.cpp
+58df9c144fec7ec4e89a177c1c012462586c550650cb29d1e1863866e8af21fb  ./pugixml/pugixml.hpp

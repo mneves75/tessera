@@ -1,0 +1,27 @@
+{
+  "id": "SRCH-EXT-12",
+  "rule": "SRCH-EXT-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:202-210, :240-252",
+  "why": "an unknown escape, and a non-digit among the digits, stay literal",
+  "checks": [
+    {
+      "kind": "extended",
+      "query": "\\q",
+      "units": [
+        92,
+        113
+      ]
+    },
+    {
+      "kind": "extended",
+      "query": "\\x4G",
+      "units": [
+        92,
+        120,
+        52,
+        71
+      ]
+    }
+  ]
+}

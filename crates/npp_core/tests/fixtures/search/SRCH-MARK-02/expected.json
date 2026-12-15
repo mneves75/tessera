@@ -1,0 +1,60 @@
+{
+  "id": "SRCH-MARK-02",
+  "rule": "SRCH-ALL-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3733-3747; scintilla/src/CellBuffer.cxx:658, :903-930",
+  "why": "Bookmark line marks every line from the match start to its last character; CR alone, LF and CR LF each end a line, and a match ending with a break stays on its line",
+  "checks": [
+    {
+      "kind": "mark",
+      "text": "one\r\ntwo\rthree\nfour",
+      "query": "two\rthree",
+      "options": {},
+      "selection": [
+        0,
+        0
+      ],
+      "purge": false,
+      "bookmark_line": true,
+      "marks_before": [],
+      "bookmarks_before": [],
+      "count": 1,
+      "marks": [
+        [
+          5,
+          14
+        ]
+      ],
+      "bookmarks": [
+        1,
+        2
+      ],
+      "empty_found": false
+    },
+    {
+      "kind": "mark",
+      "text": "one\r\ntwo\rthree\nfour",
+      "query": "one\r\n",
+      "options": {},
+      "selection": [
+        0,
+        0
+      ],
+      "purge": false,
+      "bookmark_line": true,
+      "marks_before": [],
+      "bookmarks_before": [],
+      "count": 1,
+      "marks": [
+        [
+          0,
+          5
+        ]
+      ],
+      "bookmarks": [
+        0
+      ],
+      "empty_found": false
+    }
+  ]
+}

@@ -1,0 +1,169 @@
+# tools/gen_lexer_goldens.py from the archived extract; do not edit
+[light]
+== tcl tcl
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER tcl
+STYLE 0	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 10	fore=004080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 11	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 12	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 13	fore=FF0080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 14	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 15	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 3	fore=0080FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 9	fore=808080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 8	fore=808080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 6	fore=800000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 7	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 4	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 5	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 1	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 2	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 20	fore=808000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 21	fore=808000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 16	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 17	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 18	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 19	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+SETKEYWORDS 0 898 c4a5a2ad8450b3ee
+SETKEYWORDS 1 209 17a01485cd48ac33
+SETKEYWORDS 2 536 d846d9d75fa6cf3a
+SETKEYWORDS 3 1843 9cdb82242b8a1a09
+SETKEYWORDS 4 7 d0fb1c3dd1ada9e3
+SETKEYWORDS 5 1 36a9e7f1c95b82ff
+SETKEYWORDS 6 1 36a9e7f1c95b82ff
+SETKEYWORDS 7 1 36a9e7f1c95b82ff
+SETKEYWORDS 8 1 36a9e7f1c95b82ff
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
+[dark]
+== tcl tcl
+STYLE 32	fore=CCDCDC	back=3F3F3F	font=Consolas	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 8388863
+INDICSETFORE 29 3508789
+INDICSETFORE 28 10469315
+INDICSETFORE 27 50886
+INDICSETFORE 26 7311992
+INDICSETFORE 25 9482376
+INDICSETFORE 24 9697528
+INDICSETFORE 23 9866481
+INDICSETFORE 22 4227136
+INDICSETFORE 21 15830166
+SETMARGINWIDTHN 3 14
+CREATELEXER tcl
+STYLE 0	fore=CCDCDC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 10	fore=CCDCDC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 11	fore=CCDCDC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 12	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 13	fore=99DFCE	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 14	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 15	fore=99DFCE	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 3	fore=D3D08C	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 9	fore=CCDCDC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 8	fore=DDEBFF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 6	fore=6D9D9F	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 7	fore=CCDCDC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 4	fore=9393CC	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 5	fore=9393CC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 1	fore=7F9F7F	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 2	fore=7F9F7F	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 20	fore=7F9F7F	back=3F3F3F	bold=0	italic=2	underline=0
+STYLE 21	fore=7F9F7F	back=3F3F3F	bold=0	italic=2	underline=0
+STYLE 16	fore=99DFCE	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 17	fore=99DFCE	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 18	fore=99DFCE	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 19	fore=99DFCE	back=3F3F3F	bold=1	italic=0	underline=0
+SETKEYWORDS 0 898 c4a5a2ad8450b3ee
+SETKEYWORDS 1 209 17a01485cd48ac33
+SETKEYWORDS 2 536 d846d9d75fa6cf3a
+SETKEYWORDS 3 1843 9cdb82242b8a1a09
+SETKEYWORDS 4 7 d0fb1c3dd1ada9e3
+SETKEYWORDS 5 1 36a9e7f1c95b82ff
+SETKEYWORDS 6 1 36a9e7f1c95b82ff
+SETKEYWORDS 7 1 36a9e7f1c95b82ff
+SETKEYWORDS 8 1 36a9e7f1c95b82ff
+STYLE 37	fore=5F5F4F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 34	fore=F9F9F0	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 35	fore=9F9FF0	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 33	fore=8A8A8A	back=0C0C0C	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
+[own]
+== tcl tcl
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER tcl
+STYLE 0	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 10	fore=004080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 11	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 12	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 13	fore=FF0080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 14	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 15	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 3	fore=0080FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 9	fore=808080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 8	fore=808080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 6	fore=800000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 7	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 4	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 5	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 1	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 2	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 20	fore=808000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 21	fore=808000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 16	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 17	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 18	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 19	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+SETKEYWORDS 0 905 9f7c37fb804c8786
+SETKEYWORDS 1 216 c5f9a5a7b6348e00
+SETKEYWORDS 2 543 2dd63553f61fea9b
+SETKEYWORDS 3 1850 87bf6728db9ce2d7
+SETKEYWORDS 4 14 0b76e8fb89da4f8f
+SETKEYWORDS 5 8 1ca0d0c2fabf1423
+SETKEYWORDS 6 8 ce4f0296773836ec
+SETKEYWORDS 7 8 0696f3190bf1a1a9
+SETKEYWORDS 8 8 4ba701342cbaf67e
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0

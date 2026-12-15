@@ -1,0 +1,8 @@
+{"msg":"NEGATIVE: claims the save succeeded after a racer replaced the file; the spec must reject it","state":{"pc":"resolve","docName":"old"}}
+{"action":"Resolve"}
+{"action":"Validate"}
+{"action":"Stage"}
+{"action":"Recheck"}
+{"action":"RacerReplace","state":{"docName":"racer"}}
+{"action":"Swap","state":{"docName":"new"}}
+{"action":"CheckSwap","state":{"pc":"written"}}

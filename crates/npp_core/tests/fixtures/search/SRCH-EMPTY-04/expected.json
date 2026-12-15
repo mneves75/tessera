@@ -1,0 +1,73 @@
+{
+  "id": "SRCH-EMPTY-04",
+  "rule": "SRCH-CRLF-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3029-3112; boostregex/BoostRegExSearch.cxx:290-330, :378-396, :444-450; PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3080-3087; boostregex/boost/regex/v5/perl_matcher_common.hpp:405-434",
+  "why": "$ under Find Next in a CRLF file: SKIPCRLFASONE steps over CR LF; from a caret between CR and LF empty matches are off for both the search and the wrap search, so nothing is found",
+  "checks": [
+    {
+      "kind": "find_next",
+      "text": "ab\r\ncd",
+      "query": "$",
+      "options": {
+        "mode": "regex",
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "steps": [
+        {
+          "target": [
+            2,
+            2
+          ],
+          "selection": [
+            2,
+            2
+          ],
+          "status": "found"
+        },
+        {
+          "target": [
+            6,
+            6
+          ],
+          "selection": [
+            6,
+            6
+          ],
+          "status": "found"
+        },
+        {
+          "target": [
+            2,
+            2
+          ],
+          "selection": [
+            2,
+            2
+          ],
+          "status": "end_reached"
+        }
+      ]
+    },
+    {
+      "kind": "find_next",
+      "text": "ab\r\ncd",
+      "query": "$",
+      "options": {
+        "mode": "regex",
+        "wrap": true
+      },
+      "selection": [
+        3,
+        3
+      ],
+      "steps": [
+        null
+      ]
+    }
+  ]
+}

@@ -1,0 +1,88 @@
+{
+  "id": "SRCH-MARK-05",
+  "rule": "SRCH-MARK-2",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:4739-4821; PowerEditor/src/NppCommands.cpp:1863-1897",
+  "why": "copied runs join with CR LF, or with CR LF ---- CR LF when one holds a break and there are several; several runs end with CR LF; Copy All Styles sorts by position",
+  "checks": [
+    {
+      "kind": "copy_marked",
+      "text": "ab\ncd ef",
+      "layers": [
+        [
+          [
+            0,
+            2
+          ],
+          [
+            6,
+            8
+          ]
+        ]
+      ],
+      "all": false,
+      "copied": "ab\r\nef\r\n"
+    },
+    {
+      "kind": "copy_marked",
+      "text": "ab\ncd ef",
+      "layers": [
+        [
+          [
+            0,
+            4
+          ]
+        ]
+      ],
+      "all": false,
+      "copied": "ab\nc"
+    },
+    {
+      "kind": "copy_marked",
+      "text": "ab\ncd ef",
+      "layers": [
+        [
+          [
+            0,
+            4
+          ],
+          [
+            6,
+            8
+          ]
+        ]
+      ],
+      "all": false,
+      "copied": "ab\nc\r\n----\r\nef\r\n"
+    },
+    {
+      "kind": "copy_marked",
+      "text": "ab\ncd ef",
+      "layers": [
+        []
+      ],
+      "all": false,
+      "copied": null
+    },
+    {
+      "kind": "copy_marked",
+      "text": "ab\ncd ef",
+      "layers": [
+        [
+          [
+            6,
+            8
+          ]
+        ],
+        [
+          [
+            0,
+            2
+          ]
+        ]
+      ],
+      "all": true,
+      "copied": "ab\r\nef\r\n"
+    }
+  ]
+}

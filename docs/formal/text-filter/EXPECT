@@ -1,0 +1,7 @@
+# cfg spec expected-exit  (0 holds, 12 invariant violated, 13 liveness violated)
+TextFilter.cfg           TextFilter.tla 0
+# finding (FINDINGS-rpc.md 7)
+TextFilterFork.cfg       TextFilter.tla 12
+# negative controls
+TextFilterNoGuard.cfg    TextFilter.tla 12
+TextFilterNoDeadline.cfg TextFilter.tla 13

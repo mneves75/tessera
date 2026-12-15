@@ -1,0 +1,6 @@
+body{
+  color: red;
+}
+.nav a:hover{
+  color: blue;
+}

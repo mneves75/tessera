@@ -1,0 +1,6 @@
+%macro report;
+%mend;
+/* function hidden */
+proc fcmp;
+  function area(r);
+  endsub;

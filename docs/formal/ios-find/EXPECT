@@ -1,0 +1,5 @@
+IOSFind.cfg IOSFind.tla 0
+MutReleaseOnCancel.cfg IOSFind.tla 12
+MutIgnoreFindVersion.cfg IOSFind.tla 12
+MutIgnoreReplaceErrorVersion.cfg IOSFind.tla 12
+MutIgnoreApplyVersion.cfg IOSFind.tla 12

@@ -1,0 +1,16 @@
+{
+  "id": "SRCH-EXT-02",
+  "rule": "SRCH-EXT-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:171-173, :225-255",
+  "why": "\\b with 8 binary digits",
+  "checks": [
+    {
+      "kind": "extended",
+      "query": "\\b01000001",
+      "units": [
+        65
+      ]
+    }
+  ]
+}

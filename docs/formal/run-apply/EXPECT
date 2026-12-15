@@ -1,0 +1,6 @@
+# cfg spec expected-exit (0 holds, 12 invariant violated)
+RunApply.cfg                 RunApply.tla 0
+RunApplyAsShipped.cfg        RunApply.tla 12
+MutNoPreCheck.cfg            RunApply.tla 12
+MutOverwriteAgentEdit.cfg    RunApply.tla 12
+MutDropUndoOnBookkeeping.cfg RunApply.tla 12

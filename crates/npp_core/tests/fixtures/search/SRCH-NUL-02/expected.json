@@ -1,0 +1,73 @@
+{
+  "id": "SRCH-NUL-02",
+  "rule": "SRCH-EXT-NUL",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:2901-2909; scintilla/src/Document.cxx:2393-2406, :2436-2490; scintilla/src/CellBuffer.h:63-71",
+  "why": "a\\0 is sent as a + NUL (n=2, s=1). Folded, the limit check stops a match at the end; case-sensitive, memchr's candidate is not checked against the search end and bytes past the text read 0, so the last a matches one byte past the end and the selection is clamped",
+  "checks": [
+    {
+      "kind": "find_next",
+      "text": "xa\u0000a",
+      "query": "a\\0",
+      "options": {
+        "mode": "extended",
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "steps": [
+        {
+          "target": [
+            1,
+            3
+          ],
+          "selection": [
+            1,
+            3
+          ],
+          "status": "found"
+        },
+        {
+          "target": [
+            1,
+            3
+          ],
+          "selection": [
+            1,
+            3
+          ],
+          "status": "end_reached"
+        }
+      ]
+    },
+    {
+      "kind": "find_next",
+      "text": "xa",
+      "query": "a\\0",
+      "options": {
+        "mode": "extended",
+        "match_case": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "steps": [
+        {
+          "target": [
+            1,
+            3
+          ],
+          "selection": [
+            1,
+            2
+          ],
+          "status": "found"
+        },
+        null
+      ]
+    }
+  ]
+}

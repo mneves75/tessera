@@ -1,0 +1,60 @@
+{
+  "id": "SRCH-REPL-04",
+  "rule": "SRCH-REPL-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3185-3317 (processReplace), :2972-3179 (processFindNext, FirstIncremental :3036-3061, flags :3063-3077); FindReplaceDlg.h:61-62",
+  "why": "The next search wraps: up from the caret, then from the end (FSTopReached)",
+  "checks": [
+    {
+      "kind": "replace",
+      "text": "a a",
+      "query": "a",
+      "replacement": "b",
+      "options": {
+        "wrap": true,
+        "direction": "up"
+      },
+      "selection": [
+        0,
+        1
+      ],
+      "steps": [
+        {
+          "outcome": "replaced",
+          "result": "b a",
+          "selection": [
+            2,
+            3
+          ],
+          "caret": 1,
+          "next": "top_reached"
+        }
+      ]
+    },
+    {
+      "kind": "replace",
+      "text": "a a",
+      "query": "a",
+      "replacement": "b",
+      "options": {
+        "wrap": true
+      },
+      "selection": [
+        2,
+        3
+      ],
+      "steps": [
+        {
+          "outcome": "replaced",
+          "result": "a b",
+          "selection": [
+            0,
+            1
+          ],
+          "caret": 3,
+          "next": "end_reached"
+        }
+      ]
+    }
+  ]
+}

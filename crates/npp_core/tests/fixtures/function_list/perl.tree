@@ -1,0 +1,5 @@
+Foo::Bar :2
+  new :2
+  Other::helper :4
+main :7
+  run :7

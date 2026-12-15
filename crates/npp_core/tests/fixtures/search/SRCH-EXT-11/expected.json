@@ -1,0 +1,34 @@
+{
+  "id": "SRCH-EXT-11",
+  "rule": "SRCH-EXT-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:187-197; PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:2901-2909; scintilla/src/Document.cxx:2436-2490",
+  "why": "\\uD83D\\uDE00 gives two units that the UTF-8 conversion joins into U+1F600, found as one character",
+  "checks": [
+    {
+      "kind": "find_next",
+      "text": "a😀b",
+      "query": "\\uD83D\\uDE00",
+      "options": {
+        "mode": "extended"
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "steps": [
+        {
+          "target": [
+            1,
+            5
+          ],
+          "selection": [
+            1,
+            5
+          ],
+          "status": "found"
+        }
+      ]
+    }
+  ]
+}
