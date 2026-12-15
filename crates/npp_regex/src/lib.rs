@@ -267,7 +267,7 @@ pub struct SearchDocument {
 // `&mut self`. A find's error message, `g_exceptionMessage`, is `thread_local` in the vendored
 // BoostRegExSearch.cxx, so it is the calling thread's own. The process-wide state Boost keeps
 // (the object and memory-block caches, the traits' message catalog) is guarded inside Boost,
-// which `BOOST_HAS_THREADS` selects on macOS. Formatting reads only this handle's match and regex.
+// which build.rs selects with `BOOST_HAS_THREADS`. Formatting reads only this handle's match and regex.
 unsafe impl Send for SearchDocument {}
 
 impl SearchDocument {

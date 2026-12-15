@@ -301,8 +301,39 @@ fn digits(lines: usize) -> usize {
     lines.max(1).to_string().len()
 }
 
-fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
+/// Preserve the original conversion for clipped UTF-8, partial characters,
+/// end-of-line and multiline hits (FindReplaceDlg.cpp:3614-3632,
+/// ScintillaEditView.cpp:2754-2778, Common.h:71, Common.cpp:502-510,554-600).
+fn converted_segment(
+    part: &[u8],
+    line: &str,
+    units: &[u16],
+    prefix: usize,
+    range: Range<usize>,
+) -> (usize, usize) {
+    let (mut first, mut second) = (range.start, range.end);
+    if first < part.len() && second <= part.len() {
+        let wide_len = units.len() - prefix - 2; // ASCII prefix and CRLF
+        first = String::from_utf8_lossy(&part[..first])
+            .encode_utf16()
+            .count();
+        second = String::from_utf8_lossy(&part[..second])
+            .encode_utf16()
+            .count();
+        if first >= wide_len || second > wide_len {
+            (first, second) = (0, 0);
+        }
+    }
+    first += prefix;
+    second += prefix;
+    if first < units.len() && second < units.len() {
+        first = String::from_utf16_lossy(&units[..first]).len();
+        second = String::from_utf16_lossy(&units[..second]).len();
+        if first >= line.len() || second > line.len() {
+            return (0, 0);
+        }
+    }
+    (first, second)
 }
 
 fn add_file(
@@ -312,67 +343,59 @@ fn add_file(
     hits: &[Range<usize>],
     one_entry_per_line: bool,
 ) {
-    let mut previous = None;
-    for hit in hits {
+    let width = digits(hit_lines.total_lines);
+    let mut hits = hits.iter().peekable();
+    while let Some(hit) = hits.peek() {
         let index = hit_lines
             .lines
             .partition_point(|line| line.start <= hit.start)
             - 1;
-        let hit_line = &hit_lines.lines[index];
-        let start = hit_line.start;
-        let number = hit_line.number;
-
-        // The read (`:3614-3632`, `getGenericText`, `ScintillaEditView.cpp:2754-2778`): at most
-        // 2044 bytes, the hit's ends converted to UTF-16 only when both fall in what was read
-        // (`Common.cpp:502-510`); its length is the converted one (`getSizeW`, `Common.h:71`).
-        let part = &hit_line.bytes;
-        let read = part.len();
-        let (mut first, mut second) = (hit.start - start, hit.end - start);
-        let wide = String::from_utf8_lossy(part);
-        if read > 0 && first < read && second <= read {
-            let wide_len = utf16_len(&wide);
-            first = utf16_len(&String::from_utf8_lossy(&part[..first]));
-            second = utf16_len(&String::from_utf8_lossy(&part[..second]));
-            if first >= wide_len || second > wide_len {
-                (first, second) = (0, 0);
+        let HitLine {
+            number,
+            start,
+            bytes,
+        } = &hit_lines.lines[index];
+        let next = hit_lines.lines.get(index + 1);
+        // Finder::foundLine (:5887-5966) formats the same text for every hit on this line.
+        let prefix = format!("\tLine {number:width$}: ");
+        let content = String::from_utf8_lossy(bytes);
+        let line = format!("{prefix}{content}\r\n");
+        let mut wide = None;
+        let mut repeated = false;
+        while let Some(hit) =
+            hits.next_if(|h| h.start >= *start && next.is_none_or(|n| h.start < n.start))
+        {
+            let range = hit.start - start..hit.end - start;
+            // Whole UTF-8 characters round-trip unchanged. The prefix is ASCII.
+            let offsets = if matches!(content, std::borrow::Cow::Borrowed(_))
+                && range.start < bytes.len()
+                && content.get(range.clone()).is_some()
+            {
+                (prefix.len() + range.start, prefix.len() + range.end)
+            } else {
+                let units = wide.get_or_insert_with(|| line.encode_utf16().collect::<Vec<_>>());
+                converted_segment(bytes, &line, units, prefix.len(), range)
+            };
+            if repeated && (line.len() < LINE_BUFFER || offsets.1 < LINE_BUFFER) {
+                let last = lines.last_mut().expect("a hit line came before");
+                last.segments.push(offsets);
+                last.hits.push(hit.clone());
+                continue;
             }
-        }
-
-        // `foundLine` (`:5887-5966`): the prefix, then back to UTF-8 (`Common.cpp:554-600`).
-        let pad = digits(hit_lines.total_lines) - digits(number);
-        let prefix = format!("\tLine {}{number}: ", " ".repeat(pad));
-        let line = format!("{prefix}{wide}\r\n");
-        first += utf16_len(&prefix);
-        second += utf16_len(&prefix);
-        let units: Vec<u16> = line.encode_utf16().collect();
-        if first < units.len() && second < units.len() {
-            first = String::from_utf16_lossy(&units[..first]).len();
-            second = String::from_utf16_lossy(&units[..second]).len();
-            if first >= line.len() || second > line.len() {
-                (first, second) = (0, 0);
+            repeated = one_entry_per_line;
+            if line.len() >= LINE_BUFFER {
+                let cut = line.floor_char_boundary(LINE_BUFFER - " ...\r\n".len() - 1);
+                body.push_str(&line[..cut]);
+                body.push_str(" ...\r\n");
+            } else {
+                body.push_str(&line);
             }
+            lines.push(Line {
+                kind: Kind::Hit(*number),
+                segments: vec![offsets],
+                hits: vec![hit.clone()],
+            });
         }
-
-        let repeated = one_entry_per_line && previous == Some(number);
-        previous = Some(number);
-        if repeated && (line.len() < LINE_BUFFER || second < LINE_BUFFER) {
-            let last = lines.last_mut().expect("a hit line came before");
-            last.segments.push((first, second));
-            last.hits.push(hit.clone());
-            continue;
-        }
-        if line.len() >= LINE_BUFFER {
-            let cut = line.floor_char_boundary(LINE_BUFFER - " ...\r\n".len() - 1);
-            body.push_str(&line[..cut]);
-            body.push_str(" ...\r\n");
-        } else {
-            body.push_str(&line);
-        }
-        lines.push(Line {
-            kind: Kind::Hit(number),
-            segments: vec![(first, second)],
-            hits: vec![hit.clone()],
-        });
     }
 }
 
@@ -638,6 +661,52 @@ impl Block {
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+
+    proptest::proptest! {
+        #[test]
+        fn grouped_offsets_match_the_utf16_round_trip(
+            text in "[aé中😀]{1,100}",
+            positions in proptest::collection::vec((0usize..400, 0usize..400), 1..40)
+        ) {
+            let mut hits: Vec<_> = positions.into_iter().map(|(a,b)| {
+                let start = a % (text.len() + 1);
+                start..start + b % (text.len() + 1 - start)
+            }).collect();
+            hits.sort_by_key(|range| range.start);
+            let extracted = HitLines::extract(&text, &hits);
+            let prefix = "\tLine 1: ";
+            let expected = format!("{prefix}{text}\r\n");
+            let segments: Vec<_> = hits.iter().map(|hit| {
+                // Independent reference for the original two conversions.
+                let to_wide = |pos| String::from_utf8_lossy(&text.as_bytes()[..pos]).encode_utf16().count();
+                let mut positions = [hit.start, hit.end];
+                if hit.start < text.len() {
+                    positions = positions.map(to_wide);
+                    let len = text.encode_utf16().count();
+                    if positions[0] >= len || positions[1] > len {
+                        positions = [0, 0];
+                    }
+                }
+                let units: Vec<_> = expected.encode_utf16().collect();
+                positions = positions.map(|pos| prefix.len() + pos);
+                if positions.iter().all(|&pos| pos < units.len()) {
+                    positions = positions.map(|pos| String::from_utf16_lossy(&units[..pos]).len());
+                    if positions[0] >= expected.len() || positions[1] > expected.len() {
+                        positions = [0, 0];
+                    }
+                }
+                (positions[0], positions[1])
+            }).collect();
+            for group in [false, true] {
+                let mut body = String::new();
+                let mut lines = Vec::new();
+                add_file(&mut body, &mut lines, &extracted, &hits, group);
+                assert_eq!(body, expected.repeat(if group { 1 } else { hits.len() }));
+                assert!(lines.iter().flat_map(|l| &l.hits).eq(&hits));
+                assert!(lines.iter().flat_map(|l| &l.segments).eq(&segments));
+            }
+        }
+    }
 
     #[test]
     fn newline_in_filename_is_sanitized_so_lines_stay_aligned() {
