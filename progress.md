@@ -1,4 +1,9 @@
-# Tessera `1.0.0-beta.7` progress
+# Tessera `1.0.0-beta.8` progress
+
+Beta 8 removes repeated copying during Mark All and Find All.
+See the [paired measurements](docs/specs/perf-hillclimb/beta-8.md).
+
+## Beta 7
 
 Beta 7 fixes idle worker retirement and adds checks for the six gaps in the post-squash ledger.
 

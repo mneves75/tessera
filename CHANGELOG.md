@@ -2,6 +2,14 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.0.0-beta.8 — 2026-12-14
+
+- Mark All and token styling merge two ordered sets of marks in one pass.
+  Repeating Mark All on 20,000 matches fell from 633 ms to 0.22 ms.
+- Find All formats each matching line once and reuses byte offsets for whole
+  UTF-8 characters. Building the dense result list fell from 110 ms to 0.23 ms.
+  See [the benchmark and limits](docs/specs/perf-hillclimb/beta-8.md).
+
 ## 1.0.0-beta.7 — 2026-12-14
 
 - Idle I/O workers retire again after a burst of work. CI checks worker

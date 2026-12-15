@@ -68,18 +68,39 @@ impl Indicator {
             }
             _ => {}
         }
-        let mut merged = range;
-        let mut kept = Vec::with_capacity(self.filled.len() + 1);
-        for run in self.filled.drain(..) {
-            if run.end < merged.start || run.start > merged.end {
-                kept.push(run);
-            } else {
-                merged = merged.start.min(run.start)..merged.end.max(run.end);
-            }
+        let first = self.filled.partition_point(|run| run.end < range.start);
+        let end = self.filled.partition_point(|run| run.start <= range.end);
+        if first == end {
+            self.filled.insert(first, range);
+        } else {
+            let start = self.filled[first].start.min(range.start);
+            let stop = self.filled[end - 1].end.max(range.end);
+            self.filled[first] = start..stop;
+            self.filled.drain(first + 1..end);
         }
-        let at = kept.partition_point(|run| run.end < merged.start);
-        kept.insert(at, merged);
-        self.filled = kept;
+    }
+
+    /// Merge the two sorted sets once instead of shifting the existing runs for every match.
+    fn merge(&mut self, added: Self) {
+        debug_assert_eq!(self.len, added.len);
+        if self.is_empty() {
+            *self = added;
+            return;
+        }
+        if added.is_empty() || self.filled == added.filled {
+            return;
+        }
+        let mut old = std::mem::take(&mut self.filled).into_iter().peekable();
+        self.filled.reserve(old.len().max(added.filled.len()));
+        for run in added.filled {
+            while let Some(prior) = old.next_if(|prior| prior.start <= run.start) {
+                self.fill(prior);
+            }
+            self.fill(run);
+        }
+        for prior in old {
+            self.fill(prior);
+        }
     }
 
     /// `SCI_INDICATORCLEARRANGE` (a fill with 0, `Editor.cxx:8234-8237`), with the same limits.
@@ -274,34 +295,34 @@ impl Marks {
                 stopped: None,
             });
         };
-        let mut found = Vec::new();
-        let (count, stopped) = searcher.process_range(&query, options, range, |_, matched| {
-            found.push(matched);
-            Ok(0)
-        });
+        let mut added = Indicator::new(searcher.len());
+        let mut starts = None;
+        let mut empty_found = false;
+        let (count, stopped) =
+            searcher.process_range(&query, options, range, |searcher, matched| {
+                if mark.bookmark_line {
+                    let starts = starts.get_or_insert_with(|| line_starts(searcher.text()));
+                    let first = line_from_position(starts, matched.start as isize);
+                    let last = if matched.is_empty() {
+                        first
+                    } else {
+                        line_from_position(starts, matched.end as isize - 1)
+                    };
+                    self.bookmarks.extend(first..=last);
+                }
+                if matched.is_empty() {
+                    empty_found |= options.mode == Mode::Regex;
+                } else {
+                    added.fill(matched);
+                }
+                Ok(0)
+            });
         if count == 0
             && let Some(error) = stopped
         {
             return Err(error);
         }
-        let starts = mark.bookmark_line.then(|| line_starts(searcher.text()));
-        let mut empty_found = false;
-        for matched in found {
-            if matched.is_empty() {
-                empty_found |= options.mode == Mode::Regex;
-            } else {
-                self.layers[FOUND].fill(matched.clone());
-            }
-            if let Some(starts) = &starts {
-                let first = line_from_position(starts, matched.start as isize);
-                let last = if matched.is_empty() {
-                    first
-                } else {
-                    line_from_position(starts, matched.end as isize - 1)
-                };
-                self.bookmarks.extend(first..=last);
-            }
-        }
+        self.layers[FOUND].merge(added);
         Ok(MarkAll {
             count,
             empty_found,
@@ -360,14 +381,13 @@ impl Marks {
         let Some(query) = Query::new(token, Mode::Normal) else {
             return Ok(0);
         };
-        let layer = &mut self.layers[style];
-        match searcher.process_range(&query, &options, range, |_, matched| {
-            layer.fill(matched);
+        let mut added = Indicator::new(self.layers[style].len());
+        let (count, stopped) = searcher.process_range(&query, &options, range, |_, matched| {
+            added.fill(matched);
             Ok(0)
-        }) {
-            (count, None) => Ok(count),
-            (_, Some(error)) => Err(error),
-        }
+        });
+        self.layers[style].merge(added);
+        stopped.map_or(Ok(count), Err)
     }
 
     /// Clear all styles (`IDM_SEARCH_CLEARALLMARKS`, `NppCommands.cpp:1853-1861`): styles 1 to 5,
@@ -512,6 +532,31 @@ mod tests {
             indicator.fill(run.clone());
         }
         indicator
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn merged_layers_match_byte_union(
+            batches in proptest::collection::vec(
+                proptest::collection::vec((0usize..68, 0usize..68), 0..32), 0..8)
+        ) {
+            let mut expected = [false; 64];
+            let mut layer = Indicator::new(expected.len());
+            for batch in batches {
+                let mut added = Indicator::new(expected.len());
+                for (a,b) in batch {
+                    added.fill(a..b);
+                    if let Some(bytes) = expected.get_mut(a..b) {
+                        bytes.fill(true);
+                    }
+                }
+                layer.merge(added);
+                assert!(layer.runs().windows(2).all(|w| w[0].end < w[1].start));
+                for (offset, value) in expected.iter().enumerate() {
+                    assert_eq!(layer.value_at(offset as isize), *value);
+                }
+            }
+        }
     }
 
     #[test]
