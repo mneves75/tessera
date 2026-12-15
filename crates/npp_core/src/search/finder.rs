@@ -302,16 +302,18 @@ fn digits(lines: usize) -> usize {
 }
 
 /// Preserve the original conversion for clipped UTF-8, partial characters,
-/// end-of-line and multiline hits (Common.cpp:502-510,554-600).
+/// end-of-line and multiline hits (FindReplaceDlg.cpp:3614-3632,
+/// ScintillaEditView.cpp:2754-2778, Common.h:71, Common.cpp:502-510,554-600).
 fn converted_segment(
     part: &[u8],
     line: &str,
+    units: &[u16],
     prefix: usize,
     range: Range<usize>,
 ) -> (usize, usize) {
     let (mut first, mut second) = (range.start, range.end);
     if first < part.len() && second <= part.len() {
-        let wide_len = line[prefix..line.len() - 2].encode_utf16().count();
+        let wide_len = units.len() - prefix - 2; // ASCII prefix and CRLF
         first = String::from_utf8_lossy(&part[..first])
             .encode_utf16()
             .count();
@@ -324,7 +326,6 @@ fn converted_segment(
     }
     first += prefix;
     second += prefix;
-    let units: Vec<u16> = line.encode_utf16().collect();
     if first < units.len() && second < units.len() {
         first = String::from_utf16_lossy(&units[..first]).len();
         second = String::from_utf16_lossy(&units[..second]).len();
@@ -359,6 +360,7 @@ fn add_file(
         let prefix = format!("\tLine {number:width$}: ");
         let content = String::from_utf8_lossy(bytes);
         let line = format!("{prefix}{content}\r\n");
+        let mut wide = None;
         let mut repeated = false;
         while let Some(hit) =
             hits.next_if(|h| h.start >= *start && next.is_none_or(|n| h.start < n.start))
@@ -371,7 +373,8 @@ fn add_file(
             {
                 (prefix.len() + range.start, prefix.len() + range.end)
             } else {
-                converted_segment(bytes, &line, prefix.len(), range)
+                let units = wide.get_or_insert_with(|| line.encode_utf16().collect::<Vec<_>>());
+                converted_segment(bytes, &line, units, prefix.len(), range)
             };
             if repeated && (line.len() < LINE_BUFFER || offsets.1 < LINE_BUFFER) {
                 let last = lines.last_mut().expect("a hit line came before");
@@ -674,7 +677,25 @@ mod regression_tests {
             let prefix = "\tLine 1: ";
             let expected = format!("{prefix}{text}\r\n");
             let segments: Vec<_> = hits.iter().map(|hit| {
-                converted_segment(text.as_bytes(), &expected, prefix.len(), hit.clone())
+                // Independent reference for the original two conversions.
+                let to_wide = |pos| String::from_utf8_lossy(&text.as_bytes()[..pos]).encode_utf16().count();
+                let mut positions = [hit.start, hit.end];
+                if hit.start < text.len() {
+                    positions = positions.map(to_wide);
+                    let len = text.encode_utf16().count();
+                    if positions[0] >= len || positions[1] > len {
+                        positions = [0, 0];
+                    }
+                }
+                let units: Vec<_> = expected.encode_utf16().collect();
+                positions = positions.map(|pos| prefix.len() + pos);
+                if positions.iter().all(|&pos| pos < units.len()) {
+                    positions = positions.map(|pos| String::from_utf16_lossy(&units[..pos]).len());
+                    if positions[0] >= expected.len() || positions[1] > expected.len() {
+                        positions = [0, 0];
+                    }
+                }
+                (positions[0], positions[1])
             }).collect();
             for group in [false, true] {
                 let mut body = String::new();

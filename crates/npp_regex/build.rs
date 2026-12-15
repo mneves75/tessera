@@ -26,6 +26,9 @@ fn main() {
         // Boost's asserts compile out instead of aborting.
         .define("SCI_OWNREGEX", None)
         .define("BOOST_REGEX_STANDALONE", None)
+        // Standalone Regex parses object_cache.hpp before boost/config.hpp.
+        // Enable its mutex before the first include, even on threaded hosts.
+        .define("BOOST_HAS_THREADS", Some(""))
         .define("NDEBUG", None)
         // Optimized in every profile: Boost's complexity limit counts states, not time, so an
         // unoptimized build takes many times longer to give up on a catastrophic pattern.

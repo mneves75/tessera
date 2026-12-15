@@ -5,7 +5,10 @@ Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versionin
 ## 1.0.0-beta.8 — 2026-12-14
 
 - Mark All and token styling merge two ordered sets of marks in one pass.
-  Repeating Mark All on 20,000 matches fell from 633 ms to 0.22 ms.
+  On 20,000 matches, adding a second term fell from 905 ms to 0.35 ms.
+  Repeating the same marks skips the merge and fell from 633 ms to 0.22 ms.
+- Enable Boost’s cache lock before compiling its regex headers. Concurrent
+  searches could corrupt the shared cache and abort the Linux test process.
 - Find All formats each matching line once and reuses byte offsets for whole
   UTF-8 characters. Building the dense result list fell from 110 ms to 0.23 ms.
   See [the benchmark and limits](docs/specs/perf-hillclimb/beta-8.md).

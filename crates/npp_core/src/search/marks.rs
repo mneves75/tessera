@@ -295,7 +295,7 @@ impl Marks {
                 stopped: None,
             });
         };
-        let mut added = Indicator::new(searcher.len());
+        let mut added = Indicator::new(self.layers[FOUND].len());
         let mut starts = None;
         let mut empty_found = false;
         let (count, stopped) =

@@ -29,11 +29,13 @@ An independent byte mask checks the union after arbitrary batches, including
 invalid and touching ranges. The result builder formats one line per group.
 Whole UTF-8 characters keep their byte positions after the ASCII prefix.
 Truncated characters, partial offsets and multiline hits retain the original
-conversion. Generated cases compare both grouping modes with that conversion.
+conversion. The timing input is ASCII and fits the 2,044-byte read limit.
+It does not measure the cost of that fallback. Generated cases compare both grouping modes with that conversion.
 
 ## Reproduce
 
-Use [the pinned toolchain](../../../AGENTS.md) and separate target directories.
+The original run copied each executable out of one target directory before
+rebuilding. For easier attribution, use [the pinned toolchain](../../../AGENTS.md) and separate target directories.
 Include the identical benchmark file in both revisions. Build each test once
 and run the resulting binaries in alternating order with `--ignored --nocapture`.
 The four printed durations are nanoseconds. For a single run use
