@@ -92,7 +92,11 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
     2026-11-28: one process-wide lock covered each `FindText`, so a capped find on one thread
     held every other search for its whole run; security audit run 2, `g_findLock`. The other
     mutable state the engine reaches, Boost's object and memory-block caches and the traits'
-    message catalog, is guarded inside Boost, `BOOST_HAS_THREADS` being set on macOS.)
+    message catalog, is guarded inside Boost. The build defines `BOOST_HAS_THREADS` before
+    the first include. Standalone Regex otherwise parses `object_cache.hpp:69-75` before
+    `boost/config.hpp` defines it. ThreadSanitizer found simultaneous list writes at
+    `object_cache.hpp:121` with eight concurrent searches. The cache mutex protects only
+    lookup and insertion, leaving independent matches free to run in parallel.)
   - `SubstituteByPosition` frees its last buffer before formatting (`:467–471`). An exception
     after an earlier success would leave that pointer to be freed again. Only an allocation
     failure can throw then, and the bridge aborts, as a failed Rust allocation does.
