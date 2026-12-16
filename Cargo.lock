@@ -404,6 +404,7 @@ name = "agentnotes_ios_core"
 version = "1.0.0-beta.10"
 dependencies = [
  "notes_core",
+ "proptest",
  "pulldown-cmark",
  "safe_save",
  "serde",

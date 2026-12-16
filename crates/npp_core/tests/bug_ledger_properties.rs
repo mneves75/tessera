@@ -26,6 +26,10 @@ use npp_core::macros::model::{
     DELETES, MOVES, Options as MacroOptions, Selections, apply as apply_macro,
 };
 use npp_core::macros::{SCI_ADDTEXT, SCI_NEWLINE, SCI_REPLACESEL, Step, UntilEof, record_message};
+use npp_core::search::finder::{
+    FileHits, FileResult, FileSource, HitLines, Kind, Summary, finder_block, finder_block_with,
+};
+use npp_core::search::{EditSource, Operation, Options, Searcher};
 use npp_core::shortcuts::KeyCombo;
 use npp_core::sort::{Columns, NotANumber, SortKind, sort_order};
 use npp_core::udl::{
@@ -855,5 +859,115 @@ proptest! {
             "expected {target_url:?} in {line:?}, got {:?}",
             matches.iter().map(|r| &line[r.clone()]).collect::<Vec<_>>()
         );
+    }
+
+    /// Guards `search::plain::Find::run` backward SIMD path (`run_match_case_backward` /
+    /// `run_ci_backward`): backward `Searcher::find` preserves valid UTF-8 char boundaries,
+    /// matches identical occurrences regardless of gap-buffer split point, and finds the
+    /// rightmost match when searching across multi-byte UTF-8 and case-folded inputs.
+    #[test]
+    fn backward_plain_search_keeps_bounds_and_parity_across_unicode_and_split(
+        text in "[a-zA-Z0-9 _\r\n€éßK]{0,80}",
+        needle in "[a-zA-Z0-9 _€é]{1,6}",
+        split_idx in 0usize..=80,
+        match_case in proptest::bool::ANY,
+        whole_word in proptest::bool::ANY,
+    ) {
+        let split_at = text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(text.len()))
+            .nth(split_idx.min(text.chars().count()))
+            .unwrap_or(text.len());
+        let opts = Options {
+            match_case,
+            whole_word,
+            ..Options::default()
+        };
+        let mut flat = Searcher::new(&text);
+        let mut split = Searcher::new(&text);
+        split.edit(split_at..split_at, "", EditSource::User).expect("noop split");
+        let len = text.len() as isize;
+
+        let res_flat = flat.find(&needle, len, 0, &opts, Operation::FindNext).expect("flat find");
+        let res_split = split.find(&needle, len, 0, &opts, Operation::FindNext).expect("split find");
+        prop_assert_eq!(&res_flat, &res_split);
+        if let Some(range) = res_flat {
+            prop_assert!(range.start <= range.end && range.end <= text.len());
+            prop_assert!(text.is_char_boundary(range.start));
+            prop_assert!(text.is_char_boundary(range.end));
+            if match_case {
+                prop_assert_eq!(&text[range.clone()], needle.as_str());
+            }
+            if !needle.is_empty() {
+                let mut fwd = Searcher::new(&text);
+                let later = fwd
+                    .find(&needle, range.start as isize + 1, len, &opts, Operation::FindNext)
+                    .expect("forward tail");
+                if !whole_word {
+                    prop_assert!(later.is_none(), "backward hit {:?} missed later match {:?}", range, later);
+                }
+            }
+        }
+    }
+
+    /// Guards `search::finder::HitLines::extract` and `finder_block` / `finder_block_with` (beta-8):
+    /// extracted hit-lines produce identical Finder blocks to full views, filenames containing CR/LF
+    /// stay on one line, and segment/hit counts match exactly without panicking on UTF-8 or non-BMP.
+    #[test]
+    fn finder_block_handles_newlines_and_utf16_offsets(
+        lines in prop::collection::vec("[a-zA-Z0-9 😀é]{0,24}", 1..12),
+        use_crlf in proptest::bool::ANY,
+        raw_name in "[a-zA-Z0-9._\r\n/-]{1,20}",
+        one_per_line in proptest::bool::ANY,
+    ) {
+        let eol = if use_crlf { "\r\n" } else { "\n" };
+        let needle = "hit";
+        let view = format!("prefix {needle} {} {needle}", lines.join(&format!(" {needle}{eol}")));
+        let hits: Vec<Range<usize>> = view
+            .match_indices(needle)
+            .map(|(i, m)| i..i + m.len())
+            .collect();
+        let options = Options {
+            match_case: true,
+            ..Options::default()
+        };
+        let summary = Summary {
+            query: needle,
+            options: &options,
+            selection: false,
+            line_filter: false,
+            searched: 1,
+            grouping: "",
+        };
+        let full = finder_block(
+            &summary,
+            &[FileHits {
+                name: &raw_name,
+                view: &view,
+                hits: &hits,
+            }],
+            one_per_line,
+        );
+        let extracted = HitLines::extract(&view, &hits);
+        let from_extracted = finder_block_with(
+            &summary,
+            &[FileResult {
+                name: &raw_name,
+                source: FileSource::Lines(&extracted),
+                hits: &hits,
+            }],
+            one_per_line,
+        );
+        prop_assert_eq!(&full, &from_extracted);
+        let file_lines = full.lines.iter().filter(|l| matches!(l.kind, Kind::File)).count();
+        prop_assert_eq!(file_lines, usize::from(!hits.is_empty()));
+        let seg_total: usize = full
+            .lines
+            .iter()
+            .filter(|l| matches!(l.kind, Kind::Hit(_)))
+            .map(|l| l.segments.len())
+            .sum();
+        prop_assert_eq!(seg_total, hits.len());
     }
 }

@@ -24,7 +24,8 @@ mod tables;
 use std::fmt;
 use std::ops::Range;
 
-use npp_regex::{EditSource, EmptyMatch, FindFlags, Parts, SearchDocument};
+pub use npp_regex::EditSource;
+use npp_regex::{EmptyMatch, FindFlags, Parts, SearchDocument};
 
 pub use extended::convert_extended;
 use plain::Find;

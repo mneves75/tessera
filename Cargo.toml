@@ -160,6 +160,10 @@ serde_json = { opt-level = 3 }
 # build misses on slower x86 hosts; release passes them in seconds.
 npp_core = { opt-level = 3 }
 npp_regex = { opt-level = 3 }
+run_workspace = { opt-level = 3 }
+notes_core = { opt-level = 3 }
+unicode-normalization = { opt-level = 3 }
+pulldown-cmark = { opt-level = 3 }
 quick-xml = { opt-level = 3 }
 roxmltree = { opt-level = 3 }
 
