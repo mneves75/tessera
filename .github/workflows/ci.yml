@@ -72,6 +72,13 @@ jobs:
           persist-credentials: false
       - name: Run Apple extension tests
         run: tools/apple_tests.sh
+      - name: Verify repeatable App Intents builds and cache refusals
+        run: |
+          python3 -I tests/scripts_test.py ScriptReview.test_bundle_reuses_only_identical_intent_objects
+          for run in first second; do
+            tools/build_front_document_intents.sh "$RUNNER_TEMP/$run" "$RUNNER_TEMP/$run/resources"
+          done
+          cmp "$RUNNER_TEMP/first/TesseraFrontDocumentIntents.o" "$RUNNER_TEMP/second/TesseraFrontDocumentIntents.o"
       - name: Run TLA+ formal model checks
         shell: bash
         run: |

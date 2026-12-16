@@ -274,28 +274,34 @@ class ScriptReview(unittest.TestCase):
                        CARGO_TARGET_DIR=str(root / "target"),
                        PATH=str(root / "bin") + os.pathsep + os.environ["PATH"])
 
-            def run(data, expected=42):
+            def run(data, refusal=None):
                 result = subprocess.run(
                     ["/bin/zsh", str(root / "build.sh")], env=dict(env, TEST_OBJECT=data),
                     capture_output=True, text=True, timeout=15,
                 )
-                self.assertEqual(result.returncode, expected, result.stderr)
-                if expected == 42:
-                    return Path(result.stdout.strip().splitlines()[-1])
+                if refusal:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(refusal, result.stderr)
+                    return
+                self.assertEqual(result.returncode, 42, result.stderr)
+                return Path(result.stdout.strip().splitlines()[-1])
 
             first = run("one")
-            self.assertEqual(first, run("one"))
-            self.assertEqual(first.read_bytes(), b"one")
             modified = first.stat().st_mtime_ns
+            self.assertEqual(first, run("one"))
+            self.assertEqual(first.stat().st_mtime_ns, modified)
+            self.assertEqual(first.read_bytes(), b"one")
             second = run("two")
             self.assertNotEqual(first, second)
             self.assertEqual(second.read_bytes(), b"two")
             self.assertEqual(first.stat().st_mtime_ns, modified)
             first.write_bytes(b"corrupt")
-            run("one", 1)
+            run("one", f"mismatched App Intents object at {first}")
+            self.assertEqual(first.read_bytes(), b"corrupt")
             first.unlink()
             first.symlink_to(second)
-            run("one", 1)
+            run("one", "not a regular file; refusing to build")
+            self.assertTrue(first.is_symlink())
             self.assertEqual(second.read_bytes(), b"two")
 
     def test_install_failure_restores_valid_app_with_existing_previous(self):

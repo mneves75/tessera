@@ -13,7 +13,7 @@ as Notepad++ does.
 > **Status:** `1.0.0-beta.9` — feature-complete public beta. See [CHANGELOG.md](CHANGELOG.md) and
 > [docs/SECURITY.md](docs/SECURITY.md) for verified boundaries and known residuals.
 
-Beta 9 reuses byte-identical App Intents link inputs on repeated macOS builds.
+Beta 9 [reuses byte-identical App Intents link inputs](docs/specs/perf-hillclimb/beta-9.md) on repeated macOS builds.
 It still generates metadata and signs the app on each build.
 Beta 8 speeds up [repeated marking and dense search results](docs/specs/perf-hillclimb/beta-8.md).
 
