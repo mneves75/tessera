@@ -7,6 +7,7 @@
 //! - embeds verified local vault images via `safe_save::read_bound_at_most` as `data:` URIs
 //! - embeds MathJax inline/display SVGs without external fonts or scripts
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Cursor;
 use std::path::{Component, Path};
@@ -53,7 +54,13 @@ const EMBEDDED_STYLE: &str = r#"
   }
 }
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+html {
+  -webkit-text-size-adjust: 100%;
+  scrollbar-gutter: stable;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+}
 body {
   margin: 0;
   background: var(--bg);
@@ -61,6 +68,7 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   font-size: 1rem;
   line-height: 1.65;
+  overflow-wrap: break-word;
   font-synthesis-weight: none;
 }
 main {
@@ -74,6 +82,7 @@ h1, h2, h3, h4, h5, h6 {
   font-weight: 640;
   letter-spacing: -0.011em;
   text-wrap: balance;
+  scroll-margin-top: 1.5rem;
 }
 h1 {
   font-size: clamp(1.75rem, 1.35rem + 1.2vw, 2.15rem);
@@ -111,6 +120,7 @@ pre {
   padding: 0.9rem 1rem;
   max-inline-size: 100%;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   tab-size: 4;
   line-height: 1.55;
   margin: 1.1em 0;
@@ -128,6 +138,7 @@ blockquote {
   color: var(--muted);
 }
 ul, ol { margin: 0 0 1em; padding-left: 1.5em; }
+ol li::marker, .footnote-ref, .footnote-label { font-variant-numeric: tabular-nums; }
 li { margin: 0.25em 0; }
 li > p { margin-bottom: 0.35em; }
 input[type="checkbox"] {
@@ -144,6 +155,7 @@ hr {
 }
 .table-wrapper {
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   max-inline-size: 100%;
   margin: 1.2em 0;
   border-radius: 0.3rem;
@@ -178,6 +190,7 @@ img {
 }
 .math-inline svg { display: inline-block; vertical-align: middle; }
 .math-display { margin: 1.2em 0; max-inline-size: 100%; overflow-x: auto; text-align: center; }
+.math-display svg { max-width: 100%; height: auto; }
 .math-fallback { color: var(--muted); }
 .footnote-definition {
   margin-top: 0.8em;
@@ -185,6 +198,7 @@ img {
   border-top: 1px solid var(--border);
   font-size: 0.9em;
   color: var(--muted);
+  scroll-margin-top: 1.5rem;
 }
 .wikilink {
   color: var(--accent);
@@ -242,6 +256,10 @@ pub fn export_html(
         in_table_body: false,
         table_col: 0,
         in_code_block: false,
+        in_heading: None,
+        heading_text: String::new(),
+        heading_html: String::new(),
+        heading_counts: HashMap::new(),
     };
 
     for event in Parser::new_ext(markdown, options) {
@@ -273,6 +291,10 @@ struct RenderState<'a> {
     in_table_body: bool,
     table_col: usize,
     in_code_block: bool,
+    in_heading: Option<(u8, Option<String>)>,
+    heading_text: String,
+    heading_html: String,
+    heading_counts: HashMap<String, usize>,
 }
 
 fn render_image_event(out: &mut String, event: Event<'_>, state: &mut RenderState<'_>) {
@@ -294,9 +316,10 @@ fn render_image_event(out: &mut String, event: Event<'_>, state: &mut RenderStat
 fn render_start_tag(out: &mut String, tag: Tag<'_>, state: &mut RenderState<'_>) {
     match tag {
         Tag::Paragraph => out.push_str("<p>"),
-        Tag::Heading { level, .. } => {
-            let n = heading_num(level);
-            let _ = write!(out, "<h{n}>");
+        Tag::Heading { level, id, .. } => {
+            state.in_heading = Some((heading_num(level), id.map(Into::into)));
+            state.heading_text.clear();
+            state.heading_html.clear();
         }
         Tag::BlockQuote(_) => out.push_str("<blockquote>\n"),
         Tag::CodeBlock(kind) => {
@@ -467,7 +490,55 @@ fn render_end_tag(out: &mut String, end: TagEnd, state: &mut RenderState<'_>) {
     }
 }
 
+fn flush_heading(
+    out: &mut String,
+    state: &mut RenderState<'_>,
+    n: u8,
+    explicit_id: Option<String>,
+) {
+    let slug = unique_heading_id(
+        explicit_id.as_deref().unwrap_or(&state.heading_text),
+        &mut state.heading_counts,
+    );
+    state.heading_text.clear();
+    out.push_str("<h");
+    out.push(char::from(b'0' + n));
+    if !slug.is_empty() {
+        out.push_str(" id=\"");
+        out.push_str(&slug);
+        out.push('"');
+    }
+    out.push('>');
+    out.push_str(&state.heading_html);
+    state.heading_html.clear();
+    out.push_str("</h");
+    out.push(char::from(b'0' + n));
+    out.push_str(">\n");
+}
+
 fn render_event(out: &mut String, event: Event<'_>, state: &mut RenderState<'_>) {
+    if state.in_heading.is_some() {
+        if let Event::End(TagEnd::Heading(level)) = event {
+            let (_, explicit_id) = state.in_heading.take().expect("heading active");
+            flush_heading(out, state, heading_num(level), explicit_id);
+            return;
+        }
+        if state.image.is_none() {
+            match &event {
+                Event::Text(t) | Event::Code(t) => state.heading_text.push_str(t),
+                Event::SoftBreak | Event::HardBreak => state.heading_text.push(' '),
+                _ => {}
+            }
+        }
+        let mut buf = std::mem::take(&mut state.heading_html);
+        render_event_inner(&mut buf, event, state);
+        state.heading_html = buf;
+        return;
+    }
+    render_event_inner(out, event, state);
+}
+
+fn render_event_inner(out: &mut String, event: Event<'_>, state: &mut RenderState<'_>) {
     if state.image.is_some() {
         render_image_event(out, event, state);
         return;
@@ -828,6 +899,28 @@ fn push_slug_id(out: &mut String, raw: &str) {
     }
 }
 
+fn unique_heading_id(raw: &str, counts: &mut HashMap<String, usize>) -> String {
+    let mut base = String::new();
+    push_slug_id(&mut base, raw.trim());
+    if base.is_empty() {
+        return base;
+    }
+    let next = counts.entry(base.clone()).or_insert(0);
+    *next += 1;
+    if *next == 1 {
+        return base;
+    }
+    let mut suffix = *next;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if !counts.contains_key(&candidate) {
+            counts.insert(candidate.clone(), 1);
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
 fn push_escaped_html(out: &mut String, text: &str) {
     let mut last = 0usize;
     for (idx, &b) in text.as_bytes().iter().enumerate() {
@@ -985,6 +1078,70 @@ mod tests {
         assert!(html.contains(":root {\n  color-scheme: light dark;"));
         assert!(html.contains(".table-wrapper:focus-visible, pre:focus-visible"));
         assert!(html.contains(".table-wrapper { overflow: visible; }"));
+        assert!(html.contains("scrollbar-gutter: stable;"));
+        assert!(html.contains("scroll-margin-top: 1.5rem;"));
+        assert!(html.contains("prefers-reduced-motion: no-preference"));
+    }
+
+    #[test]
+    fn headings_emit_deduplicated_ids_matching_wikilinks() {
+        let md = "# Resumo\n\n[[Resumo]]\n\n## Resumo 2\n\n## Resumo\n\n[[Resumo 2]]\n";
+        let html = export_html(md, "Títulos", None, None, None);
+        assert!(html.contains("<h1 id=\"resumo\">Resumo</h1>"));
+        assert!(html.contains("<h2 id=\"resumo-2\">Resumo 2</h2>"));
+        assert!(html.contains("<h2 id=\"resumo-3\">Resumo</h2>"));
+        assert!(html.contains("<a class=\"wikilink\" href=\"#resumo\">Resumo</a>"));
+    }
+
+    #[test]
+    fn rich_note_preserves_anchors_dimensions_and_safe_csp() {
+        use image::codecs::png::PngEncoder;
+        use image::{ExtendedColorType, ImageEncoder as _};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(
+                &vec![140u8; 320 * 180 * 3],
+                320,
+                180,
+                ExtendedColorType::Rgb8,
+            )
+            .expect("encode PNG");
+        std::fs::write(dir.path().join("grafico.png"), &png).expect("write PNG");
+        std::fs::write(
+            dir.path().join("diagrama.svg"),
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80" viewBox="0 0 240 80"><rect width="240" height="80" rx="8" fill="#0b5bd3"/></svg>"##,
+        )
+        .expect("write SVG");
+
+        let md = "\
+# Nota de Auditoria Web\n\n\
+Um parágrafo longo com palavra sem quebra `https://example.invalid/caminho/muito/longo/para/quebrar/em/tela/estreita/sem/transbordamento/horizontal` e link [[Secao Tecnica]] além de nota[^n1].\n\n\
+## Secao Tecnica\n\n\
+Equação em linha $E = mc^2$ e bloco:\n\n\
+$$\n\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}\n$$\n\n\
+## Secao Tecnica\n\n\
+- [x] Tarefa concluída\n- [ ] Tarefa pendente\n\n\
+| Métrica | Linha de Base | Candidata | Ganho |\n\
+| :--- | ---: | ---: | ---: |\n\
+| Busca reversa exata | 12.84 ms | 0.15 ms | 86.8x |\n\
+| Leitura do cofre | 29.34 ms | 4.92 ms | 5.97x |\n\
+| Exportação HTML completa com colunas extras | 1.314 ms | 0.824 ms | 1.60x |\n\n\
+```rust\nfn exemplo_muito_longo_para_rolagem_horizontal_em_mobile(alpha: usize, beta: usize, gamma: usize, delta: usize) -> usize { alpha + beta + gamma + delta }\n```\n\n\
+![Gráfico Local](grafico.png \"Gráfico com dimensões reservadas\")\n\n\
+![Diagrama SVG](diagrama.svg)\n\n\
+![Externa](https://example.com/blocked.png)\n\n\
+[^n1]: Nota de rodapé verificada com rolagem segura.\n";
+
+        let math = MathRenderer::start();
+        let html = export_html(md, "Auditoria Web", Some(dir.path()), None, Some(&math));
+        assert!(html.contains("<h2 id=\"secao-tecnica\">Secao Tecnica</h2>"));
+        assert!(html.contains("<h2 id=\"secao-tecnica-2\">Secao Tecnica</h2>"));
+        assert!(html.contains("width=\"320\" height=\"180\""));
+        assert!(html.contains("width=\"240\" height=\"80\""));
+        assert!(html.contains("<svg"));
+        assert!(html.contains(CSP_META));
     }
 
     #[test]
