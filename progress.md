@@ -1,4 +1,8 @@
-# Tessera `1.0.0-beta.10` progress
+# Tessera `1.0.0-beta.11` progress
+
+Beta 11 ([hillclimb report](docs/specs/perf-hillclimb/beta-11.md)) adds conditional `ETag` HTTP registry caching (`-90.3%` wire bytes vs gzip, `docs/formal/registry-cache/`), SIMD `memrchr` backward search (`4.8×–144.2×`), single-pass `Index::build_with_extra` + $O(N)$ `extract_headings` in `agentnotes_ios_core`, highlight lookup tables, zero-alloc/zero-CLS `agentnotes` HTML export (Chrome CDP `CLS = 0`), `AgentNotesIOS` `TLA+` state-machine proofs + concurrent save livelock fix + constant-height `NoteEditorStatusBar`, expanded `proptest` suites, complexity refactors, and faster dev test/CI builds (`160` formal checks, `TesseraIOSTests` `72/72`, `AgentNotesIOSTests` `16/16`).
+
+## Beta 10
 
 Beta 10 hardens `agentnotes_ios_core` (`safe_save` revision-checked writes, `O_NOFOLLOW` folder binding, FFI length/path validation), fixes async concurrency/accessibility/UI edge cases across `AgentNotesIOS` and `TesseraIOS`, hardens the build/packaging scripts, and aligns release documentation. Verified across all 24 `init.sh` lanes (149 formal checks, 96 lexer goldens, ASan/UBSan, 0 unignored advisories), `coverage_doc_is_current`, `TesseraIOSTests` (72/72), and `AgentNotesIOSTests` (12/12).
 

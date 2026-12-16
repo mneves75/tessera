@@ -65,7 +65,7 @@ The iOS fixed examples live in the
 | `d0f7cc25` | **Property** `integer_and_column_sorts_never_panic_and_return_valid_permutation` generates reversed column bounds. |
 | `1b685dba` | **Regression** `handing_on_guard_resets_on_panic` in [clipboard history](../../crates/tessera/src/panels/clipboard_history.rs). **Model** [CloseRescue](close-rescue/CloseRescue.tla), [ExternalMonitor](external-monitor/ExternalMonitor.tla), and [MacroPlayback](macro-playback/MacroPlayback.tla). |
 
-## Beta 10 properties and models
+## Beta 11 properties and models
 
 - **Properties (`npp_core`)**: `backward_simd_matches_reference` in [plain search](../../crates/npp_core/src/search/plain.rs), `backward_plain_search_keeps_bounds_and_parity_across_unicode_and_split` and `finder_block_handles_newlines_and_utf16_offsets` in [bug ledger properties](../../crates/npp_core/tests/bug_ledger_properties.rs).
 - **Properties (`agentnotes_ios_core`)**: `inspect_headings_and_stats_match_reference`, `scan_vault_keeps_snippet_bounds_and_parity`, `path_and_stem_confinement_rejects_escapes_and_reserved`, and `bound_save_round_trip_and_conflict_detection` in [Agents Notes iOS properties](../../crates/agentnotes_ios_core/tests/properties.rs).

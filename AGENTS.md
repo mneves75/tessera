@@ -1,4 +1,4 @@
-# AGENTS.md — Tessera (`1.0.0-beta.10`)
+# AGENTS.md — Tessera (`1.0.0-beta.11`)
 
 Tessera (working name) is a GPL-3.0-or-later native macOS text editor compatible with Notepad++
 v8.9.9: it reads and writes Notepad++'s configuration and data formats and matches its editing,
@@ -11,9 +11,9 @@ Linux, with its own [AGENTS.md](crates/agentnotes/AGENTS.md)) plus sandboxed ACP
 ([ADR 0022](docs/adr/0022-acp-agents.md), [docs/SECURITY.md](docs/SECURITY.md)).
 The product name never contains "Notepad++" (a trademark).
 
-## Release status (`1.0.0-beta.10`)
+## Release status (`1.0.0-beta.11`)
 
-Tessera and Agents Notes are at public beta **`1.0.0-beta.10`** (with `TesseraIOS` SwiftUI companion via `crates/tessera_ios_core` and `AgentNotesIOS` via `crates/agentnotes_ios_core`). Compatibility with
+Tessera and Agents Notes are at public beta **`1.0.0-beta.11`** (with `TesseraIOS` SwiftUI companion via `crates/tessera_ios_core` and `AgentNotesIOS` via `crates/agentnotes_ios_core`). Compatibility with
 *Notepad++ v8.9.9* formats is the product contract and is strictly preserved; internal crate
 interfaces may evolve cleanly when all workspace callers are migrated together.
 
@@ -40,7 +40,9 @@ each model's `EXPECT` together. See [beta 6 measurements](docs/specs/perf-hillcl
 for the baseline and [beta 7](docs/specs/perf-hillclimb/beta-7.md) for the idle worker test.
 Beta 9 keeps the verified App Intents object under the build root between
 bundle builds. Run the [object model](docs/formal/intent-object/README.md) when changing publication.
-The [beta 8 search benchmark](docs/specs/perf-hillclimb/beta-8.md) measures marking and result construction.
+The [beta 8 search benchmark](docs/specs/perf-hillclimb/beta-8.md) measures marking and result construction,
+and [beta 11](docs/specs/perf-hillclimb/beta-11.md) records the conditional ETag, SIMD backward search,
+vault-scan, zero-CLS export, and dev-test speedups.
 If overriding `TMPDIR` for the macOS proof, use a directory reached through `/tmp` so the
 settings-door test exercises a symlinked ancestor.
 
