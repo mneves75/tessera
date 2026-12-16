@@ -593,7 +593,17 @@ fn registry_cache_revalidates_with_etag_and_drops_validators_on_redirect() {
                     .body(AsyncBody::from(bytes.clone()))
                     .expect("200 redirected")
             }
-            (4, "/registry/v1/latest/registry.json") => redirect("/registry/v1/bad304"),
+            (4, "/registry/v1/latest/registry.json") => {
+                assert!(
+                    request.headers().get(header::IF_NONE_MATCH).is_none(),
+                    "redirected response must not leave cached validators on original URL"
+                );
+                assert!(
+                    request.headers().get(header::IF_MODIFIED_SINCE).is_none(),
+                    "redirected response must not leave cached Last-Modified on original URL"
+                );
+                redirect("/registry/v1/bad304")
+            }
             (5, "/registry/v1/bad304") => Response::builder()
                 .status(304)
                 .body(AsyncBody::empty())
@@ -626,19 +636,43 @@ fn registry_cache_revalidates_with_etag_and_drops_validators_on_redirect() {
     assert_eq!(second.cache.etag.as_deref(), Some("\"v1-etag-rotated\""));
     save_registry_cache(&cache_path, &second.cache).expect("save rotated cache");
 
-    // Redirect hop never leaks If-None-Match / If-Modified-Since and refreshes cache on 200.
+    // Redirect hop never leaks If-None-Match / If-Modified-Since and does not persist validators
+    // from another URL under the original cache key.
     let third = futures::executor::block_on(fetch_registry_cached(
         &client,
         load_registry_cache(&cache_path).as_ref(),
     ))
     .expect("redirected 200");
     assert!(!third.not_modified);
-    assert_eq!(third.cache.etag.as_deref(), Some("\"v2-etag\""));
+    assert_eq!(third.cache.etag, None);
+    assert_eq!(third.cache.last_modified, None);
+    save_registry_cache(&cache_path, &third.cache).expect("save cleared cache");
 
-    // Spurious 304 after a redirect hop (which dropped validators) is refused.
-    let redirected_304 =
-        futures::executor::block_on(fetch_registry_cached(&client, Some(&third.cache)));
+    // Next request after redirected 200 sends no conditional headers, and spurious 304 is refused.
+    let redirected_304 = futures::executor::block_on(fetch_registry_cached(
+        &client,
+        load_registry_cache(&cache_path).as_ref(),
+    ));
     assert!(redirected_304.is_err());
+
+    // Spurious 304 after a redirect hop even with validators still cached is refused.
+    let (redirected_with_cached_304, _) = upstream(|url| {
+        if url.ends_with("/registry/v1/latest/registry.json") {
+            redirect("/registry/v1/bad304")
+        } else {
+            Response::builder()
+                .status(304)
+                .body(AsyncBody::empty())
+                .expect("invalid 304")
+        }
+    });
+    assert!(
+        futures::executor::block_on(fetch_registry_cached(
+            &redirected_with_cached_304,
+            Some(&second.cache),
+        ))
+        .is_err()
+    );
 
     // Spurious 304 on cold cache is refused.
     let (empty_304_client, _) = upstream(|_| {

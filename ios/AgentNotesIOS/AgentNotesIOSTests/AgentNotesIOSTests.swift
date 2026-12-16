@@ -655,4 +655,96 @@ final class AgentNotesIOSTests: XCTestCase {
             }
         }
     }
+
+    @MainActor
+    func testNoteEditorFlushWithRecordVersionVersionsConcurrentEdit() async throws {
+        let versionsDir = scratch.appendingPathComponent("versions", isDirectory: true)
+        try FileManager.default.createDirectory(at: versionsDir, withIntermediateDirectories: true)
+        _ = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "",
+            title: "VersaoConcorrente",
+            initialText: "v0\n"
+        )
+        let engine = VaultEngine(vaultPath: vaultPath, versionsPath: versionsPath)
+        let model = NoteEditorModel(path: "VersaoConcorrente.md", engine: engine)
+        await model.load()
+        XCTAssertTrue(model.isLoaded)
+
+        // Phase 1: autosave (unversioned) in flight on v1 while v2 is typed and flush(recordVersion: true) drains it.
+        model.updateText("v1\n")
+        async let autosave: Bool = model.saveIfNeeded(recordVersion: false)
+        await Task.yield()
+        model.updateText("v2 during autosave\n")
+        let flushedV2 = await model.flush(recordVersion: true)
+        let autoOk = await autosave
+        XCTAssertTrue(flushedV2)
+        XCTAssertTrue(autoOk)
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(model.lastVersionedText, "v2 during autosave\n")
+
+        let latestVersion = try XCTUnwrap(model.versions.first)
+        let versionBody = try await engine.readVersion(path: latestVersion.path)
+        XCTAssertEqual(versionBody, "v2 during autosave\n")
+
+        // Phase 2: flush(recordVersion: true) keeps recordVersion sticky when v3 is typed mid-flight.
+        model.updateText("v3 initial\n")
+        async let versionedFlush: Bool = model.flush(recordVersion: true)
+        await Task.yield()
+        model.updateText("v3 during versioned flush\n")
+        let flushedV3 = await versionedFlush
+        XCTAssertTrue(flushedV3)
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(model.lastVersionedText, "v3 during versioned flush\n")
+
+        let onDisk = try String(
+            contentsOf: vaultURL.appendingPathComponent("VersaoConcorrente.md"),
+            encoding: .utf8
+        )
+        XCTAssertEqual(onDisk, "v3 during versioned flush\n")
+    }
+
+    @MainActor
+    func testLibraryModelFolderFilterChangePreservesDirtyActiveEditorSelection() async throws {
+        let suite = "com.agentnotes.ios.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let versionsDir = scratch.appendingPathComponent("versions", isDirectory: true)
+        try FileManager.default.createDirectory(at: versionsDir, withIntermediateDirectories: true)
+        let noteA = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "PastaA",
+            title: "NotaA",
+            initialText: "# A\ninicial\n"
+        )
+        _ = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "PastaB",
+            title: "NotaB",
+            initialText: "# B\noutro\n"
+        )
+        let store = VaultStore(defaults: defaults, localVaultURL: vaultURL, versionsURL: versionsDir)
+        let library = LibraryModel(store: store)
+        await library.start()
+
+        library.select(noteA.path)
+        let editor = NoteEditorModel(path: noteA.path, engine: store.engine)
+        await editor.load()
+        library.activeEditor = editor
+        editor.updateText("# A\neditada antes do filtro\n")
+
+        library.setFolder("PastaB")
+        await library.refresh()
+
+        XCTAssertEqual(library.selectedPath, noteA.path)
+        XCTAssertTrue(editor.isDirty)
+        let flushed = await editor.flush(recordVersion: false)
+        XCTAssertTrue(flushed)
+        let onDisk = try String(
+            contentsOf: vaultURL.appendingPathComponent(noteA.path),
+            encoding: .utf8
+        )
+        XCTAssertEqual(onDisk, "# A\neditada antes do filtro\n")
+    }
 }

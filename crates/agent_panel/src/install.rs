@@ -926,8 +926,13 @@ pub async fn fetch_registry_cached(
     if !response.status().is_success() {
         bail!("o registro respondeu {}", response.status());
     }
-    let next_etag = header_validator(&response, header::ETAG);
-    let next_last_modified = header_validator(&response, header::LAST_MODIFIED);
+    let was_redirected = response.extensions().get::<Redirected>().is_some();
+    let next_etag = (!was_redirected)
+        .then(|| header_validator(&response, header::ETAG))
+        .flatten();
+    let next_last_modified = (!was_redirected)
+        .then(|| header_validator(&response, header::LAST_MODIFIED))
+        .flatten();
 
     let mut encodings = response.headers().get_all(header::CONTENT_ENCODING).iter();
     let gzip = match (

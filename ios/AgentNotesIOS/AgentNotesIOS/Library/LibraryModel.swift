@@ -87,7 +87,9 @@ final class LibraryModel {
             }
             hasLoaded = true
             if let selectedPath, !notes.contains(where: { $0.path == selectedPath }) {
-                self.selectedPath = nil
+                if !filtering && !hasUnsavedActiveEditor(for: selectedPath) {
+                    self.selectedPath = nil
+                }
             }
         } catch {
             guard !Task.isCancelled, gen == refreshGeneration, vGen == vaultGeneration else { return }
@@ -109,9 +111,7 @@ final class LibraryModel {
     func select(_ path: String?) {
         guard path != selectedPath else { return }
         selectionTask?.cancel()
-        if let editor = activeEditor, editor.path == selectedPath,
-           editor.isDirty || editor.conflictMessage != nil || isFailed(editor.saveState)
-        {
+        if let current = selectedPath, hasUnsavedActiveEditor(for: current) {
             selectionTask = Task { @MainActor [weak self] in
                 _ = await self?.selectNote(path)
             }
@@ -153,6 +153,11 @@ final class LibraryModel {
     private func isFailed(_ state: NoteEditorModel.SaveState) -> Bool {
         if case .failed = state { return true }
         return false
+    }
+
+    private func hasUnsavedActiveEditor(for path: String) -> Bool {
+        guard let editor = activeEditor, editor.path == path else { return false }
+        return editor.isDirty || editor.conflictMessage != nil || isFailed(editor.saveState)
     }
 
     private func ensureActiveEditorFlushed(recordVersion: Bool) async throws {

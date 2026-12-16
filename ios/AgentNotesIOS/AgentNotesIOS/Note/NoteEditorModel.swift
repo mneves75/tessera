@@ -41,7 +41,7 @@ final class NoteEditorModel {
     @ObservationIgnored private var inFlightSaveTask: Task<Bool, Never>?
     @ObservationIgnored private var loadGeneration: UInt64 = 0
     @ObservationIgnored private var editRevision: UInt64 = 0
-    @ObservationIgnored private var lastVersionedText: String?
+    @ObservationIgnored private(set) var lastVersionedText: String?
     @ObservationIgnored private var pendingRecordVersion = false
 
     init(path: String, engine: VaultEngine) {
@@ -134,10 +134,10 @@ final class NoteEditorModel {
 
     @discardableResult
     func saveIfNeeded(recordVersion: Bool) async -> Bool {
-        var requestedVersion = recordVersion
         if recordVersion {
             pendingRecordVersion = true
         }
+        var didRecordOrLoadVersion = false
         while true {
             if let active = inFlightSaveTask {
                 let activeOk = await active.value
@@ -151,25 +151,25 @@ final class NoteEditorModel {
                 return !isDirty
             }
 
-            let needsVersionOnly = pendingRecordVersion && lastVersionedText != text
+            let wantVersion = recordVersion || pendingRecordVersion
+            let needsVersionOnly = wantVersion && lastVersionedText != text
             if !isDirty && !needsVersionOnly {
-                let hadPendingVersion = pendingRecordVersion || requestedVersion
+                let hadPendingVersion = pendingRecordVersion || (recordVersion && !didRecordOrLoadVersion)
                 pendingRecordVersion = false
-                requestedVersion = false
                 if hadPendingVersion {
                     await loadVersions()
+                    didRecordOrLoadVersion = true
                 }
                 return !isDirty && conflictMessage == nil && !isSaveFailed
             }
 
-            let wantVersion = pendingRecordVersion
             pendingRecordVersion = false
-            if wantVersion {
-                requestedVersion = false
-            }
             let succeeded = await performSave(recordVersion: wantVersion)
             if !succeeded {
                 return false
+            }
+            if wantVersion {
+                didRecordOrLoadVersion = true
             }
         }
     }

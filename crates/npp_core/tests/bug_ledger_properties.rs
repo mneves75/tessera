@@ -886,7 +886,8 @@ proptest! {
         };
         let mut flat = Searcher::new(&text);
         let mut split = Searcher::new(&text);
-        split.edit(split_at..split_at, "", EditSource::User).expect("noop split");
+        split.edit(split_at..split_at, "x", EditSource::User).expect("split insert");
+        split.edit(split_at..split_at + 1, "", EditSource::User).expect("split delete");
         let len = text.len() as isize;
 
         let res_flat = flat.find(&needle, len, 0, &opts, Operation::FindNext).expect("flat find");

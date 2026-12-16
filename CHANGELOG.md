@@ -22,7 +22,7 @@ Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versionin
   mobile viewports; constant-height `NoteEditorStatusBar`, TLA+ state machines
   (`agentnotes-ios-editor`, `agentnotes-ios-library`), and a `@MainActor` concurrent save/flush
   livelock fix in `AgentNotesIOS` (`NoteEditorModel` clears `inFlightSaveTask` inside the task
-  `defer` and drains queued dirty/version requests sequentially; 16/16 `AgentNotesIOSTests`).
+  `defer` and drains queued dirty/version requests sequentially; 18/18 `AgentNotesIOSTests`).
 - Expand property suites (`agentnotes_ios_core` 4/4, `npp_core::bug_ledger_properties` 17/17,
   including leading-`/` validation in `validate_rel_folder`), refactor top production
   cognitive-complexity hotspots (`Find::run`, `links::mark`, `matched_tags_pos`,

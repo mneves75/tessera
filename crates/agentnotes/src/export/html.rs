@@ -262,6 +262,16 @@ pub fn export_html(
         heading_counts: HashMap::new(),
     };
 
+    if markdown.contains("[^") {
+        for event in Parser::new_ext(markdown, options) {
+            if let Event::Start(Tag::FootnoteDefinition(label)) = event {
+                let mut fn_id = String::from("fn-");
+                push_slug_id(&mut fn_id, &label);
+                state.heading_counts.insert(fn_id, 1);
+            }
+        }
+    }
+
     for event in Parser::new_ext(markdown, options) {
         render_event(&mut html, event, &mut state);
     }
@@ -1175,5 +1185,14 @@ $$\n\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}\n$$\n\n\
             assert!(out.len() > md.len());
         }
         println!("html_export_bytes={} min_ns={min_ns}", md.len());
+    }
+
+    #[test]
+    fn heading_id_does_not_collide_with_footnote_definition_id() {
+        let md = "# fn-1\n\nTexto com referência[^1].\n\n[^1]: Nota de rodapé.\n";
+        let html = export_html(md, "Colisao", None, None, None);
+        assert_eq!(html.matches("id=\"fn-1\"").count(), 1);
+        assert!(html.contains("<div class=\"footnote-definition\" id=\"fn-1\">"));
+        assert!(html.contains("<h1 id=\"fn-1-2\">fn-1</h1>"));
     }
 }

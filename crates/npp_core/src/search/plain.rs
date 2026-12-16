@@ -1118,8 +1118,13 @@ mod tests {
                 .nth(split_frac.min(doc.chars().count()))
                 .unwrap_or(doc.len());
             let mut buf = npp_regex::SearchDocument::new(&doc);
-            let _ = buf.replace(split_at..split_at, "", npp_regex::EditSource::User);
+            let _ = buf.replace(split_at..split_at, "x", npp_regex::EditSource::User);
+            let _ = buf.replace(split_at..split_at + 1, "", npp_regex::EditSource::User);
             let parts = buf.parts();
+            if split_at > 0 && split_at < doc.len() {
+                let (before, after) = parts.slices(0..parts.len());
+                proptest::prop_assert!(!before.is_empty() && !after.is_empty());
+            }
             let len = parts.len() as isize;
             let lo = raw_max.min(len);
             let hi = raw_min.clamp(lo + 1, (len + 2).max(lo + 1));
@@ -1130,6 +1135,37 @@ mod tests {
                 whole_word,
             };
             proptest::prop_assert_eq!(find.run(hi, lo), backward_reference(&find, hi, lo));
+        }
+    }
+
+    #[test]
+    fn backward_simd_matches_utf8_across_split_boundary() {
+        let doc = "prefix €ßKſé suffix €ßKſé tail";
+        let needle = "ßKſé";
+        let split_at = doc.find('K').expect("split at multi-byte char");
+        let mut buf = npp_regex::SearchDocument::new(doc);
+        let _ = buf.replace(split_at..split_at, "x", npp_regex::EditSource::User);
+        let _ = buf.replace(split_at..split_at + 1, "", npp_regex::EditSource::User);
+        let parts = buf.parts();
+        let (before, after) = parts.slices(0..parts.len());
+        assert!(!before.is_empty() && !after.is_empty());
+
+        for match_case in [true, false] {
+            let find = super::Find {
+                text: parts,
+                search: needle.as_bytes(),
+                match_case,
+                whole_word: false,
+            };
+            let len = parts.len() as isize;
+            assert_eq!(find.run(len, 0), backward_reference(&find, len, 0));
+            let hit = find.run(len, 0).expect("hit");
+            let first_only = find.run(hit.0, 0).expect("earlier cross-split hit");
+            assert_eq!(
+                first_only,
+                backward_reference(&find, hit.0, 0).expect("ref earlier hit")
+            );
+            assert!(first_only.0 < split_at as isize && first_only.0 + first_only.1 > split_at as isize);
         }
     }
 }
