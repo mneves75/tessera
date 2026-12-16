@@ -84,8 +84,12 @@ jobs:
             tools/build_front_document_intents.sh "$RUNNER_TEMP/$run" "$RUNNER_TEMP/$run/resources"
           done
           cmp "$RUNNER_TEMP/first/TesseraFrontDocumentIntents.o" "$RUNNER_TEMP/second/TesseraFrontDocumentIntents.o"
-          metadata=resources/Metadata.appintents/extract.actionsdata
-          cmp "$RUNNER_TEMP/first/$metadata" "$RUNNER_TEMP/second/$metadata"
+          # Supported input types form a set. Keep parameter and enum order significant.
+          for run in first second; do
+            jq -eS '(.actions[].parameters[]?.resolvableInputTypes | select(type == "array")) |= sort' \
+              "$RUNNER_TEMP/$run/resources/Metadata.appintents/extract.actionsdata" > "$RUNNER_TEMP/$run.json"
+          done
+          diff -u "$RUNNER_TEMP/first.json" "$RUNNER_TEMP/second.json"
       - name: Run TLA+ formal model checks
         shell: bash
         run: |
