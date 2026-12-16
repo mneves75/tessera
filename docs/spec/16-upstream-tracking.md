@@ -38,6 +38,11 @@ constraints until the Zed pin or the affected upstream API changes, then rerun t
 - `yawc` stays at 0.4.3. Version 0.4.4 requires its TLS feature for `with_connector`,
   used by the pinned Zed build with default features disabled.
 
+### Beta 11 dependency & fork verification
+
+- Re-verified `zed-industries/zed` and `mneves75/zed`: `v1.32.0` (`53049128656d3c46bf910399794d78b2ae83c10e`) remains the latest stable Zed tag (only prerelease `v1.33.0-pre` exists), and `mneves75/zed` `main` (`4d67291ccc6a397884df458a608ded26aec6fe08`) already matches `v1.32.0`.
+- Bumped declared workspace bounds for `flate2` (`1.1.11`), `pulldown-cmark` (`0.13.6`), `roxmltree` (`0.21.3`) to match resolved lockfile versions, and updated compatible lockfile entries (`indoc` `2.0.9`, `inventory` `0.3.26`, `jobserver` `0.1.36`, `unindent` `0.2.5`) while keeping `rust-embed*` at `8.11.0`, `yawc` at `0.4.3`, `agent-client-protocol*` at `5.5.1`, and `blocking` at `bbb3773a`.
+
 ## Beta 7 idle worker fix
 
 The published `blocking` 1.7.0 keeps idle workers under the pool limit alive.
