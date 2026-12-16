@@ -61,6 +61,14 @@ Cargo uses Zed's toolchain pin through rustup. `build.sh` assembles Tessera.app,
 `crates/agentnotes/bundle.sh` assembles Agents Notes.app and `ios/build_ios.sh` links the
 Rust bridge into the Xcode project.
 
+For each Tessera bundle the Swift compiler generates fresh App Intents metadata
+and a matching object. It runs in an isolated directory with relative output
+arguments so the directory name stays out of the module hash. Cargo gets a
+stable path under the private Apple build directory keyed by the object bytes.
+[Publication and validation](../formal/intent-object/README.md) happen before
+Cargo starts. An existing entry is never overwritten. Removing the build
+root between builds is safe.
+
 The agent catalog request negotiates gzip on explicit refresh. Both the incoming body and
 the expanded JSON are limited to 4 MiB. Local editing requires no catalog request.
 

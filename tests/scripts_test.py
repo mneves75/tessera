@@ -255,6 +255,55 @@ class ScriptReview(unittest.TestCase):
                 self.assertIn(expected_msg, result.stderr)
                 self.assertEqual(leftovers, [])
 
+    def test_bundle_reuses_only_identical_intent_objects(self):
+        with tempfile.TemporaryDirectory(prefix="tessera-intents-") as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            for name in ("build.sh", "rust-toolchain.toml", "tools/pinned_toolchain.zsh"):
+                (root / name).write_bytes((REPO / name).read_bytes())
+            stub(root / "tools/build_front_document_intents.sh",
+                 'printf %s "$TEST_OBJECT" > "$1/TesseraFrontDocumentIntents.o"')
+            rustc = pinned_rustc(root)
+            # Stop at the first Cargo call, before packaging or signing.
+            stub(root / "bin/rustup", f"""
+                if [ "$1" = which ]; then echo "{rustc}"; exit 0; fi
+                echo "$TESSERA_FRONT_INTENTS_OBJECT"
+                exit 42
+            """)
+            env = dict(os.environ, TESSERA_BUILD_ROOT=str(root / "build"),
+                       CARGO_TARGET_DIR=str(root / "target"),
+                       PATH=str(root / "bin") + os.pathsep + os.environ["PATH"])
+
+            def run(data, refusal=None):
+                result = subprocess.run(
+                    ["/bin/zsh", str(root / "build.sh")], env=dict(env, TEST_OBJECT=data),
+                    capture_output=True, text=True, timeout=15,
+                )
+                if refusal:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(refusal, result.stderr)
+                    return
+                self.assertEqual(result.returncode, 42, result.stderr)
+                return Path(result.stdout.strip().splitlines()[-1])
+
+            first = run("one")
+            modified = first.stat().st_mtime_ns
+            self.assertEqual(first, run("one"))
+            self.assertEqual(first.stat().st_mtime_ns, modified)
+            self.assertEqual(first.read_bytes(), b"one")
+            second = run("two")
+            self.assertNotEqual(first, second)
+            self.assertEqual(second.read_bytes(), b"two")
+            self.assertEqual(first.stat().st_mtime_ns, modified)
+            first.write_bytes(b"corrupt")
+            run("one", f"mismatched App Intents object at {first}")
+            self.assertEqual(first.read_bytes(), b"corrupt")
+            first.unlink()
+            first.symlink_to(second)
+            run("one", "not a regular file; refusing to build")
+            self.assertTrue(first.is_symlink())
+            self.assertEqual(second.read_bytes(), b"two")
+
     def test_install_failure_restores_valid_app_with_existing_previous(self):
         # Execute the actual install block, changing only its destination to a fixture.
         source = (REPO / "build.sh").read_text()

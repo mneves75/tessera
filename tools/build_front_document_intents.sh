@@ -6,7 +6,7 @@ if (( $# != 2 )); then
 	print -u2 "usage: $0 <work folder> <app resources>"
 	exit 2
 fi
-work="$1" resources="$2"
+work="${1:a}" resources="${2:a}"
 repo="${0:A:h:h}"
 swift_source="$repo/apple/FrontDocumentIntents/FrontDocumentIntents.swift"
 module=TesseraFrontDocumentIntents
@@ -19,12 +19,15 @@ mkdir -p "$work" "$resources"
 print -rl -- "$swift_source" > "$work/sources.txt"
 print -rl -- "$work/$module.swiftconstvalues" > "$work/constvalues.txt"
 print -r -- '["AppIntent","AppEnum"]' > "$work/protocols.json"
+# Swift embeds a module hash that includes output paths. Keep the temporary
+# directory out of the arguments while compiling each bundle in isolation.
+cd "$work"
 xcrun swiftc -O -wmo -parse-as-library -swift-version 6 -strict-concurrency=complete \
 	-module-name "$module" -target "$target" -sdk "$sdk" -emit-object \
 	-import-objc-header "$repo/apple/FrontDocumentIntents/FrontDocumentIntents.h" \
-	-emit-const-values-path "$work/$module.swiftconstvalues" \
-	-Xfrontend -const-gather-protocols-file -Xfrontend "$work/protocols.json" \
-	"$swift_source" -o "$work/$module.o"
+	-emit-const-values-path "$module.swiftconstvalues" \
+	-Xfrontend -const-gather-protocols-file -Xfrontend protocols.json \
+	"$swift_source" -o "$module.o"
 "$toolchain/usr/bin/appintentsmetadataprocessor" --quiet-warnings \
 	--output "$resources" --toolchain-dir "$toolchain" --module-name "$module" \
 	--sdk-root "$sdk" --xcode-version "$xcode_build" --platform-family macOS \

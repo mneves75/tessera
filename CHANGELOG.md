@@ -2,6 +2,20 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.0.0-beta.9 — 2026-12-15
+
+- Reuse the Swift object path when the fresh compile matches byte for byte.
+  This lets Cargo skip relinking an unchanged Tessera bundle. Add a concurrent
+  publication model and two negative controls.
+- Restore Rust caches on every CI run and upload them only from main.
+  Preserve the same four jobs and all test commands.
+- Update 17 packages in the lockfile and move the workspace and function list
+  readers to quick-xml 0.42. Retain rust-embed, rust-embed-impl and
+  rust-embed-utils at 8.11.0. Version 8.14 generates a reference to
+  EmbeddedCompressedFile missing from Zed v1.32.0’s util re-exports.
+  Keep yawc at 0.4.3 because 0.4.4 gates the connector Zed uses behind a
+  feature disabled by its manifest.
+
 ## 1.0.0-beta.8 — 2026-12-14
 
 - Mark All and token styling merge two ordered sets of marks in one pass.

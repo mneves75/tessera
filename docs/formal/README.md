@@ -11,6 +11,7 @@ allowed by the configuration and need to be checked against the source.
 
 | Model | States and transitions | Properties checked |
 | --- | --- | --- |
+| [intent-object](intent-object/README.md) | Publish, compare, refuse or link with two concurrent builds | An accepted Swift object stays byte-identical to its build's input until linking. |
 | [vault-duplicate](vault-duplicate/README.md) | Lock, read, cover and publish during a competing rename | The copy inherits the exclusion policy of the bytes read. |
 | [safe-save](safe-save/README.md) | Bind, stage, recheck, replace, restore, crash or power loss | Preserve the bound file, racing writes and prior backups under the modeled filesystem semantics. |
 | [reload](reload/README.md) | Prompt, read, apply or refuse while a version or its twin view changes | Stale reload cannot overwrite edits. Twin updates stay scoped to the loaded document. |

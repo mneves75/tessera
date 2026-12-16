@@ -17,7 +17,7 @@ libc.workspace = true
 md-5.workspace = true
 memchr = "2.8"
 npp_regex = { path = "../npp_regex" }
-quick-xml = "0.41"
+quick-xml = "0.42"
 roxmltree.workspace = true
 sha1.workspace = true
 sha2.workspace = true

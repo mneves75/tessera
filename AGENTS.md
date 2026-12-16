@@ -1,4 +1,4 @@
-# AGENTS.md — Tessera (`1.0.0-beta.8`)
+# AGENTS.md — Tessera (`1.0.0-beta.9`)
 
 Tessera (working name) is a GPL-3.0-or-later native macOS text editor compatible with Notepad++
 v8.9.9: it reads and writes Notepad++'s configuration and data formats and matches its editing,
@@ -11,9 +11,9 @@ Linux, with its own [AGENTS.md](crates/agentnotes/AGENTS.md)) plus sandboxed ACP
 ([ADR 0022](docs/adr/0022-acp-agents.md), [docs/SECURITY.md](docs/SECURITY.md)).
 The product name never contains "Notepad++" (a trademark).
 
-## Release status (`1.0.0-beta.8`)
+## Release status (`1.0.0-beta.9`)
 
-Tessera and Agents Notes are at public beta **`1.0.0-beta.8`** (with `TesseraIOS` SwiftUI companion via `crates/tessera_ios_core` and `AgentNotesIOS` via `crates/agentnotes_ios_core`). Compatibility with
+Tessera and Agents Notes are at public beta **`1.0.0-beta.9`** (with `TesseraIOS` SwiftUI companion via `crates/tessera_ios_core` and `AgentNotesIOS` via `crates/agentnotes_ios_core`). Compatibility with
 *Notepad++ v8.9.9* formats is the product contract and is strictly preserved; internal crate
 interfaces may evolve cleanly when all workspace callers are migrated together.
 
@@ -38,6 +38,8 @@ on `PATH` or at `$EVERYSTATE`. `docs/formal/check.sh` verifies its SHA-256 and r
 Keep [the workflow inventory](docs/formal/README.md) and the positive and negative cases in
 each model's `EXPECT` together. See [beta 6 measurements](docs/specs/perf-hillclimb/beta-6.md)
 for the baseline and [beta 7](docs/specs/perf-hillclimb/beta-7.md) for the idle worker test.
+Beta 9 keeps the verified App Intents object under the build root between
+bundle builds. Run the [object model](docs/formal/intent-object/README.md) when changing publication.
 The [beta 8 search benchmark](docs/specs/perf-hillclimb/beta-8.md) measures marking and result construction.
 If overriding `TMPDIR` for the macOS proof, use a directory reached through `/tmp` so the
 settings-door test exercises a symlinked ancestor.
