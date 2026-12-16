@@ -109,14 +109,16 @@ struct NoteListView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(library.selectionCountLabel)
-                Spacer()
+                    .lineLimit(1)
+                Spacer(minLength: 8)
                 if let lastRefresh = library.lastRefresh {
                     Text("Atualizado \(lastRefresh, style: .relative)")
+                        .lineLimit(1)
                 }
             }
-            .font(.caption)
+            .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
             .padding(.horizontal, 20)
             .padding(.vertical, 8)
@@ -234,7 +236,10 @@ struct NoteRow: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Label(note.displayFolder, systemImage: "folder")
+                            .lineLimit(1)
                         Text(note.modifiedDate, style: .relative)
+                            .lineLimit(1)
+                            .monospacedDigit()
                     }
                     if note.hasSecrets || note.excluded {
                         HStack(spacing: 8) {
@@ -245,7 +250,10 @@ struct NoteRow: View {
             } else {
                 HStack(spacing: 8) {
                     Label(note.displayFolder, systemImage: "folder")
+                        .lineLimit(1)
                     Text(note.modifiedDate, style: .relative)
+                        .lineLimit(1)
+                        .monospacedDigit()
                     Spacer(minLength: 0)
                     metadataBadges
                 }
@@ -260,11 +268,13 @@ struct NoteRow: View {
     private var metadataBadges: some View {
         if note.hasSecrets {
             Label("Segredos", systemImage: "lock.shield")
+                .lineLimit(1)
                 .foregroundStyle(differentiateWithoutColor ? Color.primary : AgentNotesTheme.ochre)
                 .accessibilityLabel("Possíveis segredos nesta nota")
         }
         if note.excluded {
             Label("Fora dos agentes", systemImage: "person.badge.minus")
+                .lineLimit(1)
                 .foregroundStyle(differentiateWithoutColor ? Color.primary : AgentNotesTheme.danger)
         }
     }

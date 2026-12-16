@@ -48,12 +48,12 @@ Upgrades follow [16-upstream-tracking.md](16-upstream-tracking.md).
 - Notepad++'s auto-updater, and Plugins Admin's Available and Updates tabs, which download a list
   from the network. Tessera's Plugins Admin manages installed plugins only (chapter 10).
 
-## Status (`1.0.0-beta.10`)
+## Status (`1.0.0-beta.11`)
 
 Milestones M0–M9, macOS power tools (`docs/specs/bbedit-features/spec.md`), speed and audit
-hardening, Agents Notes and sandboxed ACP agents (`docs/specs/agentnotes/plan.md`), formal
-verification ([149 model and trace checks](../formal/README.md)), property-testing suites, security residual closure, and the
-native SwiftUI iOS/iPadOS companions (`TesseraIOS` & `AgentNotesIOS`) are all consolidated into **`1.0.0-beta.10`**
+hardening ([beta-11.md](../specs/perf-hillclimb/beta-11.md)), Agents Notes and sandboxed ACP agents (`docs/specs/agentnotes/plan.md`), formal
+verification ([160 model and trace checks](../formal/README.md)), property-testing suites, security residual closure, and the
+native SwiftUI iOS/iPadOS companions (`TesseraIOS` & `AgentNotesIOS`) are all consolidated into **`1.0.0-beta.11`**
 on **Zed v1.32.0** ([15-roadmap.md](15-roadmap.md)). Counts
 from the generated docs:
 

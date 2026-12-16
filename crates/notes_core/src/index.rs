@@ -91,17 +91,31 @@ fn cmp_recency(a: &Note, b: &Note) -> std::cmp::Ordering {
 
 impl Index {
     pub fn build(vault: &Vault) -> Result<Index, VaultError> {
-        let (mut built, skipped) = vault.scan_map(|note, body| Entry::new(note, &body))?;
-        built.sort_unstable_by(|a, b| a.note.path.cmp(&b.note.path));
+        let (index, _) = Self::build_with_extra(vault, |_, _| ())?;
+        Ok(index)
+    }
+
+    pub fn build_with_extra<M: Send>(
+        vault: &Vault,
+        extra: impl Fn(&Note, &str) -> M + Sync,
+    ) -> Result<(Index, HashMap<String, M>), VaultError> {
+        let (mut built, skipped) = vault.scan_map(|note, body| {
+            let meta = extra(&note, &body);
+            let entry = Entry::new(note, &body);
+            (entry, meta)
+        })?;
+        built.sort_unstable_by(|a, b| a.0.note.path.cmp(&b.0.note.path));
         let count = built.len();
         let mut slots = Vec::with_capacity(count);
+        let mut extras = HashMap::with_capacity(count);
         let mut by_path = BTreeMap::new();
         let mut by_title: HashMap<String, Vec<usize>> = HashMap::with_capacity(count);
         let mut by_link: HashMap<String, Vec<usize>> = HashMap::with_capacity(count);
         let mut by_modified = Vec::with_capacity(count);
 
-        for (id, entry) in built.into_iter().enumerate() {
+        for (id, (entry, meta)) in built.into_iter().enumerate() {
             let path = entry.note.path.clone();
+            extras.insert(path.clone(), meta);
             by_title
                 .entry(entry.title_key.clone())
                 .or_default()
@@ -120,15 +134,18 @@ impl Index {
             cmp_recency(na, nb)
         });
 
-        Ok(Index {
-            slots,
-            free_slots: Vec::new(),
-            by_path,
-            by_modified,
-            by_title,
-            by_link,
-            skipped,
-        })
+        Ok((
+            Index {
+                slots,
+                free_slots: Vec::new(),
+                by_path,
+                by_modified,
+                by_title,
+                by_link,
+                skipped,
+            },
+            extras,
+        ))
     }
 
     pub(crate) fn entry(&self, id: usize) -> Option<&Entry> {

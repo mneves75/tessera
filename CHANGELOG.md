@@ -2,6 +2,37 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.0.0-beta.11 — 2026-12-16
+
+- Add persistent conditional `ETag` / `If-None-Match` HTTP registry caching across
+  `agent_panel` and `agentnotes` (`safe_save`), exclude `304 Not Modified` from
+  `InstallWindow::send` redirect rejections, and verify with TLA+ (`docs/formal/registry-cache/`,
+  3/3 EXPECT checks), cutting conditional fetches by 90.3% vs gzip (`13,219 B -> 1,280 B`)
+  and 98.4% vs uncompressed (`79,476 B -> 1,280 B`).
+- Accelerate hot Rust & iOS core paths (`docs/specs/perf-hillclimb/beta-11.md`):
+  SIMD `memchr::memrchr`/`memrchr2` backward plain search in `npp_core` (`4.8×–144.2×` on
+  9.12 MB), single-pass `notes_core::Index::build_with_extra` + $O(N)$ `extract_headings`
+  cursor in `agentnotes_ios_core` (`4.39 ms` 200-note scan [6.69×], `0.12 ms` 1,000 headings
+  [74.4×]) preserving all `beta.10` boundary hardening, `tessera::highlight::Lexed` lookup
+  tables, and zero-alloc `agentnotes` HTML escaping (`2.15×`, `1.60×` with deduplicated
+  heading `id`s).
+- Harden web & mobile layout stability and iOS concurrency: modern zero-CLS CSS
+  (`scrollbar-gutter: stable`, `scroll-margin-top`, tabular numbers, responsive math SVG) in
+  `agentnotes` HTML export verified at `CLS = 0` in headless Chrome CDP across desktop and
+  mobile viewports; constant-height `NoteEditorStatusBar`, TLA+ state machines
+  (`agentnotes-ios-editor`, `agentnotes-ios-library`), and a `@MainActor` concurrent save/flush
+  livelock fix in `AgentNotesIOS` (`NoteEditorModel` clears `inFlightSaveTask` inside the task
+  `defer` and drains queued dirty/version requests sequentially; 18/18 `AgentNotesIOSTests`).
+- Expand property suites (`agentnotes_ios_core` 4/4, `npp_core::bug_ledger_properties` 17/17,
+  including leading-`/` validation in `validate_rel_folder`), refactor top production
+  cognitive-complexity hotspots (`Find::run`, `links::mark`, `matched_tags_pos`,
+  `html::render_event`, `integer_compare`), remove dead FFI helpers, apply empirically filtered
+  `[profile.dev.package]` `opt-level = 3` (`run_workspace` proptests 3.29×–3.94× faster) + CI
+  speedups, align `flate2 1.1.11` / `pulldown-cmark 0.13.6` / `roxmltree 0.21.3` and compatible
+  lockfile crates (`indoc`, `inventory`, `jobserver`, `unindent`). Upstream Zed remains pinned
+  at `v1.32.0` (`v1.33.0-pre` is prerelease); `@ui-sdk/*` is not applicable to these native
+  Rust/GPUI and SwiftUI apps with script-free HTML export.
+
 ## 1.0.0-beta.10 — 2026-12-16
 
 - Harden `agentnotes_ios_core` FFI and vault boundaries: check argument length limits

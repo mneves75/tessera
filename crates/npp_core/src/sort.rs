@@ -171,6 +171,84 @@ fn signum(ordering: Ordering) -> i64 {
     }
 }
 
+fn parse_signed_digit(slice: &[u16], idx: usize) -> (bool, i64) {
+    if is_digit(slice[idx]) {
+        return (true, 1);
+    }
+    let neg = idx + 1 < slice.len() && slice[idx] == MINUS && is_digit(slice[idx + 1]);
+    (neg, -1)
+}
+
+fn compare_numbers(
+    a: &[u16],
+    ai: &mut usize,
+    b: &[u16],
+    bi: &mut usize,
+    a_sign: i64,
+    b_sign: i64,
+) -> i64 {
+    if a_sign != b_sign {
+        return if a_sign == 1 { 1 } else { -1 };
+    }
+    if a_sign == -1 {
+        *ai += 1;
+        *bi += 1;
+    }
+    let digits_end = |s: &[u16], from: usize| {
+        s[from..]
+            .iter()
+            .position(|u| !is_digit(*u))
+            .map_or(s.len(), |p| from + p)
+    };
+    let a_end = digits_end(a, *ai);
+    let b_end = digits_end(b, *bi);
+    let mut a_zeros = 0i64;
+    while *ai < a.len() && a[*ai] == ZERO {
+        a_zeros += 1;
+        *ai += 1;
+    }
+    let mut b_zeros = 0i64;
+    while *bi < b.len() && b[*bi] == ZERO {
+        b_zeros += 1;
+        *bi += 1;
+    }
+    let (a_length, b_length) = (a_end - *ai, b_end - *bi);
+    if a_length != b_length {
+        return signum(a_length.cmp(&b_length)) * a_sign;
+    }
+    while *ai < a.len() && is_digit(a[*ai]) && *bi < b.len() && is_digit(b[*bi]) {
+        let diff = (i64::from(a[*ai]) - i64::from(b[*bi])) * a_sign;
+        *ai += 1;
+        *bi += 1;
+        if diff != 0 {
+            return diff;
+        }
+    }
+    b_zeros - a_zeros
+}
+
+fn compare_non_numbers(a: &[u16], ai: &mut usize, b: &[u16], bi: &mut usize) -> i64 {
+    if a[*ai] == MINUS {
+        *ai += 1;
+    }
+    if b[*bi] == MINUS {
+        *bi += 1;
+    }
+    let chunk_end = |s: &[u16], from: usize| {
+        s[from..]
+            .iter()
+            .position(|u| is_digit(*u) || *u == MINUS)
+            .map(|p| from + p)
+    };
+    let a_end = chunk_end(a, *ai);
+    let b_end = chunk_end(b, *bi);
+    let result = signum(a[*ai..a_end.unwrap_or(a.len())].cmp(&b[*bi..b_end.unwrap_or(b.len())]));
+    // npos: the next pass compares what is left, which is nothing on that side.
+    *ai = a_end.unwrap_or(usize::MAX);
+    *bi = b_end.unwrap_or(usize::MAX);
+    result
+}
+
 /// `IntegerSorter`'s comparison, `Sorters.h:161-327`, step for step: a negative result means `a`
 /// sorts first.
 fn integer_compare(a: &[u16], b: &[u16]) -> i64 {
@@ -181,86 +259,16 @@ fn integer_compare(a: &[u16], b: &[u16]) -> i64 {
             result = signum(a[ai.min(a.len())..].cmp(&b[bi.min(b.len())..]));
             break;
         }
-        let mut a_is_number = is_digit(a[ai]);
-        let mut a_sign = 1i64;
-        if !a_is_number && ai + 1 < a.len() {
-            a_is_number = a[ai] == MINUS && is_digit(a[ai + 1]);
-            a_sign = -1;
-        }
-        let mut b_is_number = is_digit(b[bi]);
-        let mut b_sign = 1i64;
-        if !b_is_number && bi + 1 < b.len() {
-            b_is_number = b[bi] == MINUS && is_digit(b[bi + 1]);
-            b_sign = -1;
-        }
+        let (a_is_number, a_sign) = parse_signed_digit(a, ai);
+        let (b_is_number, b_sign) = parse_signed_digit(b, bi);
         if a_is_number != b_is_number {
             result = i64::from(a[ai]) - i64::from(b[bi]);
             ai += 1;
             bi += 1;
         } else if a_is_number {
-            if a_sign != b_sign {
-                result = if a_sign == 1 { 1 } else { -1 };
-            } else {
-                if a_sign == -1 {
-                    ai += 1;
-                    bi += 1;
-                }
-                let digits_end = |s: &[u16], from: usize| {
-                    s[from..]
-                        .iter()
-                        .position(|u| !is_digit(*u))
-                        .map_or(s.len(), |p| from + p)
-                };
-                let a_end = digits_end(a, ai);
-                let b_end = digits_end(b, bi);
-                let mut a_zeros = 0i64;
-                while ai < a.len() && a[ai] == ZERO {
-                    a_zeros += 1;
-                    ai += 1;
-                }
-                let mut b_zeros = 0i64;
-                while bi < b.len() && b[bi] == ZERO {
-                    b_zeros += 1;
-                    bi += 1;
-                }
-                let (a_length, b_length) = (a_end - ai, b_end - bi);
-                if a_length != b_length {
-                    result = signum(a_length.cmp(&b_length)) * a_sign;
-                } else {
-                    while result == 0
-                        && ai < a.len()
-                        && is_digit(a[ai])
-                        && bi < b.len()
-                        && is_digit(b[bi])
-                    {
-                        result = (i64::from(a[ai]) - i64::from(b[bi])) * a_sign;
-                        ai += 1;
-                        bi += 1;
-                    }
-                    if result == 0 {
-                        result = b_zeros - a_zeros;
-                    }
-                }
-            }
+            result = compare_numbers(a, &mut ai, b, &mut bi, a_sign, b_sign);
         } else {
-            if a[ai] == MINUS {
-                ai += 1;
-            }
-            if b[bi] == MINUS {
-                bi += 1;
-            }
-            let chunk_end = |s: &[u16], from: usize| {
-                s[from..]
-                    .iter()
-                    .position(|u| is_digit(*u) || *u == MINUS)
-                    .map(|p| from + p)
-            };
-            let a_end = chunk_end(a, ai);
-            let b_end = chunk_end(b, bi);
-            result = signum(a[ai..a_end.unwrap_or(a.len())].cmp(&b[bi..b_end.unwrap_or(b.len())]));
-            // npos: the next pass compares what is left, which is nothing on that side.
-            ai = a_end.unwrap_or(usize::MAX);
-            bi = b_end.unwrap_or(usize::MAX);
+            result = compare_non_numbers(a, &mut ai, b, &mut bi);
         }
     }
     result

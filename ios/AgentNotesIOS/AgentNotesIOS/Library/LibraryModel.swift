@@ -20,6 +20,7 @@ final class LibraryModel {
 
     /// Editor currently on screen, so switching notes or backgrounding the app flushes it.
     @ObservationIgnored var activeEditor: NoteEditorModel?
+    @ObservationIgnored private var vaultGeneration: UInt64 = 0
     @ObservationIgnored private var refreshGeneration: UInt64 = 0
     @ObservationIgnored private var selectionTask: Task<Void, Never>?
 
@@ -62,33 +63,39 @@ final class LibraryModel {
 
     func refresh() async {
         refreshGeneration &+= 1
+        let vGen = vaultGeneration
         let gen = refreshGeneration
+        let currentQuery = query
+        let currentFolder = folderFilter ?? ""
+        let filtering = isFiltering
         if !hasLoaded {
             isLoading = true
         }
         do {
             let result = try await store.engine.scan(
-                query: query,
-                folder: folderFilter ?? ""
+                query: currentQuery,
+                folder: currentFolder
             )
-            guard gen == refreshGeneration else { return }
+            guard !Task.isCancelled, gen == refreshGeneration, vGen == vaultGeneration else { return }
             notes = result.notes
             folders = result.folders
             skipped = result.skipped
             errorMessage = nil
             lastRefresh = .now
-            if !isFiltering {
+            if !filtering {
                 unfilteredCount = result.notes.count
             }
             hasLoaded = true
             if let selectedPath, !notes.contains(where: { $0.path == selectedPath }) {
-                self.selectedPath = nil
+                if !filtering && !hasUnsavedActiveEditor(for: selectedPath) {
+                    self.selectedPath = nil
+                }
             }
         } catch {
-            guard gen == refreshGeneration else { return }
+            guard !Task.isCancelled, gen == refreshGeneration, vGen == vaultGeneration else { return }
             errorMessage = error.localizedDescription
         }
-        if gen == refreshGeneration {
+        if gen == refreshGeneration, vGen == vaultGeneration {
             isLoading = false
         }
     }
@@ -104,9 +111,7 @@ final class LibraryModel {
     func select(_ path: String?) {
         guard path != selectedPath else { return }
         selectionTask?.cancel()
-        if let editor = activeEditor, editor.path == selectedPath,
-           editor.isDirty || editor.conflictMessage != nil || isFailed(editor.saveState)
-        {
+        if let current = selectedPath, hasUnsavedActiveEditor(for: current) {
             selectionTask = Task { @MainActor [weak self] in
                 _ = await self?.selectNote(path)
             }
@@ -115,7 +120,9 @@ final class LibraryModel {
         let previous = selectedPath
         selectedPath = path
         if let editor = activeEditor, editor.path == previous {
-            Task { _ = await editor.flush(recordVersion: true) }
+            selectionTask = Task { @MainActor in
+                _ = await editor.flush(recordVersion: true)
+            }
         }
     }
 
@@ -148,7 +155,13 @@ final class LibraryModel {
         return false
     }
 
+    private func hasUnsavedActiveEditor(for path: String) -> Bool {
+        guard let editor = activeEditor, editor.path == path else { return false }
+        return editor.isDirty || editor.conflictMessage != nil || isFailed(editor.saveState)
+    }
+
     private func ensureActiveEditorFlushed(recordVersion: Bool) async throws {
+        await selectionTask?.value
         guard await flushActiveEditor(recordVersion: recordVersion) else {
             throw AgentNotesError.core(
                 activeEditor?.conflictMessage ?? "Não foi possível salvar a nota atual antes de continuar."
@@ -219,6 +232,7 @@ final class LibraryModel {
     // MARK: - Vault switching
 
     func openExternalVault(_ url: URL) async {
+        await selectionTask?.value
         guard await flushActiveEditor(recordVersion: true) else {
             errorMessage = activeEditor?.conflictMessage ?? "Não foi possível salvar a nota atual antes de trocar de cofre."
             return
@@ -236,6 +250,7 @@ final class LibraryModel {
     }
 
     func useLocalVault() async {
+        await selectionTask?.value
         guard await flushActiveEditor(recordVersion: true) else {
             errorMessage = activeEditor?.conflictMessage ?? "Não foi possível salvar a nota atual antes de trocar de cofre."
             return
@@ -250,6 +265,7 @@ final class LibraryModel {
     }
 
     private func resetForNewVault() {
+        vaultGeneration &+= 1
         refreshGeneration &+= 1
         query = ""
         folderFilter = nil

@@ -1,4 +1,6 @@
 import Foundation
+import SwiftUI
+import UIKit
 import XCTest
 
 @testable import AgentNotesIOS
@@ -511,5 +513,238 @@ final class AgentNotesIOSTests: XCTestCase {
         XCTAssertEqual(library.selectedPath, "Primeira.md")
         XCTAssertTrue(library.activeEditor === editor)
         XCTAssertFalse(store.isExternal)
+    }
+
+    // MARK: - Explicit State Machines & Layout Stability
+
+    @MainActor
+    func testNoteEditorFlushPersistsEditTypedWhileSaveIsInFlight() async throws {
+        let versionsDir = scratch.appendingPathComponent("versions", isDirectory: true)
+        try FileManager.default.createDirectory(at: versionsDir, withIntermediateDirectories: true)
+        _ = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "",
+            title: "Fluxo",
+            initialText: "v0\n"
+        )
+        let engine = VaultEngine(vaultPath: vaultPath, versionsPath: versionsPath)
+        let model = NoteEditorModel(path: "Fluxo.md", engine: engine)
+        await model.load()
+        XCTAssertTrue(model.isLoaded)
+
+        model.updateText("v1\n")
+        async let firstSave: Bool = model.saveIfNeeded(recordVersion: false)
+        await Task.yield()
+        model.updateText("v2 during save\n")
+        let flushed = await model.flush(recordVersion: false)
+        let firstOk = await firstSave
+        XCTAssertTrue(flushed)
+        XCTAssertTrue(firstOk)
+
+        XCTAssertFalse(model.isDirty)
+        let onDisk = try String(
+            contentsOf: vaultURL.appendingPathComponent("Fluxo.md"),
+            encoding: .utf8
+        )
+        XCTAssertEqual(onDisk, "v2 during save\n")
+    }
+
+    @MainActor
+    func testNoteEditorReloadAndStaleInspectDoNotClobberNewerEdits() async throws {
+        let versionsDir = scratch.appendingPathComponent("versions", isDirectory: true)
+        try FileManager.default.createDirectory(at: versionsDir, withIntermediateDirectories: true)
+        _ = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "",
+            title: "Inspecao",
+            initialText: "# Titulo Inicial\n"
+        )
+        let engine = VaultEngine(vaultPath: vaultPath, versionsPath: versionsPath)
+        let model = NoteEditorModel(path: "Inspecao.md", engine: engine)
+        await model.load()
+
+        async let staleInspect: Void = model.inspectNow()
+        model.updateText("# Novo Titulo\n\n[[Destino]]\n")
+        await staleInspect
+        await model.inspectNow()
+
+        XCTAssertEqual(model.headings.first?.text, "Novo Titulo")
+        XCTAssertEqual(model.links.first?.target, "Destino")
+
+        await model.reloadFromDisk()
+        XCTAssertEqual(model.text, "# Titulo Inicial\n")
+        XCTAssertEqual(model.headings.first?.text, "Titulo Inicial")
+    }
+
+    @MainActor
+    func testLibraryModelOutOfOrderRefreshAndSelectionFlushBeforeMutation() async throws {
+        let suite = "com.agentnotes.ios.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let versionsDir = scratch.appendingPathComponent("versions", isDirectory: true)
+        try FileManager.default.createDirectory(at: versionsDir, withIntermediateDirectories: true)
+        _ = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "",
+            title: "Alfa",
+            initialText: "# Alfa\nalpha-token\n"
+        )
+        _ = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "",
+            title: "Beta",
+            initialText: "# Beta\nbeta-token\n"
+        )
+        let store = VaultStore(defaults: defaults, localVaultURL: vaultURL, versionsURL: versionsDir)
+        let library = LibraryModel(store: store)
+        await library.start()
+
+        library.select("Alfa.md")
+        let editor = NoteEditorModel(path: "Alfa.md", engine: store.engine)
+        await editor.load()
+        library.activeEditor = editor
+        editor.updateText("# Alfa\neditado antes de mover\n")
+
+        // Switch selection and immediately run a vault mutation; mutation must flush pending edit first.
+        library.select("Beta.md")
+        let renamed = try await library.renameNote(path: "Alfa.md", to: "Alfa Renovada", rewriteWikilinks: false)
+        XCTAssertEqual(renamed, "Alfa Renovada.md")
+        let onDisk = try String(
+            contentsOf: vaultURL.appendingPathComponent("Alfa Renovada.md"),
+            encoding: .utf8
+        )
+        XCTAssertEqual(onDisk, "# Alfa\neditado antes de mover\n")
+
+        // Rapid query transitions settle cleanly on the latest query.
+        library.setQuery("alpha-token")
+        async let staleRefresh: Void = library.refresh()
+        library.setQuery("beta-token")
+        await library.refresh()
+        await staleRefresh
+        XCTAssertEqual(library.notes.map(\.path), ["Beta.md"])
+    }
+
+    @MainActor
+    func testNoteEditorStatusBarKeepsConstantHeightAcrossWidthsTypesAndStates() {
+        let states: [(NoteStats?, NoteEditorModel.SaveState, Bool)] = [
+            (nil, .idle, false),
+            (NoteStats(lines: 1, words: 1, chars: 5, readingMinutes: 0), .saving, true),
+            (NoteStats(lines: 420, words: 12_345, chars: 98_765, readingMinutes: 62), .saved(.now), false),
+            (NoteStats(lines: 9999, words: 99_999, chars: 999_999, readingMinutes: 500), .failed("Erro"), true),
+        ]
+        for width in [320.0, 390.0, 1024.0] {
+            for typeSize in [DynamicTypeSize.large, .accessibility3] {
+                let proposal = CGSize(width: width, height: 1000)
+                let sizes = states.map { stats, saveState, isDirty in
+                    UIHostingController(
+                        rootView: NoteEditorStatusBar(
+                            stats: stats,
+                            saveState: saveState,
+                            isDirty: isDirty
+                        )
+                        .dynamicTypeSize(typeSize)
+                    ).sizeThatFits(in: proposal)
+                }
+                let baseline = sizes[0]
+                for (idx, size) in sizes.enumerated() {
+                    let context = "width=\(width) type=\(typeSize) state=\(idx)"
+                    XCTAssertEqual(size.height, baseline.height, accuracy: 0.5, context)
+                    XCTAssertLessThanOrEqual(size.width, width, context)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testNoteEditorFlushWithRecordVersionVersionsConcurrentEdit() async throws {
+        let versionsDir = scratch.appendingPathComponent("versions", isDirectory: true)
+        try FileManager.default.createDirectory(at: versionsDir, withIntermediateDirectories: true)
+        _ = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "",
+            title: "VersaoConcorrente",
+            initialText: "v0\n"
+        )
+        let engine = VaultEngine(vaultPath: vaultPath, versionsPath: versionsPath)
+        let model = NoteEditorModel(path: "VersaoConcorrente.md", engine: engine)
+        await model.load()
+        XCTAssertTrue(model.isLoaded)
+
+        // Phase 1: autosave (unversioned) in flight on v1 while v2 is typed and flush(recordVersion: true) drains it.
+        model.updateText("v1\n")
+        async let autosave: Bool = model.saveIfNeeded(recordVersion: false)
+        await Task.yield()
+        model.updateText("v2 during autosave\n")
+        let flushedV2 = await model.flush(recordVersion: true)
+        let autoOk = await autosave
+        XCTAssertTrue(flushedV2)
+        XCTAssertTrue(autoOk)
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(model.lastVersionedText, "v2 during autosave\n")
+
+        let latestVersion = try XCTUnwrap(model.versions.first)
+        let versionBody = try await engine.readVersion(path: latestVersion.path)
+        XCTAssertEqual(versionBody, "v2 during autosave\n")
+
+        // Phase 2: flush(recordVersion: true) keeps recordVersion sticky when v3 is typed mid-flight.
+        model.updateText("v3 initial\n")
+        async let versionedFlush: Bool = model.flush(recordVersion: true)
+        await Task.yield()
+        model.updateText("v3 during versioned flush\n")
+        let flushedV3 = await versionedFlush
+        XCTAssertTrue(flushedV3)
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(model.lastVersionedText, "v3 during versioned flush\n")
+
+        let onDisk = try String(
+            contentsOf: vaultURL.appendingPathComponent("VersaoConcorrente.md"),
+            encoding: .utf8
+        )
+        XCTAssertEqual(onDisk, "v3 during versioned flush\n")
+    }
+
+    @MainActor
+    func testLibraryModelFolderFilterChangePreservesDirtyActiveEditorSelection() async throws {
+        let suite = "com.agentnotes.ios.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let versionsDir = scratch.appendingPathComponent("versions", isDirectory: true)
+        try FileManager.default.createDirectory(at: versionsDir, withIntermediateDirectories: true)
+        let noteA = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "PastaA",
+            title: "NotaA",
+            initialText: "# A\ninicial\n"
+        )
+        _ = try AgentNotesBridge.createNote(
+            vaultPath: vaultPath,
+            folder: "PastaB",
+            title: "NotaB",
+            initialText: "# B\noutro\n"
+        )
+        let store = VaultStore(defaults: defaults, localVaultURL: vaultURL, versionsURL: versionsDir)
+        let library = LibraryModel(store: store)
+        await library.start()
+
+        library.select(noteA.path)
+        let editor = NoteEditorModel(path: noteA.path, engine: store.engine)
+        await editor.load()
+        library.activeEditor = editor
+        editor.updateText("# A\neditada antes do filtro\n")
+
+        library.setFolder("PastaB")
+        await library.refresh()
+
+        XCTAssertEqual(library.selectedPath, noteA.path)
+        XCTAssertTrue(editor.isDirty)
+        let flushed = await editor.flush(recordVersion: false)
+        XCTAssertTrue(flushed)
+        let onDisk = try String(
+            contentsOf: vaultURL.appendingPathComponent(noteA.path),
+            encoding: .utf8
+        )
+        XCTAssertEqual(onDisk, "# A\neditada antes do filtro\n")
     }
 }

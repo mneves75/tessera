@@ -15,6 +15,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
   GIT_NO_LAZY_FETCH: "1"
 
 # Restore on every run. Only main publishes caches that later PRs and tags can use.
@@ -107,13 +108,13 @@ jobs:
         with:
           key: macos-native
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Test both native RPC clients
+      - name: Test both native RPC clients & Lexilla
         run: |
+          cargo test --locked --no-run -p pi_rpc -p plugin_rpc -p lexilla
           # Keep process-shutdown deadlines independent of the other subprocess tests.
           cargo test --locked -p pi_rpc -- --test-threads=1
           cargo test --locked -p plugin_rpc
-      - name: Run all Lexilla tests on the editor platform
-        run: cargo test --locked -p lexilla
+          cargo test --locked -p lexilla
 
   vendor-and-formal:
     name: Vendored Zed & ACP refusals (macOS)

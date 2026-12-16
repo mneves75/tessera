@@ -7,6 +7,7 @@
 //! - embeds verified local vault images via `safe_save::read_bound_at_most` as `data:` URIs
 //! - embeds MathJax inline/display SVGs without external fonts or scripts
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Cursor;
 use std::path::{Component, Path};
@@ -53,7 +54,13 @@ const EMBEDDED_STYLE: &str = r#"
   }
 }
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+html {
+  -webkit-text-size-adjust: 100%;
+  scrollbar-gutter: stable;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+}
 body {
   margin: 0;
   background: var(--bg);
@@ -61,6 +68,7 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   font-size: 1rem;
   line-height: 1.65;
+  overflow-wrap: break-word;
   font-synthesis-weight: none;
 }
 main {
@@ -74,6 +82,7 @@ h1, h2, h3, h4, h5, h6 {
   font-weight: 640;
   letter-spacing: -0.011em;
   text-wrap: balance;
+  scroll-margin-top: 1.5rem;
 }
 h1 {
   font-size: clamp(1.75rem, 1.35rem + 1.2vw, 2.15rem);
@@ -111,6 +120,7 @@ pre {
   padding: 0.9rem 1rem;
   max-inline-size: 100%;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   tab-size: 4;
   line-height: 1.55;
   margin: 1.1em 0;
@@ -128,6 +138,7 @@ blockquote {
   color: var(--muted);
 }
 ul, ol { margin: 0 0 1em; padding-left: 1.5em; }
+ol li::marker, .footnote-ref, .footnote-label { font-variant-numeric: tabular-nums; }
 li { margin: 0.25em 0; }
 li > p { margin-bottom: 0.35em; }
 input[type="checkbox"] {
@@ -144,6 +155,7 @@ hr {
 }
 .table-wrapper {
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   max-inline-size: 100%;
   margin: 1.2em 0;
   border-radius: 0.3rem;
@@ -178,6 +190,7 @@ img {
 }
 .math-inline svg { display: inline-block; vertical-align: middle; }
 .math-display { margin: 1.2em 0; max-inline-size: 100%; overflow-x: auto; text-align: center; }
+.math-display svg { max-width: 100%; height: auto; }
 .math-fallback { color: var(--muted); }
 .footnote-definition {
   margin-top: 0.8em;
@@ -185,6 +198,7 @@ img {
   border-top: 1px solid var(--border);
   font-size: 0.9em;
   color: var(--muted);
+  scroll-margin-top: 1.5rem;
 }
 .wikilink {
   color: var(--accent);
@@ -221,12 +235,16 @@ pub fn export_html(
         | Options::ENABLE_MATH
         | Options::ENABLE_WIKILINKS;
 
-    let mut html = String::with_capacity(EMBEDDED_STYLE.len() + markdown.len() * 2);
-    let escaped_title = escape_html(title);
-    let _ = write!(
-        html,
-        "<!DOCTYPE html>\n<html lang=\"pt-BR\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n{CSP_META}\n<title>{escaped_title}</title>\n<style>{EMBEDDED_STYLE}</style>\n</head>\n<body>\n<main>\n"
+    let mut html = String::with_capacity(EMBEDDED_STYLE.len() + markdown.len() * 2 + 256);
+    html.push_str(
+        "<!DOCTYPE html>\n<html lang=\"pt-BR\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n",
     );
+    html.push_str(CSP_META);
+    html.push_str("\n<title>");
+    push_escaped_html(&mut html, title);
+    html.push_str("</title>\n<style>");
+    html.push_str(EMBEDDED_STYLE);
+    html.push_str("</style>\n</head>\n<body>\n<main>\n");
     let mut state = RenderState {
         vault,
         note_dir,
@@ -238,7 +256,63 @@ pub fn export_html(
         in_table_body: false,
         table_col: 0,
         in_code_block: false,
+        in_heading: None,
+        heading_text: String::new(),
+        heading_html: String::new(),
+        heading_counts: HashMap::new(),
+        heading_redirects: HashMap::new(),
     };
+
+    if markdown.contains("[^") {
+        let mut footnote_ids = Vec::new();
+        for event in Parser::new_ext(markdown, options) {
+            if let Event::Start(Tag::FootnoteDefinition(label)) = event {
+                let mut fn_id = String::from("fn-");
+                push_slug_id(&mut fn_id, &label);
+                state.heading_counts.insert(fn_id.clone(), 1);
+                footnote_ids.push(fn_id);
+            }
+        }
+        if !footnote_ids.is_empty() {
+            let mut sim_counts = state.heading_counts.clone();
+            let mut active_id: Option<String> = None;
+            let mut heading_text = String::new();
+            let mut in_image = false;
+            for event in Parser::new_ext(markdown, options) {
+                match event {
+                    Event::Start(Tag::Heading { id, .. }) => {
+                        active_id = Some(id.map(Into::into).unwrap_or_default());
+                        heading_text.clear();
+                    }
+                    Event::Start(Tag::Image { .. }) if active_id.is_some() => in_image = true,
+                    Event::End(TagEnd::Image) if active_id.is_some() => in_image = false,
+                    Event::Text(t) | Event::Code(t) if active_id.is_some() && !in_image => {
+                        heading_text.push_str(&t);
+                    }
+                    Event::SoftBreak | Event::HardBreak if active_id.is_some() && !in_image => {
+                        heading_text.push(' ');
+                    }
+                    Event::End(TagEnd::Heading(_)) => {
+                        if let Some(explicit) = active_id.take() {
+                            let raw = if explicit.is_empty() {
+                                heading_text.trim()
+                            } else {
+                                explicit.trim()
+                            };
+                            let mut base = String::new();
+                            push_slug_id(&mut base, raw);
+                            let assigned = unique_heading_id(raw, &mut sim_counts);
+                            if state.heading_counts.contains_key(&base) && assigned != base {
+                                state.heading_redirects.entry(base).or_insert(assigned);
+                            }
+                            heading_text.clear();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
 
     for event in Parser::new_ext(markdown, options) {
         render_event(&mut html, event, &mut state);
@@ -269,246 +343,317 @@ struct RenderState<'a> {
     in_table_body: bool,
     table_col: usize,
     in_code_block: bool,
+    in_heading: Option<(u8, Option<String>)>,
+    heading_text: String,
+    heading_html: String,
+    heading_counts: HashMap<String, usize>,
+    heading_redirects: HashMap<String, String>,
+}
+
+fn render_image_event(out: &mut String, event: Event<'_>, state: &mut RenderState<'_>) {
+    let Some(pending) = &mut state.image else {
+        return;
+    };
+    match event {
+        Event::End(TagEnd::Image) => {
+            if let Some(img) = state.image.take() {
+                emit_image(out, &img, state.vault, state.note_dir);
+            }
+        }
+        Event::Text(t) | Event::Code(t) => pending.alt.push_str(&t),
+        Event::SoftBreak | Event::HardBreak => pending.alt.push(' '),
+        _ => {}
+    }
+}
+
+fn render_start_tag(out: &mut String, tag: Tag<'_>, state: &mut RenderState<'_>) {
+    match tag {
+        Tag::Paragraph => out.push_str("<p>"),
+        Tag::Heading { level, id, .. } => {
+            state.in_heading = Some((heading_num(level), id.map(Into::into)));
+            state.heading_text.clear();
+            state.heading_html.clear();
+        }
+        Tag::BlockQuote(_) => out.push_str("<blockquote>\n"),
+        Tag::CodeBlock(kind) => {
+            state.in_code_block = true;
+            match kind {
+                CodeBlockKind::Fenced(lang) if !lang.trim().is_empty() => {
+                    out.push_str("<pre><code class=\"language-");
+                    push_escaped_html(out, lang.trim());
+                    out.push_str("\">");
+                }
+                _ => out.push_str("<pre><code>"),
+            }
+        }
+        Tag::HtmlBlock => {}
+        Tag::List(None) => out.push_str("<ul>\n"),
+        Tag::List(Some(1)) => out.push_str("<ol>\n"),
+        Tag::List(Some(start)) => {
+            let _ = writeln!(out, "<ol start=\"{start}\">");
+        }
+        Tag::Item => out.push_str("<li>"),
+        Tag::FootnoteDefinition(label) => {
+            out.push_str("<div class=\"footnote-definition\" id=\"fn-");
+            push_slug_id(out, &label);
+            out.push_str("\"><span class=\"footnote-label\">[");
+            push_escaped_html(out, &label);
+            out.push_str("]</span> ");
+        }
+        Tag::Table(alignments) => {
+            state.table_alignments = alignments;
+            state.in_table_body = false;
+            out.push_str(
+                "<div class=\"table-wrapper\" tabindex=\"0\" role=\"region\" aria-label=\"Tabela\">\n<table>\n",
+            );
+        }
+        Tag::TableHead => {
+            state.in_table_head = true;
+            state.table_col = 0;
+            out.push_str("<thead>\n<tr>");
+        }
+        Tag::TableRow => {
+            if !state.in_table_head && !state.in_table_body {
+                out.push_str("<tbody>\n");
+                state.in_table_body = true;
+            }
+            state.table_col = 0;
+            out.push_str("<tr>");
+        }
+        Tag::TableCell => {
+            let tag_name = if state.in_table_head { "th" } else { "td" };
+            let scope_attr = if state.in_table_head {
+                " scope=\"col\""
+            } else {
+                ""
+            };
+            let align_attr = match state.table_alignments.get(state.table_col) {
+                Some(Alignment::Left) => " style=\"text-align:left\"",
+                Some(Alignment::Center) => " style=\"text-align:center\"",
+                Some(Alignment::Right) => " style=\"text-align:right\"",
+                _ => "",
+            };
+            state.table_col += 1;
+            out.push('<');
+            out.push_str(tag_name);
+            out.push_str(scope_attr);
+            out.push_str(align_attr);
+            out.push('>');
+        }
+        Tag::Emphasis => out.push_str("<em>"),
+        Tag::Strong => out.push_str("<strong>"),
+        Tag::Strikethrough => out.push_str("<del>"),
+        Tag::Superscript => out.push_str("<sup>"),
+        Tag::Subscript => out.push_str("<sub>"),
+        Tag::Link {
+            link_type,
+            dest_url,
+            title,
+            ..
+        } => {
+            if matches!(link_type, LinkType::WikiLink { .. }) {
+                let mut slug = String::new();
+                push_slug_id(&mut slug, &dest_url);
+                let target = state
+                    .heading_redirects
+                    .get(&slug)
+                    .map(String::as_str)
+                    .unwrap_or(&slug);
+                out.push_str("<a class=\"wikilink\" href=\"#");
+                out.push_str(target);
+                out.push_str("\">");
+                state.link_stack.push(LinkKind::Anchor);
+            } else if is_dangerous_url(&dest_url) {
+                out.push_str("<span class=\"blocked-link\">");
+                state.link_stack.push(LinkKind::Blocked);
+            } else {
+                out.push_str("<a href=\"");
+                if matches!(link_type, LinkType::Email) && !dest_url.starts_with("mailto:") {
+                    out.push_str("mailto:");
+                }
+                push_escaped_html(out, &dest_url);
+                out.push('"');
+                if !title.is_empty() {
+                    out.push_str(" title=\"");
+                    push_escaped_html(out, &title);
+                    out.push('"');
+                }
+                out.push('>');
+                state.link_stack.push(LinkKind::Anchor);
+            }
+        }
+        Tag::Image {
+            dest_url, title, ..
+        } => {
+            state.image = Some(PendingImage {
+                dest_url: dest_url.into_string(),
+                title: title.into_string(),
+                alt: String::new(),
+            });
+        }
+        Tag::DefinitionList => out.push_str("<dl>\n"),
+        Tag::DefinitionListTitle => out.push_str("<dt>"),
+        Tag::DefinitionListDefinition => out.push_str("<dd>"),
+        Tag::MetadataBlock(_) => {}
+    }
+}
+
+fn render_end_tag(out: &mut String, end: TagEnd, state: &mut RenderState<'_>) {
+    match end {
+        TagEnd::Paragraph => out.push_str("</p>\n"),
+        TagEnd::Heading(level) => {
+            let n = heading_num(level);
+            let _ = writeln!(out, "</h{n}>");
+        }
+        TagEnd::BlockQuote(_) => out.push_str("</blockquote>\n"),
+        TagEnd::CodeBlock => {
+            state.in_code_block = false;
+            out.push_str("</code></pre>\n");
+        }
+        TagEnd::HtmlBlock => {}
+        TagEnd::List(ordered) => out.push_str(if ordered { "</ol>\n" } else { "</ul>\n" }),
+        TagEnd::Item => out.push_str("</li>\n"),
+        TagEnd::FootnoteDefinition => out.push_str("</div>\n"),
+        TagEnd::Table => {
+            if state.in_table_body {
+                out.push_str("</tbody>\n");
+                state.in_table_body = false;
+            }
+            out.push_str("</table>\n</div>\n");
+        }
+        TagEnd::TableHead => {
+            state.in_table_head = false;
+            out.push_str("</tr>\n</thead>\n");
+        }
+        TagEnd::TableRow => out.push_str("</tr>\n"),
+        TagEnd::TableCell => {
+            out.push_str(if state.in_table_head {
+                "</th>"
+            } else {
+                "</td>"
+            });
+        }
+        TagEnd::Emphasis => out.push_str("</em>"),
+        TagEnd::Strong => out.push_str("</strong>"),
+        TagEnd::Strikethrough => out.push_str("</del>"),
+        TagEnd::Superscript => out.push_str("</sup>"),
+        TagEnd::Subscript => out.push_str("</sub>"),
+        TagEnd::Link => match state.link_stack.pop() {
+            Some(LinkKind::Blocked) => out.push_str("</span>"),
+            _ => out.push_str("</a>"),
+        },
+        TagEnd::Image => {}
+        TagEnd::DefinitionList => out.push_str("</dl>\n"),
+        TagEnd::DefinitionListTitle => out.push_str("</dt>\n"),
+        TagEnd::DefinitionListDefinition => out.push_str("</dd>\n"),
+        TagEnd::MetadataBlock(_) => {}
+    }
+}
+
+fn flush_heading(
+    out: &mut String,
+    state: &mut RenderState<'_>,
+    n: u8,
+    explicit_id: Option<String>,
+) {
+    let slug = unique_heading_id(
+        explicit_id.as_deref().unwrap_or(&state.heading_text),
+        &mut state.heading_counts,
+    );
+    state.heading_text.clear();
+    out.push_str("<h");
+    out.push(char::from(b'0' + n));
+    if !slug.is_empty() {
+        out.push_str(" id=\"");
+        out.push_str(&slug);
+        out.push('"');
+    }
+    out.push('>');
+    out.push_str(&state.heading_html);
+    state.heading_html.clear();
+    out.push_str("</h");
+    out.push(char::from(b'0' + n));
+    out.push_str(">\n");
 }
 
 fn render_event(out: &mut String, event: Event<'_>, state: &mut RenderState<'_>) {
-    if let Some(pending) = &mut state.image {
-        match event {
-            Event::End(TagEnd::Image) => {
-                if let Some(img) = state.image.take() {
-                    emit_image(out, &img, state.vault, state.note_dir);
-                }
-            }
-            Event::Text(t) | Event::Code(t) => pending.alt.push_str(&t),
-            Event::SoftBreak | Event::HardBreak => pending.alt.push(' '),
-            _ => {}
+    if state.in_heading.is_some() {
+        if let Event::End(TagEnd::Heading(level)) = event {
+            let (_, explicit_id) = state.in_heading.take().expect("heading active");
+            flush_heading(out, state, heading_num(level), explicit_id);
+            return;
         }
+        if state.image.is_none() {
+            match &event {
+                Event::Text(t) | Event::Code(t) => state.heading_text.push_str(t),
+                Event::SoftBreak | Event::HardBreak => state.heading_text.push(' '),
+                _ => {}
+            }
+        }
+        let mut buf = std::mem::take(&mut state.heading_html);
+        render_event_inner(&mut buf, event, state);
+        state.heading_html = buf;
         return;
     }
+    render_event_inner(out, event, state);
+}
 
+fn render_event_inner(out: &mut String, event: Event<'_>, state: &mut RenderState<'_>) {
+    if state.image.is_some() {
+        render_image_event(out, event, state);
+        return;
+    }
     match event {
-        Event::Start(tag) => match tag {
-            Tag::Paragraph => out.push_str("<p>"),
-            Tag::Heading { level, .. } => {
-                let n = heading_num(level);
-                let _ = write!(out, "<h{n}>");
-            }
-            Tag::BlockQuote(_) => out.push_str("<blockquote>\n"),
-            Tag::CodeBlock(kind) => {
-                state.in_code_block = true;
-                match kind {
-                    CodeBlockKind::Fenced(lang) if !lang.trim().is_empty() => {
-                        let lang_clean = escape_attr(lang.trim());
-                        let _ = write!(out, "<pre><code class=\"language-{lang_clean}\">");
-                    }
-                    _ => out.push_str("<pre><code>"),
-                }
-            }
-            Tag::HtmlBlock => {}
-            Tag::List(None) => out.push_str("<ul>\n"),
-            Tag::List(Some(1)) => out.push_str("<ol>\n"),
-            Tag::List(Some(start)) => {
-                let _ = writeln!(out, "<ol start=\"{start}\">");
-            }
-            Tag::Item => out.push_str("<li>"),
-            Tag::FootnoteDefinition(label) => {
-                let id = escape_attr(&slug_id(&label));
-                let _ = write!(
-                    out,
-                    "<div class=\"footnote-definition\" id=\"fn-{id}\"><span class=\"footnote-label\">[{}]</span> ",
-                    escape_html(&label)
-                );
-            }
-            Tag::Table(alignments) => {
-                state.table_alignments = alignments;
-                state.in_table_body = false;
-                out.push_str(
-                    "<div class=\"table-wrapper\" tabindex=\"0\" role=\"region\" aria-label=\"Tabela\">\n<table>\n",
-                );
-            }
-            Tag::TableHead => {
-                state.in_table_head = true;
-                state.table_col = 0;
-                out.push_str("<thead>\n<tr>");
-            }
-            Tag::TableRow => {
-                if !state.in_table_head && !state.in_table_body {
-                    out.push_str("<tbody>\n");
-                    state.in_table_body = true;
-                }
-                state.table_col = 0;
-                out.push_str("<tr>");
-            }
-            Tag::TableCell => {
-                let (tag_name, scope_attr) = if state.in_table_head {
-                    ("th", " scope=\"col\"")
-                } else {
-                    ("td", "")
-                };
-                let align_attr = match state.table_alignments.get(state.table_col) {
-                    Some(Alignment::Left) => " style=\"text-align:left\"",
-                    Some(Alignment::Center) => " style=\"text-align:center\"",
-                    Some(Alignment::Right) => " style=\"text-align:right\"",
-                    _ => "",
-                };
-                state.table_col += 1;
-                let _ = write!(out, "<{tag_name}{scope_attr}{align_attr}>");
-            }
-            Tag::Emphasis => out.push_str("<em>"),
-            Tag::Strong => out.push_str("<strong>"),
-            Tag::Strikethrough => out.push_str("<del>"),
-            Tag::Superscript => out.push_str("<sup>"),
-            Tag::Subscript => out.push_str("<sub>"),
-            Tag::Link {
-                link_type,
-                dest_url,
-                title,
-                ..
-            } => {
-                if matches!(link_type, LinkType::WikiLink { .. }) {
-                    let href = escape_attr(&format!("#{}", slug_id(&dest_url)));
-                    let _ = write!(out, "<a class=\"wikilink\" href=\"{href}\">");
-                    state.link_stack.push(LinkKind::Anchor);
-                } else if is_dangerous_url(&dest_url) {
-                    out.push_str("<span class=\"blocked-link\">");
-                    state.link_stack.push(LinkKind::Blocked);
-                } else {
-                    let href = match link_type {
-                        LinkType::Email if !dest_url.starts_with("mailto:") => {
-                            format!("mailto:{dest_url}")
-                        }
-                        _ => dest_url.into_string(),
-                    };
-                    let title_attr = if title.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" title=\"{}\"", escape_attr(&title))
-                    };
-                    let _ = write!(out, "<a href=\"{}\"{title_attr}>", escape_attr(&href));
-                    state.link_stack.push(LinkKind::Anchor);
-                }
-            }
-            Tag::Image {
-                dest_url, title, ..
-            } => {
-                state.image = Some(PendingImage {
-                    dest_url: dest_url.into_string(),
-                    title: title.into_string(),
-                    alt: String::new(),
-                });
-            }
-            Tag::DefinitionList => out.push_str("<dl>\n"),
-            Tag::DefinitionListTitle => out.push_str("<dt>"),
-            Tag::DefinitionListDefinition => out.push_str("<dd>"),
-            Tag::MetadataBlock(_) => {}
-        },
-        Event::End(end) => match end {
-            TagEnd::Paragraph => out.push_str("</p>\n"),
-            TagEnd::Heading(level) => {
-                let n = heading_num(level);
-                let _ = writeln!(out, "</h{n}>");
-            }
-            TagEnd::BlockQuote(_) => out.push_str("</blockquote>\n"),
-            TagEnd::CodeBlock => {
-                state.in_code_block = false;
-                out.push_str("</code></pre>\n");
-            }
-            TagEnd::HtmlBlock => {}
-            TagEnd::List(ordered) => {
-                if ordered {
-                    out.push_str("</ol>\n");
-                } else {
-                    out.push_str("</ul>\n");
-                }
-            }
-            TagEnd::Item => out.push_str("</li>\n"),
-            TagEnd::FootnoteDefinition => out.push_str("</div>\n"),
-            TagEnd::Table => {
-                if state.in_table_body {
-                    out.push_str("</tbody>\n");
-                    state.in_table_body = false;
-                }
-                out.push_str("</table>\n</div>\n");
-            }
-            TagEnd::TableHead => {
-                state.in_table_head = false;
-                out.push_str("</tr>\n</thead>\n");
-            }
-            TagEnd::TableRow => out.push_str("</tr>\n"),
-            TagEnd::TableCell => {
-                let tag_name = if state.in_table_head { "th" } else { "td" };
-                let _ = write!(out, "</{tag_name}>");
-            }
-            TagEnd::Emphasis => out.push_str("</em>"),
-            TagEnd::Strong => out.push_str("</strong>"),
-            TagEnd::Strikethrough => out.push_str("</del>"),
-            TagEnd::Superscript => out.push_str("</sup>"),
-            TagEnd::Subscript => out.push_str("</sub>"),
-            TagEnd::Link => match state.link_stack.pop() {
-                Some(LinkKind::Blocked) => out.push_str("</span>"),
-                _ => out.push_str("</a>"),
-            },
-            TagEnd::Image => {}
-            TagEnd::DefinitionList => out.push_str("</dl>\n"),
-            TagEnd::DefinitionListTitle => out.push_str("</dt>\n"),
-            TagEnd::DefinitionListDefinition => out.push_str("</dd>\n"),
-            TagEnd::MetadataBlock(_) => {}
-        },
-        Event::Text(text) => {
-            out.push_str(&escape_html(&text));
-        }
+        Event::Start(tag) => render_start_tag(out, tag, state),
+        Event::End(end) => render_end_tag(out, end, state),
+        Event::Text(text) => push_escaped_html(out, &text),
         Event::Code(code) => {
-            let _ = write!(out, "<code>{}</code>", escape_html(&code));
+            out.push_str("<code>");
+            push_escaped_html(out, &code);
+            out.push_str("</code>");
         }
         Event::InlineMath(tex) => {
             if let Some(rendered) = state.math.and_then(|r| r.render(&tex, false).ok()) {
-                let _ = write!(out, "<span class=\"math-inline\">{}</span>", rendered.svg);
+                out.push_str("<span class=\"math-inline\">");
+                out.push_str(&rendered.svg);
+                out.push_str("</span>");
             } else {
-                let _ = write!(
-                    out,
-                    "<code class=\"math-fallback\">${}$</code>",
-                    escape_html(&tex)
-                );
+                out.push_str("<code class=\"math-fallback\">$");
+                push_escaped_html(out, &tex);
+                out.push_str("$</code>");
             }
         }
         Event::DisplayMath(tex) => {
             if let Some(rendered) = state.math.and_then(|r| r.render(&tex, true).ok()) {
-                let _ = writeln!(out, "<div class=\"math-display\">{}</div>", rendered.svg);
+                out.push_str("<div class=\"math-display\">");
+                out.push_str(&rendered.svg);
+                out.push_str("</div>\n");
             } else {
-                let _ = writeln!(
-                    out,
-                    "<pre class=\"math-fallback\"><code>$${}$$</code></pre>",
-                    escape_html(&tex)
-                );
+                out.push_str("<pre class=\"math-fallback\"><code>$$");
+                push_escaped_html(out, &tex);
+                out.push_str("$$</code></pre>\n");
             }
         }
         Event::Html(raw) | Event::InlineHtml(raw) => {
             // Escape raw HTML so Markdown cannot inject <script>, <iframe>, or <img src="http...">.
-            out.push_str(&escape_html(&raw));
+            push_escaped_html(out, &raw);
         }
         Event::FootnoteReference(label) => {
-            let id = escape_attr(&slug_id(&label));
-            let _ = write!(
-                out,
-                "<sup class=\"footnote-ref\"><a href=\"#fn-{id}\">[{}]</a></sup>",
-                escape_html(&label)
-            );
+            out.push_str("<sup class=\"footnote-ref\"><a href=\"#fn-");
+            push_slug_id(out, &label);
+            out.push_str("\">[");
+            push_escaped_html(out, &label);
+            out.push_str("]</a></sup>");
         }
-        Event::SoftBreak => {
-            if state.in_code_block {
-                out.push('\n');
-            } else {
-                out.push(' ');
-            }
-        }
+        Event::SoftBreak => out.push(if state.in_code_block { '\n' } else { ' ' }),
         Event::HardBreak => out.push_str("<br>\n"),
         Event::Rule => out.push_str("<hr>\n"),
         Event::TaskListMarker(checked) => {
-            if checked {
-                out.push_str("<input type=\"checkbox\" disabled checked> ");
+            out.push_str(if checked {
+                "<input type=\"checkbox\" disabled checked> "
             } else {
-                out.push_str("<input type=\"checkbox\" disabled> ");
-            }
+                "<input type=\"checkbox\" disabled> "
+            });
         }
     }
 }
@@ -521,21 +666,25 @@ fn emit_image(out: &mut String, img: &PendingImage, vault: Option<&Path>, note_d
         } else {
             img.alt.trim()
         };
-        let _ = write!(
-            out,
-            "<span class=\"remote-image\">[Imagem externa: {}]</span>",
-            escape_html(label)
-        );
+        out.push_str("<span class=\"remote-image\">[Imagem externa: ");
+        push_escaped_html(out, label);
+        out.push_str("]</span>");
         return;
     }
 
     if let Some((mime, bytes)) = read_vault_image(url, vault, note_dir) {
-        let _ = write!(out, "<img src=\"data:{mime};base64,");
+        out.push_str("<img src=\"data:");
+        out.push_str(mime);
+        out.push_str(";base64,");
         out.reserve(bytes.len().div_ceil(3) * 4);
         STANDARD.encode_string(&bytes, out);
-        let _ = write!(out, "\" alt=\"{}\"", escape_attr(&img.alt));
+        out.push_str("\" alt=\"");
+        push_escaped_html(out, &img.alt);
+        out.push('"');
         if !img.title.is_empty() {
-            let _ = write!(out, " title=\"{}\"", escape_attr(&img.title));
+            out.push_str(" title=\"");
+            push_escaped_html(out, &img.title);
+            out.push('"');
         }
         if let Some((width, height)) = intrinsic_dimensions(mime, &bytes) {
             let _ = write!(out, " width=\"{width}\" height=\"{height}\"");
@@ -547,11 +696,9 @@ fn emit_image(out: &mut String, img: &PendingImage, vault: Option<&Path>, note_d
         } else {
             img.alt.trim()
         };
-        let _ = write!(
-            out,
-            "<span class=\"remote-image\">[Imagem indisponível: {}]</span>",
-            escape_html(label)
-        );
+        out.push_str("<span class=\"remote-image\">[Imagem indisponível: ");
+        push_escaped_html(out, label);
+        out.push_str("]</span>");
     }
 }
 
@@ -738,16 +885,27 @@ fn has_url_scheme(url: &str) -> bool {
     }
 }
 
+fn starts_with_ignore_ws_and_case(url: &str, scheme: &[u8]) -> bool {
+    let mut matched = 0usize;
+    for ch in url.chars() {
+        if ch.is_ascii_whitespace() || ch.is_control() {
+            continue;
+        }
+        if !ch.is_ascii() || (ch as u8).to_ascii_lowercase() != scheme[matched] {
+            return false;
+        }
+        matched += 1;
+        if matched == scheme.len() {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_dangerous_url(url: &str) -> bool {
-    let cleaned: String = url
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
-        .collect();
-    let lower = cleaned.to_ascii_lowercase();
-    lower.starts_with("javascript:")
-        || lower.starts_with("vbscript:")
-        || lower.starts_with("file:")
-        || lower.starts_with("data:")
+    [b"javascript:".as_slice(), b"vbscript:", b"file:", b"data:"]
+        .into_iter()
+        .any(|scheme| starts_with_ignore_ws_and_case(url, scheme))
 }
 
 fn percent_decode(input: &str) -> Option<String> {
@@ -791,35 +949,54 @@ fn heading_num(level: HeadingLevel) -> u8 {
     }
 }
 
-fn slug_id(raw: &str) -> String {
-    raw.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect()
-}
-
-fn escape_html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
+fn push_slug_id(out: &mut String, raw: &str) {
+    for c in raw.chars() {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push('-');
         }
     }
-    out
 }
 
-fn escape_attr(text: &str) -> String {
-    escape_html(text)
+fn unique_heading_id(raw: &str, counts: &mut HashMap<String, usize>) -> String {
+    let mut base = String::new();
+    push_slug_id(&mut base, raw.trim());
+    if base.is_empty() {
+        return base;
+    }
+    let next = counts.entry(base.clone()).or_insert(0);
+    *next += 1;
+    if *next == 1 {
+        return base;
+    }
+    let mut suffix = *next;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if !counts.contains_key(&candidate) {
+            counts.insert(candidate.clone(), 1);
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn push_escaped_html(out: &mut String, text: &str) {
+    let mut last = 0usize;
+    for (idx, &b) in text.as_bytes().iter().enumerate() {
+        let escaped = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#39;",
+            _ => continue,
+        };
+        out.push_str(&text[last..idx]);
+        out.push_str(escaped);
+        last = idx + 1;
+    }
+    out.push_str(&text[last..]);
 }
 
 #[cfg(test)]
@@ -961,5 +1138,112 @@ mod tests {
         assert!(html.contains(":root {\n  color-scheme: light dark;"));
         assert!(html.contains(".table-wrapper:focus-visible, pre:focus-visible"));
         assert!(html.contains(".table-wrapper { overflow: visible; }"));
+        assert!(html.contains("scrollbar-gutter: stable;"));
+        assert!(html.contains("scroll-margin-top: 1.5rem;"));
+        assert!(html.contains("prefers-reduced-motion: no-preference"));
+    }
+
+    #[test]
+    fn headings_emit_deduplicated_ids_matching_wikilinks() {
+        let md = "# Resumo\n\n[[Resumo]]\n\n## Resumo 2\n\n## Resumo\n\n[[Resumo 2]]\n";
+        let html = export_html(md, "Títulos", None, None, None);
+        assert!(html.contains("<h1 id=\"resumo\">Resumo</h1>"));
+        assert!(html.contains("<h2 id=\"resumo-2\">Resumo 2</h2>"));
+        assert!(html.contains("<h2 id=\"resumo-3\">Resumo</h2>"));
+        assert!(html.contains("<a class=\"wikilink\" href=\"#resumo\">Resumo</a>"));
+    }
+
+    #[test]
+    fn rich_note_preserves_anchors_dimensions_and_safe_csp() {
+        use image::codecs::png::PngEncoder;
+        use image::{ExtendedColorType, ImageEncoder as _};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(
+                &vec![140u8; 320 * 180 * 3],
+                320,
+                180,
+                ExtendedColorType::Rgb8,
+            )
+            .expect("encode PNG");
+        std::fs::write(dir.path().join("grafico.png"), &png).expect("write PNG");
+        std::fs::write(
+            dir.path().join("diagrama.svg"),
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80" viewBox="0 0 240 80"><rect width="240" height="80" rx="8" fill="#0b5bd3"/></svg>"##,
+        )
+        .expect("write SVG");
+
+        let md = "\
+# Nota de Auditoria Web\n\n\
+Um parágrafo longo com palavra sem quebra `https://example.invalid/caminho/muito/longo/para/quebrar/em/tela/estreita/sem/transbordamento/horizontal` e link [[Secao Tecnica]] além de nota[^n1].\n\n\
+## Secao Tecnica\n\n\
+Equação em linha $E = mc^2$ e bloco:\n\n\
+$$\n\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}\n$$\n\n\
+## Secao Tecnica\n\n\
+- [x] Tarefa concluída\n- [ ] Tarefa pendente\n\n\
+| Métrica | Linha de Base | Candidata | Ganho |\n\
+| :--- | ---: | ---: | ---: |\n\
+| Busca reversa exata | 12.84 ms | 0.15 ms | 86.8x |\n\
+| Leitura do cofre | 29.34 ms | 4.92 ms | 5.97x |\n\
+| Exportação HTML completa com colunas extras | 1.314 ms | 0.824 ms | 1.60x |\n\n\
+```rust\nfn exemplo_muito_longo_para_rolagem_horizontal_em_mobile(alpha: usize, beta: usize, gamma: usize, delta: usize) -> usize { alpha + beta + gamma + delta }\n```\n\n\
+![Gráfico Local](grafico.png \"Gráfico com dimensões reservadas\")\n\n\
+![Diagrama SVG](diagrama.svg)\n\n\
+![Externa](https://example.com/blocked.png)\n\n\
+[^n1]: Nota de rodapé verificada com rolagem segura.\n";
+
+        let math = MathRenderer::start();
+        let html = export_html(md, "Auditoria Web", Some(dir.path()), None, Some(&math));
+        assert!(html.contains("<h2 id=\"secao-tecnica\">Secao Tecnica</h2>"));
+        assert!(html.contains("<h2 id=\"secao-tecnica-2\">Secao Tecnica</h2>"));
+        assert!(html.contains("width=\"320\" height=\"180\""));
+        assert!(html.contains("width=\"240\" height=\"80\""));
+        assert!(html.contains("<svg"));
+        assert!(html.contains(CSP_META));
+    }
+
+    #[test]
+    #[ignore = "release benchmark, run with --ignored --nocapture"]
+    fn bench_export_large_markdown() {
+        use std::fmt::Write as _;
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let mut md = String::with_capacity(260_000);
+        for i in 0..500 {
+            let _ = writeln!(md, "## Capítulo {i}: & <teste> \"aspas\"\n");
+            let _ = writeln!(
+                md,
+                "Texto com `código <inline>` & [[Link {i}]] e [url](https://example.com/?a=1&b=2) 'simples'.\n"
+            );
+            let _ = writeln!(
+                md,
+                "| Col A | Col B | Col C |\n| --- | ---: | :---: |\n| {i} & <1> | 123.45 | `ok` |\n"
+            );
+            let _ = writeln!(
+                md,
+                "```rust\nfn f_{i}(x: i32) -> bool {{ x < 10 && x > 0 }}\n```\n"
+            );
+        }
+        let mut min_ns = u128::MAX;
+        for _ in 0..5 {
+            let start = Instant::now();
+            let out = black_box(export_html(black_box(&md), "Benchmark", None, None, None));
+            min_ns = min_ns.min(start.elapsed().as_nanos());
+            assert!(out.len() > md.len());
+        }
+        println!("html_export_bytes={} min_ns={min_ns}", md.len());
+    }
+
+    #[test]
+    fn heading_id_does_not_collide_with_footnote_definition_id() {
+        let md = "Veja [[fn-1]].\n\n# fn-1\n\nTexto com referência[^1].\n\n[^1]: Nota de rodapé.\n";
+        let html = export_html(md, "Colisao", None, None, None);
+        assert_eq!(html.matches("id=\"fn-1\"").count(), 1);
+        assert!(html.contains("<a class=\"wikilink\" href=\"#fn-1-2\">fn-1</a>"));
+        assert!(html.contains("<div class=\"footnote-definition\" id=\"fn-1\">"));
+        assert!(html.contains("<h1 id=\"fn-1-2\">fn-1</h1>"));
     }
 }

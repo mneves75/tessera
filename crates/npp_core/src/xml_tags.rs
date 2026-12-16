@@ -312,9 +312,7 @@ impl<D: Styled> Matcher<'_, D> {
         (name, position)
     }
 
-    /// `getXmlMatchedTagsPos` (`:137-388`).
-    fn matched_tags_pos(&self, caret: isize) -> Option<TagsPos> {
-        let mut tags = TagsPos::default();
+    fn open_angle_before_caret(&self, caret: isize) -> Option<isize> {
         let mut search_start = caret;
         let mut open_found;
         let mut style;
@@ -331,82 +329,92 @@ impl<D: Styled> Matcher<'_, D> {
             return None;
         }
         // No `>` between it and the caret, but in a string or comment (`:157-164`).
-        let mut search_start = open_found.start;
+        let mut close_probe = open_found.start;
         loop {
-            let close_found = self.find_byte(b'>', search_start, caret);
-            let style = self.style_at(close_found.start);
-            search_start = close_found.end;
+            let close_found = self.find_byte(b'>', close_probe, caret);
+            let close_style = self.style_at(close_found.start);
+            close_probe = close_found.end;
             if !close_found.success {
                 break;
             }
-            if !(in_string_or_comment(style) && search_start <= caret) {
+            if !(in_string_or_comment(close_style) && close_probe <= caret) {
                 return None;
             }
         }
+        Some(open_found.start)
+    }
+
+    fn match_closing_tag(&self, open_pos: isize, caret: isize) -> Option<TagsPos> {
+        let mut tags = TagsPos {
+            close_start: open_pos,
+            ..TagsPos::default()
+        };
         let len = self.len();
-        if self.char_at(open_found.start + 1) == b'/' {
-            // The caret in a close tag (`:175-277`).
-            tags.close_start = open_found.start;
-            let end_close = self.find_byte(b'>', caret, len);
-            if end_close.success {
-                tags.close_end = end_close.end;
-            }
-            let (name, _) = self.tag_name(open_found.start + 2);
-            if name.is_empty() {
-                return None;
-            }
-            let (open, close) = self.tag_needles(&name);
-            let mut current_end = tags.close_start;
-            let mut remaining: isize = 1;
-            loop {
-                let next_open = self.find_open_tag(&open, current_end, 0);
-                if next_open.success {
-                    remaining -= 1;
-                    let mut current_start = next_open.end;
-                    let mut closes = 0;
-                    let forward = current_start < current_end;
-                    loop {
-                        let between = self.find_close_tag(&close, current_start, current_end);
-                        if !between.success {
-                            break;
-                        }
-                        closes += 1;
-                        current_start = if forward {
-                            between.end
-                        } else {
-                            between.start - 1
-                        };
-                    }
-                    if closes == 0 && remaining == 0 {
-                        tags.open_start = next_open.start;
-                        tags.open_end = next_open.end + 1;
-                        // Where `<name` matched: folded, its bytes may outnumber or fall short
-                        // of the close tag's, which `:264` adds instead.
-                        tags.name_end =
-                            next_open.start + self.matches_at(&open, next_open.start, len)?;
-                        return Some(tags);
-                    }
-                    remaining += closes;
-                    current_end = next_open.start;
-                }
-                if !(remaining > 0 && next_open.success) {
-                    return None;
-                }
-            }
+        let end_close = self.find_byte(b'>', caret, len);
+        if end_close.success {
+            tags.close_end = end_close.end;
         }
-        // The caret in an open tag (`:278-384`).
-        tags.open_start = open_found.start;
-        let (name, position) = self.tag_name(open_found.start + 1);
+        let (name, _) = self.tag_name(open_pos + 2);
         if name.is_empty() {
             return None;
         }
         let (open, close) = self.tag_needles(&name);
-        tags.name_end = open_found.start + name.len() as isize + 1;
+        let mut current_end = tags.close_start;
+        let mut remaining: isize = 1;
+        loop {
+            let next_open = self.find_open_tag(&open, current_end, 0);
+            if !next_open.success {
+                return None;
+            }
+            remaining -= 1;
+            let mut current_start = next_open.end;
+            let mut closes = 0;
+            let forward = current_start < current_end;
+            loop {
+                let between = self.find_close_tag(&close, current_start, current_end);
+                if !between.success {
+                    break;
+                }
+                closes += 1;
+                current_start = if forward {
+                    between.end
+                } else {
+                    between.start - 1
+                };
+            }
+            if closes == 0 && remaining == 0 {
+                tags.open_start = next_open.start;
+                tags.open_end = next_open.end + 1;
+                // Where `<name` matched: folded, its bytes may outnumber or fall short
+                // of the close tag's, which `:264` adds instead.
+                tags.name_end = next_open.start + self.matches_at(&open, next_open.start, len)?;
+                return Some(tags);
+            }
+            remaining += closes;
+            if remaining <= 0 {
+                return None;
+            }
+            current_end = next_open.start;
+        }
+    }
+
+    fn match_opening_tag(&self, open_pos: isize) -> Option<TagsPos> {
+        let len = self.len();
+        let (name, position) = self.tag_name(open_pos + 1);
+        if name.is_empty() {
+            return None;
+        }
+        let (open, close) = self.tag_needles(&name);
         let close_angle = self.find_close_angle(position, len);
         if close_angle == -1 {
             return None;
         }
-        tags.open_end = close_angle + 1;
+        let mut tags = TagsPos {
+            open_start: open_pos,
+            open_end: close_angle + 1,
+            name_end: open_pos + name.len() as isize + 1,
+            ..TagsPos::default()
+        };
         if self.char_at(close_angle - 1) == b'/' {
             tags.close_start = -1;
             tags.close_end = -1;
@@ -416,29 +424,40 @@ impl<D: Styled> Matcher<'_, D> {
         let mut remaining: isize = 1;
         loop {
             let next_close = self.find_close_tag(&close, current_start, len);
-            if next_close.success {
-                remaining -= 1;
-                let current_end = next_close.start;
-                let mut opens = 0;
-                loop {
-                    let between = self.find_open_tag(&open, current_start, current_end);
-                    if !between.success {
-                        break;
-                    }
-                    opens += 1;
-                    current_start = between.end;
-                }
-                if opens == 0 && remaining == 0 {
-                    tags.close_start = next_close.start;
-                    tags.close_end = next_close.end + 1;
-                    return Some(tags);
-                }
-                remaining += opens;
-                current_start = next_close.end;
-            }
-            if !(remaining > 0 && next_close.success) {
+            if !next_close.success {
                 return None;
             }
+            remaining -= 1;
+            let current_end = next_close.start;
+            let mut opens = 0;
+            loop {
+                let between = self.find_open_tag(&open, current_start, current_end);
+                if !between.success {
+                    break;
+                }
+                opens += 1;
+                current_start = between.end;
+            }
+            if opens == 0 && remaining == 0 {
+                tags.close_start = next_close.start;
+                tags.close_end = next_close.end + 1;
+                return Some(tags);
+            }
+            remaining += opens;
+            if remaining <= 0 {
+                return None;
+            }
+            current_start = next_close.end;
+        }
+    }
+
+    /// `getXmlMatchedTagsPos` (`:137-388`).
+    fn matched_tags_pos(&self, caret: isize) -> Option<TagsPos> {
+        let open_pos = self.open_angle_before_caret(caret)?;
+        if self.char_at(open_pos + 1) == b'/' {
+            self.match_closing_tag(open_pos, caret)
+        } else {
+            self.match_opening_tag(open_pos)
         }
     }
 

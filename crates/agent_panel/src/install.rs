@@ -23,10 +23,11 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use flate2::bufread::MultiGzDecoder;
 use futures::AsyncReadExt as _;
 use futures::future::BoxFuture;
-use http_client::http::{HeaderValue, header};
+use http_client::http::{HeaderValue, StatusCode, header};
 use http_client::{
     AsyncBody, HttpClient, HttpRequestExt as _, RedirectPolicy, Request, Response, Url,
 };
+use serde::{Deserialize, Serialize};
 
 /// The ACP registry's index.
 pub const REGISTRY_URL: &str =
@@ -86,6 +87,10 @@ fn check(hosts: &BTreeSet<String>, url: &Url) -> Result<()> {
     }
 }
 
+/// Marker attached to a response that crossed at least one HTTP redirect hop.
+#[derive(Clone, Copy, Debug)]
+struct Redirected;
+
 impl HttpClient for InstallWindow {
     fn user_agent(&self) -> Option<&HeaderValue> {
         self.inner.user_agent()
@@ -106,7 +111,9 @@ impl HttpClient for InstallWindow {
             let accept_encoding = parts.headers.get(header::ACCEPT_ENCODING).cloned();
             let mut response = inner.send(Request::from_parts(parts, body)).await?;
             let mut hops = 0;
-            while response.status().is_redirection() {
+            while response.status().is_redirection()
+                && response.status() != StatusCode::NOT_MODIFIED
+            {
                 if hops == MAX_REDIRECTS {
                     bail!("redirecionamentos demais");
                 }
@@ -118,6 +125,8 @@ impl HttpClient for InstallWindow {
                     .context("redirecionamento sem destino")?;
                 url = url.join(location)?;
                 check(&hosts, &url)?;
+                // Build a fresh redirect request with Accept-Encoding only so conditional
+                // validators (If-None-Match / If-Modified-Since) never cross redirect hops.
                 let next = Request::get(url.as_str())
                     .when_some(accept_encoding.clone(), |request, value| {
                         request.header(header::ACCEPT_ENCODING, value)
@@ -125,6 +134,9 @@ impl HttpClient for InstallWindow {
                     .extension(RedirectPolicy::NoFollow)
                     .body(AsyncBody::empty())?;
                 response = inner.send(next).await?;
+            }
+            if hops > 0 {
+                response.extensions_mut().insert(Redirected);
             }
             Ok(response)
         })
@@ -659,14 +671,34 @@ impl Npm {
 }
 
 /// A registry agent installable through npm, at the exact version the registry pins.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NpmAgent {
     pub id: String,
     pub name: String,
     /// The npm package name, without the version.
     pub package: String,
     pub version: String,
+    #[serde(default)]
     pub args: Vec<String>,
+}
+
+/// Persisted conditional-request cache entry for [`fetch_registry_cached`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistryCacheEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
+    pub agents: Vec<NpmAgent>,
+}
+
+/// Outcome of a conditional registry fetch (`200 OK` or `304 Not Modified`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryFetch {
+    pub agents: Vec<NpmAgent>,
+    pub cache: RegistryCacheEntry,
+    pub not_modified: bool,
+    pub wire_bytes: usize,
 }
 
 /// An exact semver version, `1.2.3` or `1.2.3-rc.1`: never a range or a tag.
@@ -754,20 +786,167 @@ pub fn parse_registry(bytes: &[u8]) -> Result<Vec<NpmAgent>> {
     Ok(found)
 }
 
-/// Fetches the registry, with only its CDN open for the fetch.
-pub async fn fetch_registry(client: &ScopedHttpClient) -> Result<Vec<NpmAgent>> {
+const MAX_VALIDATOR_BYTES: usize = 512;
+
+fn sanitize_http_validator(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_VALIDATOR_BYTES
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii() && !b.is_ascii_control())
+    {
+        return None;
+    }
+    HeaderValue::from_str(trimmed).ok()?;
+    Some(trimmed.to_owned())
+}
+
+fn header_validator(response: &Response<AsyncBody>, name: header::HeaderName) -> Option<String> {
+    response
+        .headers()
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .and_then(sanitize_http_validator)
+}
+
+fn has_valid_agents(entry: &RegistryCacheEntry) -> bool {
+    !entry.agents.is_empty()
+        && entry.agents.iter().all(|agent| {
+            !agent.id.is_empty()
+                && !agent.name.is_empty()
+                && is_package_name(&agent.package)
+                && is_exact_version(&agent.version)
+        })
+}
+
+fn has_valid_optional_validators(entry: &RegistryCacheEntry) -> bool {
+    entry
+        .etag
+        .as_deref()
+        .is_none_or(|v| sanitize_http_validator(v).is_some())
+        && entry
+            .last_modified
+            .as_deref()
+            .is_none_or(|v| sanitize_http_validator(v).is_some())
+}
+
+fn has_valid_validator(entry: &RegistryCacheEntry) -> bool {
+    entry
+        .etag
+        .as_deref()
+        .and_then(sanitize_http_validator)
+        .is_some()
+        || entry
+            .last_modified
+            .as_deref()
+            .and_then(sanitize_http_validator)
+            .is_some()
+}
+
+/// Loads and validates a cached ACP registry index from disk (refusing symlinks and oversized or
+/// tampered entries).
+pub fn load_registry_cache(path: &Path) -> Option<RegistryCacheEntry> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    let (bytes, _) = safe_save::read_bound_at_most(path, MAX_REGISTRY_BYTES as u64).ok()?;
+    let mut entry: RegistryCacheEntry = serde_json::from_slice(&bytes).ok()?;
+    entry.etag = entry.etag.as_deref().and_then(sanitize_http_validator);
+    entry.last_modified = entry
+        .last_modified
+        .as_deref()
+        .and_then(sanitize_http_validator);
+    (has_valid_agents(&entry) && has_valid_validator(&entry)).then_some(entry)
+}
+
+/// Atomically persists a validated ACP registry cache entry to `path` via `safe_save`.
+pub fn save_registry_cache(path: &Path, entry: &RegistryCacheEntry) -> Result<()> {
+    if !has_valid_agents(entry) || !has_valid_optional_validators(entry) {
+        bail!("cache do registro inválido");
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        bail!("caminho do cache do registro não pode ser um atalho simbólico");
+    }
+    let bytes = serde_json::to_vec(entry)?;
+    if bytes.len() > MAX_REGISTRY_BYTES {
+        bail!("cache do registro excede o limite de tamanho");
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let binding = safe_save::FileBinding::destination(path)?;
+    safe_save::write_atomically(path, &bytes, &binding)?;
+    Ok(())
+}
+
+/// Fetches the registry with bounded gzip and optional conditional HTTP validators (`ETag` /
+/// `Last-Modified`), returning 0 body bytes on `304 Not Modified`.
+pub async fn fetch_registry_cached(
+    client: &ScopedHttpClient,
+    cached: Option<&RegistryCacheEntry>,
+) -> Result<RegistryFetch> {
     let url = Url::parse(REGISTRY_URL)?;
     let window = client.open(url.host_str().map(str::to_owned));
+    let valid_cache = cached.filter(|entry| has_valid_agents(entry) && has_valid_validator(entry));
+    let etag = valid_cache
+        .and_then(|entry| entry.etag.as_deref())
+        .and_then(sanitize_http_validator);
+    let last_modified = valid_cache
+        .and_then(|entry| entry.last_modified.as_deref())
+        .and_then(sanitize_http_validator);
+    let has_validators = etag.is_some() || last_modified.is_some();
+
     let request = Request::get(REGISTRY_URL)
         .header(header::ACCEPT_ENCODING, "gzip")
+        .when_some(etag.as_deref(), |request, value| {
+            request.header(header::IF_NONE_MATCH, value)
+        })
+        .when_some(last_modified.as_deref(), |request, value| {
+            request.header(header::IF_MODIFIED_SINCE, value)
+        })
         .body(AsyncBody::empty())?;
     let mut response = window
         .send(request)
         .await
         .context("o registro não respondeu")?;
+
+    if response.status() == StatusCode::NOT_MODIFIED {
+        let Some(entry) = valid_cache else {
+            bail!("o registro respondeu 304 sem cache válido");
+        };
+        if !has_validators || response.extensions().get::<Redirected>().is_some() {
+            bail!("o registro respondeu 304 após redirecionamento sem validadores");
+        }
+        let next_etag = header_validator(&response, header::ETAG).or(etag);
+        let next_last_modified =
+            header_validator(&response, header::LAST_MODIFIED).or(last_modified);
+        return Ok(RegistryFetch {
+            agents: entry.agents.clone(),
+            cache: RegistryCacheEntry {
+                etag: next_etag,
+                last_modified: next_last_modified,
+                agents: entry.agents.clone(),
+            },
+            not_modified: true,
+            wire_bytes: 0,
+        });
+    }
+
     if !response.status().is_success() {
         bail!("o registro respondeu {}", response.status());
     }
+    let was_redirected = response.extensions().get::<Redirected>().is_some();
+    let next_etag = (!was_redirected)
+        .then(|| header_validator(&response, header::ETAG))
+        .flatten();
+    let next_last_modified = (!was_redirected)
+        .then(|| header_validator(&response, header::LAST_MODIFIED))
+        .flatten();
+
     let mut encodings = response.headers().get_all(header::CONTENT_ENCODING).iter();
     let gzip = match (
         encodings.next().map(HeaderValue::as_bytes),
@@ -788,19 +967,35 @@ pub async fn fetch_registry(client: &ScopedHttpClient) -> Result<Vec<NpmAgent>> 
     if body.len() > MAX_REGISTRY_BYTES {
         bail!("a resposta do registro excede o limite de tamanho");
     }
-    if !gzip {
-        return parse_registry(&body);
-    }
+    let wire_bytes = body.len();
+    let agents = if !gzip {
+        parse_registry(&body)?
+    } else {
+        let mut expanded = Vec::new();
+        MultiGzDecoder::new(body.as_slice())
+            .take(read_limit)
+            .read_to_end(&mut expanded)
+            .context("resposta gzip do registro inválida")?;
+        if expanded.len() > MAX_REGISTRY_BYTES {
+            bail!("a resposta descompactada do registro excede o limite de tamanho");
+        }
+        parse_registry(&expanded)?
+    };
+    Ok(RegistryFetch {
+        cache: RegistryCacheEntry {
+            etag: next_etag,
+            last_modified: next_last_modified,
+            agents: agents.clone(),
+        },
+        agents,
+        not_modified: false,
+        wire_bytes,
+    })
+}
 
-    let mut expanded = Vec::new();
-    MultiGzDecoder::new(body.as_slice())
-        .take(read_limit)
-        .read_to_end(&mut expanded)
-        .context("resposta gzip do registro inválida")?;
-    if expanded.len() > MAX_REGISTRY_BYTES {
-        bail!("a resposta descompactada do registro excede o limite de tamanho");
-    }
-    parse_registry(&expanded)
+/// Fetches the registry, with only its CDN open for the fetch.
+pub async fn fetch_registry(client: &ScopedHttpClient) -> Result<Vec<NpmAgent>> {
+    Ok(fetch_registry_cached(client, None).await?.agents)
 }
 
 /// An installed agent: run `script` with `node`, then `args`.

@@ -12,8 +12,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use agent_panel::install::{
-    EgressProxy, MAX_TUNNELS, NPM_REGISTRY, Npm, NpmAgent, REGISTRY_URL, ScopedHttpClient,
-    connect_target, fetch_registry, install, is_global_ip, parse_registry, resolve,
+    EgressProxy, MAX_TUNNELS, NPM_REGISTRY, Npm, NpmAgent, REGISTRY_URL, RegistryCacheEntry,
+    ScopedHttpClient, connect_target, fetch_registry, fetch_registry_cached, install, is_global_ip,
+    load_registry_cache, parse_registry, resolve, save_registry_cache,
 };
 use flate2::{Compression, write::GzEncoder};
 use futures::AsyncReadExt as _;
@@ -524,6 +525,215 @@ fn registry_negotiates_gzip_at_every_redirect_hop() {
         agents,
         parse_registry(registry().as_bytes()).expect("fixture")
     );
+}
+
+#[test]
+fn registry_cache_revalidates_with_etag_and_drops_validators_on_redirect() {
+    let bytes = gzip(registry().as_bytes());
+    let expected_wire_bytes = bytes.len();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = hits.clone();
+    let fake = FakeHttpClient::create(move |request| {
+        let idx = seen.fetch_add(1, Ordering::SeqCst);
+        let response = match (idx, request.uri().path()) {
+            (0, "/registry/v1/latest/registry.json") => {
+                assert!(request.headers().get(header::IF_NONE_MATCH).is_none());
+                Response::builder()
+                    .status(200)
+                    .header(header::CONTENT_ENCODING, "gzip")
+                    .header(header::ETAG, "\"v1-etag\"")
+                    .header(header::LAST_MODIFIED, "Wed, 16 Dec 2026 01:15:29 GMT")
+                    .body(AsyncBody::from(bytes.clone()))
+                    .expect("200 response")
+            }
+            (1, "/registry/v1/latest/registry.json") => {
+                assert_eq!(
+                    request
+                        .headers()
+                        .get(header::IF_NONE_MATCH)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("\"v1-etag\"")
+                );
+                assert_eq!(
+                    request
+                        .headers()
+                        .get(header::IF_MODIFIED_SINCE)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("Wed, 16 Dec 2026 01:15:29 GMT")
+                );
+                Response::builder()
+                    .status(304)
+                    .header(header::ETAG, "\"v1-etag-rotated\"")
+                    .body(AsyncBody::empty())
+                    .expect("304 response")
+            }
+            (2, "/registry/v1/latest/registry.json") => {
+                assert_eq!(
+                    request
+                        .headers()
+                        .get(header::IF_NONE_MATCH)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("\"v1-etag-rotated\"")
+                );
+                redirect("/registry/v1/redirected")
+            }
+            (3, "/registry/v1/redirected") => {
+                assert!(
+                    request.headers().get(header::IF_NONE_MATCH).is_none(),
+                    "redirect hop must never leak If-None-Match"
+                );
+                assert!(
+                    request.headers().get(header::IF_MODIFIED_SINCE).is_none(),
+                    "redirect hop must never leak If-Modified-Since"
+                );
+                Response::builder()
+                    .status(200)
+                    .header(header::CONTENT_ENCODING, "gzip")
+                    .header(header::ETAG, "\"v2-etag\"")
+                    .body(AsyncBody::from(bytes.clone()))
+                    .expect("200 redirected")
+            }
+            (4, "/registry/v1/latest/registry.json") => {
+                assert!(
+                    request.headers().get(header::IF_NONE_MATCH).is_none(),
+                    "redirected response must not leave cached validators on original URL"
+                );
+                assert!(
+                    request.headers().get(header::IF_MODIFIED_SINCE).is_none(),
+                    "redirected response must not leave cached Last-Modified on original URL"
+                );
+                redirect("/registry/v1/bad304")
+            }
+            (5, "/registry/v1/bad304") => Response::builder()
+                .status(304)
+                .body(AsyncBody::empty())
+                .expect("invalid 304 after redirect"),
+            other => panic!("unexpected request {other:?}"),
+        };
+        async move { Ok(response) }
+    });
+    let client = ScopedHttpClient::new(fake);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache_path = tmp.path().join("registry-cache.json");
+
+    // Cold fetch caches ETag and Last-Modified on disk.
+    let first = futures::executor::block_on(fetch_registry_cached(
+        &client,
+        load_registry_cache(&cache_path).as_ref(),
+    ))
+    .expect("cold fetch");
+    assert!(!first.not_modified);
+    assert_eq!(first.wire_bytes, expected_wire_bytes);
+    save_registry_cache(&cache_path, &first.cache).expect("save cache");
+
+    // Warm conditional fetch receives 304 with 0 body bytes and updates rotated ETag.
+    let loaded = load_registry_cache(&cache_path).expect("load cache");
+    let second = futures::executor::block_on(fetch_registry_cached(&client, Some(&loaded)))
+        .expect("304 fetch");
+    assert!(second.not_modified);
+    assert_eq!(second.wire_bytes, 0);
+    assert_eq!(second.agents, first.agents);
+    assert_eq!(second.cache.etag.as_deref(), Some("\"v1-etag-rotated\""));
+    save_registry_cache(&cache_path, &second.cache).expect("save rotated cache");
+
+    // Redirect hop never leaks If-None-Match / If-Modified-Since and does not persist validators
+    // from another URL under the original cache key.
+    let third = futures::executor::block_on(fetch_registry_cached(
+        &client,
+        load_registry_cache(&cache_path).as_ref(),
+    ))
+    .expect("redirected 200");
+    assert!(!third.not_modified);
+    assert_eq!(third.cache.etag, None);
+    assert_eq!(third.cache.last_modified, None);
+    save_registry_cache(&cache_path, &third.cache).expect("save cleared cache");
+
+    // Next request after redirected 200 sends no conditional headers, and spurious 304 is refused.
+    let redirected_304 = futures::executor::block_on(fetch_registry_cached(
+        &client,
+        load_registry_cache(&cache_path).as_ref(),
+    ));
+    assert!(redirected_304.is_err());
+
+    // Spurious 304 after a redirect hop even with validators still cached is refused.
+    let (redirected_with_cached_304, _) = upstream(|url| {
+        if url.ends_with("/registry/v1/latest/registry.json") {
+            redirect("/registry/v1/bad304")
+        } else {
+            Response::builder()
+                .status(304)
+                .body(AsyncBody::empty())
+                .expect("invalid 304")
+        }
+    });
+    assert!(
+        futures::executor::block_on(fetch_registry_cached(
+            &redirected_with_cached_304,
+            Some(&second.cache),
+        ))
+        .is_err()
+    );
+
+    // Spurious 304 on cold cache is refused.
+    let (empty_304_client, _) = upstream(|_| {
+        Response::builder()
+            .status(304)
+            .body(AsyncBody::empty())
+            .expect("304")
+    });
+    assert!(
+        futures::executor::block_on(fetch_registry_cached(&empty_304_client, None)).is_err(),
+        "304 without cached entry must be rejected"
+    );
+
+    // Tampered / corrupt / symlink cache files fall back cleanly to None (unconditional GET).
+    fs::write(&cache_path, "{corrupt json").expect("corrupt cache");
+    assert!(load_registry_cache(&cache_path).is_none());
+    let tampered = RegistryCacheEntry {
+        etag: Some("\"ok\"".into()),
+        last_modified: None,
+        agents: vec![NpmAgent {
+            id: "codex-acp".into(),
+            name: "Codex".into(),
+            package: "../evil".into(),
+            version: "latest".into(),
+            args: vec![],
+        }],
+    };
+    assert!(save_registry_cache(&cache_path, &tampered).is_err());
+    fs::write(&cache_path, serde_json::to_vec(&tampered).expect("json")).expect("write tampered");
+    assert!(load_registry_cache(&cache_path).is_none());
+
+    let symlink_target = tmp.path().join("target.json");
+    fs::write(&symlink_target, "{}").expect("target");
+    fs::remove_file(&cache_path).expect("remove cache");
+    std::os::unix::fs::symlink(&symlink_target, &cache_path).expect("symlink");
+    assert!(load_registry_cache(&cache_path).is_none());
+    assert!(save_registry_cache(&cache_path, &first.cache).is_err());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn registry_cache_rejects_cr_lf_validators_and_keeps_valid_round_trip(
+        bad_etag in "[a-z0-9]{1,8}[\r\n][a-z0-9]{1,8}",
+    ) {
+        let mut valid = RegistryCacheEntry {
+            etag: Some("\"prop-etag\"".into()),
+            last_modified: Some("Wed, 16 Dec 2026 01:15:29 GMT".into()),
+            agents: parse_registry(registry().as_bytes()).expect("fixture"),
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("cache.json");
+        save_registry_cache(&path, &valid).expect("save valid");
+        let loaded = load_registry_cache(&path).expect("load valid");
+        prop_assert_eq!(loaded, valid.clone());
+
+        valid.etag = Some(bad_etag);
+        valid.last_modified = None;
+        prop_assert!(save_registry_cache(&path, &valid).is_err());
+    }
 }
 
 #[test]

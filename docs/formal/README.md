@@ -36,6 +36,9 @@ allowed by the configuration and need to be checked against the source.
 | [ios-open-queue](ios-open-queue/README.md) | Receive, queue, reveal, open, dismiss and retry | Every admitted request settles under the stated callback, user and scheduling assumptions. |
 | [ios-save-recovery](ios-save-recovery/README.md) | Prepare a versioned save, refuse conflicts, recover format, stage and deliver a copy, close or recover | External originals stay intact, loss requires current consent, and failed close keeps the editor open. |
 | [ios-save-approval](ios-save-approval/README.md) | Queue an autosave, edit, approve, deliver writers, reload and complete | Only the approved snapshot consumes permission, at most once. Failed or superseded saves cannot pass consent on. |
+| [registry-cache](registry-cache/README.md) | Fetch registry JSON, persist validators via `safe_save`, send `If-None-Match` | Conditional `304` reuses validated cache only; validators never forward cross-host. |
+| [agentnotes-ios-editor](agentnotes-ios-editor/README.md) | Edit text, autosave/flush via `inFlightSaveTask`, reload, live-inspect | `flush` drains newer edits cleanly without losing data and stale completions never clobber edits. |
+| [agentnotes-ios-library](agentnotes-ios-library/README.md) | Filter/search, switch vault, flush active editor selection before mutations | Stale scans cannot overwrite newer vault/query state; mutations flush dirty editors first. |
 
 ## Remaining coverage boundaries
 

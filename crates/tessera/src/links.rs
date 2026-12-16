@@ -100,43 +100,127 @@ thread_local! {
     static SCANNED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// `addHotSpot` (`Notepad_plus.cpp:3696-3778`): the links of the rows shown, from the start of
-/// the first to the end of the last (`getVisibleStartAndEndPosition`,
-/// `ScintillaEditView.cpp:2798-2810`), underlined unless the mode hides the mark.
-/// Cached per buffer version and visible scan range; the rows a fold hides are not scanned, and
-/// lines over 64 KiB scan only the viewport's columns plus 2 KiB each side.
-fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
-    let (mode, schemes) = settings(cx);
-    let underlined = mode.underlined();
-    let clickable = clickable(editor, cx);
+fn clear_disabled_mark(
+    editor: &mut Editor,
+    underlined: bool,
+    clickable: bool,
+    schemes: String,
+    cx: &mut Context<Editor>,
+) {
     let editor_id = cx.entity_id();
-    if !underlined || !clickable {
-        let already_off = cx
-            .try_global::<Marked>()
-            .and_then(|marked| marked.0.get(&editor_id))
-            .is_some_and(|cached| !cached.underlined || !cached.clickable);
-        if already_off {
-            return;
-        }
-        editor.clear_highlights(URL_KEY, cx);
-        if let Some(buffer) = editor.buffer().read(cx).as_singleton() {
-            let snapshot = buffer.read(cx).text_snapshot();
-            let id = buffer.entity_id();
-            cx.default_global::<Marked>().0.insert(
-                editor_id,
-                CachedMark {
-                    buffer: id,
-                    snapshot,
-                    ranges: Vec::new(),
-                    underlined,
-                    clickable,
-                    schemes,
-                },
-            );
-        }
+    let already_off = cx
+        .try_global::<Marked>()
+        .and_then(|marked| marked.0.get(&editor_id))
+        .is_some_and(|cached| !cached.underlined || !cached.clickable);
+    if already_off {
         return;
     }
+    editor.clear_highlights(URL_KEY, cx);
+    if let Some(buffer) = editor.buffer().read(cx).as_singleton() {
+        let snapshot = buffer.read(cx).text_snapshot();
+        let id = buffer.entity_id();
+        cx.default_global::<Marked>().0.insert(
+            editor_id,
+            CachedMark {
+                buffer: id,
+                snapshot,
+                ranges: Vec::new(),
+                underlined,
+                clickable,
+                schemes,
+            },
+        );
+    }
+}
 
+#[derive(Clone, Copy)]
+struct ViewportWindow {
+    first_drow: u32,
+    last_vis_drow: u32,
+    left_col: u32,
+    right_col: u32,
+    window_bytes: usize,
+}
+
+fn long_line_scan_ranges(
+    display: &editor::display_map::DisplaySnapshot,
+    buffer: &editor::MultiBufferSnapshot,
+    row: u32,
+    line_start: usize,
+    line_end: usize,
+    viewport: ViewportWindow,
+    scan_ranges: &mut Vec<(std::ops::Range<usize>, usize)>,
+) {
+    // The pieces of this row each display row shows between its fold placeholders, each
+    // within one window of the screen edge or placeholder it starts at, or of the edge it
+    // ends at: never the folded bytes between two pieces.
+    let mut pieces: Vec<(usize, usize)> = Vec::new();
+    for drow in viewport.first_drow..=viewport.last_vis_drow {
+        let at = |col| {
+            let point = DisplayPoint::new(DisplayRow(drow), col);
+            display.clip_point(point, Bias::Left).to_point(display)
+        };
+        let (p0, p1) = (at(viewport.left_col), at(viewport.right_col));
+        for segment in crate::highlight::visible_segments(display, p0..p1) {
+            if segment.start.row != row {
+                continue;
+            }
+            let (s, e) = (
+                buffer.point_to_offset(segment.start).0,
+                buffer.point_to_offset(segment.end).0,
+            );
+            pieces.push(if segment.end == p1 {
+                (s.max(e.saturating_sub(viewport.window_bytes)), e)
+            } else {
+                (s, e.min(s + viewport.window_bytes))
+            });
+        }
+    }
+    if pieces.is_empty() {
+        pieces.push((line_start, line_start));
+    }
+    pieces.sort_unstable();
+    let mut slices: Vec<(usize, usize)> = Vec::new();
+    for (vis_start, vis_end) in pieces {
+        let slice_start = buffer
+            .clip_offset(
+                MultiBufferOffset(vis_start.saturating_sub(LONG_LINE_PAD).max(line_start)),
+                Bias::Left,
+            )
+            .0;
+        let slice_end = buffer
+            .clip_offset(
+                MultiBufferOffset(vis_end.saturating_add(LONG_LINE_PAD).min(line_end)),
+                Bias::Right,
+            )
+            .0;
+        match slices.last_mut() {
+            Some(last) if slice_start <= last.1 => last.1 = last.1.max(slice_end),
+            _ => slices.push((slice_start, slice_end)),
+        }
+    }
+    for (slice_start, slice_end) in slices {
+        // One character before a mid-line `slice_start` keeps delimiter checks exact.
+        let probe_start = if slice_start > line_start {
+            buffer
+                .clip_offset(MultiBufferOffset(slice_start - 1), Bias::Left)
+                .0
+        } else {
+            slice_start
+        };
+        if probe_start < slice_end {
+            scan_ranges.push((probe_start..slice_end, slice_start));
+        }
+    }
+}
+
+fn collect_scan_ranges(
+    editor: &Editor,
+    cx: &mut Context<Editor>,
+) -> (
+    editor::display_map::DisplaySnapshot,
+    Vec<(std::ops::Range<usize>, usize)>,
+) {
     let scroll = editor.scroll_position(cx);
     let top = scroll.y.max(0.);
     let rows = editor.visible_line_count().unwrap_or(UNLAID_ROWS);
@@ -150,7 +234,13 @@ fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
     let shown = crate::highlight::shown_rows(&display, first_drow, last_vis_drow - first_drow);
     let buffer = display.buffer_snapshot();
     // The most bytes one display row's columns can show: a character is at most 4 bytes.
-    let window_bytes = (right_col.saturating_sub(left_col) as usize + 1) * 4;
+    let viewport = ViewportWindow {
+        first_drow,
+        last_vis_drow,
+        left_col,
+        right_col,
+        window_bytes: (right_col.saturating_sub(left_col) as usize + 1) * 4,
+    };
 
     // Build `(scan_range, min_match_offset)` pieces: consecutive normal lines coalesce; lines
     // longer than 64 KiB scan only the viewport columns plus 2 KiB each side.
@@ -162,7 +252,6 @@ fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
             out.push((span.clone(), span.start));
         }
     };
-    // Rows a fold hides end a stretch of normal lines: only the rows shown are scanned.
     for rows in &shown {
         flush_normal(&mut normal_span, &mut scan_ranges);
         for row in rows.clone() {
@@ -170,8 +259,7 @@ fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
             let line_end = buffer
                 .point_to_offset(buffer.clip_point(Point::new(row, u32::MAX), Bias::Left))
                 .0;
-            let line_len = line_end - line_start;
-            if line_len <= LONG_LINE_BYTES {
+            if line_end - line_start <= LONG_LINE_BYTES {
                 match normal_span.as_mut() {
                     Some(span) => span.end = line_end,
                     None => normal_span = Some(line_start..line_end),
@@ -179,71 +267,38 @@ fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
                 continue;
             }
             flush_normal(&mut normal_span, &mut scan_ranges);
-            // The pieces of this row each display row shows between its fold placeholders, each
-            // within one window of the screen edge or placeholder it starts at, or of the edge it
-            // ends at: never the folded bytes between two pieces.
-            let mut pieces: Vec<(usize, usize)> = Vec::new();
-            for drow in first_drow..=last_vis_drow {
-                let at = |col| {
-                    let point = DisplayPoint::new(DisplayRow(drow), col);
-                    display.clip_point(point, Bias::Left).to_point(&display)
-                };
-                let (p0, p1) = (at(left_col), at(right_col));
-                for segment in crate::highlight::visible_segments(&display, p0..p1) {
-                    if segment.start.row != row {
-                        continue;
-                    }
-                    let (s, e) = (
-                        buffer.point_to_offset(segment.start).0,
-                        buffer.point_to_offset(segment.end).0,
-                    );
-                    pieces.push(if segment.end == p1 {
-                        (s.max(e.saturating_sub(window_bytes)), e)
-                    } else {
-                        (s, e.min(s + window_bytes))
-                    });
-                }
-            }
-            if pieces.is_empty() {
-                pieces.push((line_start, line_start));
-            }
-            pieces.sort_unstable();
-            let mut slices: Vec<(usize, usize)> = Vec::new();
-            for (vis_start, vis_end) in pieces {
-                let slice_start = buffer
-                    .clip_offset(
-                        MultiBufferOffset(vis_start.saturating_sub(LONG_LINE_PAD).max(line_start)),
-                        Bias::Left,
-                    )
-                    .0;
-                let slice_end = buffer
-                    .clip_offset(
-                        MultiBufferOffset(vis_end.saturating_add(LONG_LINE_PAD).min(line_end)),
-                        Bias::Right,
-                    )
-                    .0;
-                match slices.last_mut() {
-                    Some(last) if slice_start <= last.1 => last.1 = last.1.max(slice_end),
-                    _ => slices.push((slice_start, slice_end)),
-                }
-            }
-            for (slice_start, slice_end) in slices {
-                // One character before a mid-line `slice_start` keeps delimiter checks exact.
-                let probe_start = if slice_start > line_start {
-                    buffer
-                        .clip_offset(MultiBufferOffset(slice_start - 1), Bias::Left)
-                        .0
-                } else {
-                    slice_start
-                };
-                if probe_start < slice_end {
-                    scan_ranges.push((probe_start..slice_end, slice_start));
-                }
-            }
+            long_line_scan_ranges(
+                &display,
+                buffer,
+                row,
+                line_start,
+                line_end,
+                viewport,
+                &mut scan_ranges,
+            );
         }
     }
     flush_normal(&mut normal_span, &mut scan_ranges);
+    (display, scan_ranges)
+}
 
+/// `addHotSpot` (`Notepad_plus.cpp:3696-3778`): the links of the rows shown, from the start of
+/// the first to the end of the last (`getVisibleStartAndEndPosition`,
+/// `ScintillaEditView.cpp:2798-2810`), underlined unless the mode hides the mark.
+/// Cached per buffer version and visible scan range; the rows a fold hides are not scanned, and
+/// lines over 64 KiB scan only the viewport's columns plus 2 KiB each side.
+fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
+    let (mode, schemes) = settings(cx);
+    let underlined = mode.underlined();
+    let clickable = clickable(editor, cx);
+    let editor_id = cx.entity_id();
+    if !underlined || !clickable {
+        clear_disabled_mark(editor, underlined, clickable, schemes, cx);
+        return;
+    }
+
+    let (display, scan_ranges) = collect_scan_ranges(editor, cx);
+    let buffer = display.buffer_snapshot();
     let singleton = editor.buffer().read(cx).as_singleton().map(|b| {
         let snap = b.read(cx).text_snapshot();
         (b.entity_id(), snap)

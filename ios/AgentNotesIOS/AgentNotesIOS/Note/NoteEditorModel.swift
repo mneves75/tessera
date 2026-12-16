@@ -40,7 +40,8 @@ final class NoteEditorModel {
     @ObservationIgnored private var inspectTask: Task<Void, Never>?
     @ObservationIgnored private var inFlightSaveTask: Task<Bool, Never>?
     @ObservationIgnored private var loadGeneration: UInt64 = 0
-    @ObservationIgnored private var lastVersionedText: String?
+    @ObservationIgnored private var editRevision: UInt64 = 0
+    @ObservationIgnored private(set) var lastVersionedText: String?
     @ObservationIgnored private var pendingRecordVersion = false
 
     init(path: String, engine: VaultEngine) {
@@ -99,6 +100,7 @@ final class NoteEditorModel {
             stats = note.stats
             conflictMessage = nil
             saveState = .idle
+            editRevision &+= 1
             loadState = .loaded
             await loadVersions()
         } catch {
@@ -118,6 +120,7 @@ final class NoteEditorModel {
 
     func updateText(_ newText: String) {
         guard newText != text, isLoaded else { return }
+        editRevision &+= 1
         text = newText
         scheduleAutosave()
         scheduleInspect()
@@ -131,36 +134,44 @@ final class NoteEditorModel {
 
     @discardableResult
     func saveIfNeeded(recordVersion: Bool) async -> Bool {
-        while let active = inFlightSaveTask {
-            pendingRecordVersion = pendingRecordVersion || recordVersion
-            _ = await active.value
+        if recordVersion {
+            pendingRecordVersion = true
         }
-        guard isLoaded else {
-            return !isDirty
-        }
-
-        let needsVersionOnly = recordVersion && lastVersionedText != text
-        let needsPendingVersion = pendingRecordVersion && lastVersionedText != text
-        if !isDirty && !needsVersionOnly && !needsPendingVersion {
-            let hadPendingVersion = pendingRecordVersion || recordVersion
-            pendingRecordVersion = false
-            if hadPendingVersion {
-                await loadVersions()
+        var didRecordOrLoadVersion = false
+        while true {
+            if let active = inFlightSaveTask {
+                let activeOk = await active.value
+                if !activeOk {
+                    return false
+                }
+                continue
             }
-            return !isDirty && conflictMessage == nil && !isSaveFailed
-        }
+            guard isLoaded else {
+                pendingRecordVersion = false
+                return !isDirty
+            }
 
-        var wantVersion = recordVersion || pendingRecordVersion
-        pendingRecordVersion = false
-        var lastSucceeded = await performSave(recordVersion: wantVersion)
+            let wantVersion = recordVersion || pendingRecordVersion
+            let needsVersionOnly = wantVersion && lastVersionedText != text
+            if !isDirty && !needsVersionOnly {
+                let hadPendingVersion = pendingRecordVersion || (recordVersion && !didRecordOrLoadVersion)
+                pendingRecordVersion = false
+                if hadPendingVersion {
+                    await loadVersions()
+                    didRecordOrLoadVersion = true
+                }
+                return !isDirty && conflictMessage == nil && !isSaveFailed
+            }
 
-        while lastSucceeded && (isDirty || (pendingRecordVersion && lastVersionedText != text)) {
-            wantVersion = pendingRecordVersion
             pendingRecordVersion = false
-            lastSucceeded = await performSave(recordVersion: wantVersion)
+            let succeeded = await performSave(recordVersion: wantVersion)
+            if !succeeded {
+                return false
+            }
+            if wantVersion {
+                didRecordOrLoadVersion = true
+            }
         }
-
-        return lastSucceeded && !isDirty && conflictMessage == nil && !isSaveFailed
     }
 
     private func scheduleAutosave() {
@@ -175,9 +186,11 @@ final class NoteEditorModel {
     private func performSave(recordVersion: Bool) async -> Bool {
         guard isLoaded, inFlightSaveTask == nil else { return false }
         let gen = loadGeneration
+        let revision = editRevision
         let snapshot = text
         saveState = .saving
         let task = Task<Bool, Never> { @MainActor in
+            defer { inFlightSaveTask = nil }
             do {
                 let saved = try await engine.save(
                     path: path,
@@ -189,10 +202,12 @@ final class NoteEditorModel {
                 if recordVersion || saved.versionRecorded {
                     lastVersionedText = snapshot
                 }
-                links = saved.wikilinks
-                secrets = saved.secrets
-                headings = saved.headings
-                stats = saved.stats
+                if editRevision == revision {
+                    links = saved.wikilinks
+                    secrets = saved.secrets
+                    headings = saved.headings
+                    stats = saved.stats
+                }
                 saveState = .saved(.now)
                 conflictMessage = nil
                 if recordVersion || saved.versionRecorded {
@@ -209,9 +224,7 @@ final class NoteEditorModel {
             }
         }
         inFlightSaveTask = task
-        let succeeded = await task.value
-        inFlightSaveTask = nil
-        return succeeded
+        return await task.value
     }
 
     // MARK: - Live inspection
@@ -225,13 +238,14 @@ final class NoteEditorModel {
         }
     }
 
-    private func inspectNow() async {
+    func inspectNow() async {
         guard isLoaded else { return }
         let gen = loadGeneration
+        let revision = editRevision
         let snapshot = text
         do {
             let result = try await engine.inspect(path: path, text: snapshot)
-            guard !Task.isCancelled, gen == loadGeneration, text == snapshot else { return }
+            guard !Task.isCancelled, gen == loadGeneration, editRevision == revision, text == snapshot else { return }
             links = result.wikilinks
             secrets = result.secrets
             headings = result.headings
@@ -244,9 +258,13 @@ final class NoteEditorModel {
     // MARK: - Versions
 
     func loadVersions() async {
+        let gen = loadGeneration
         do {
-            versions = try await engine.listVersions(path: path)
+            let entries = try await engine.listVersions(path: path)
+            guard gen == loadGeneration else { return }
+            versions = entries
         } catch {
+            guard gen == loadGeneration else { return }
             versions = []
         }
     }

@@ -2,7 +2,7 @@
 //! SwiftUI `AgentNotesIOS` iOS/iPadOS application. Never depends on Zed or GPUI.
 
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::{CStr, CString, OsStr, c_char};
+use std::ffi::{CString, OsStr, c_char};
 use std::fs;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -13,8 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use notes_core::{
     DEFAULT_CAP, Index, NOTE_READ_LIMIT, NoteMove, PathList, SecretFinding, SecretKind, Skipped,
-    Vault, VaultError, Versions, WikiLink, check_name, parse_wikilinks, rewrite_links,
-    scan_secrets,
+    Vault, Versions, WikiLink, check_name, parse_wikilinks, rewrite_links, scan_secrets,
 };
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use safe_save::{
@@ -270,20 +269,6 @@ fn reject_disallowed_chars(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// # Safety
-/// Caller must pass a NUL-terminated UTF-8 C string or NULL.
-#[allow(dead_code)]
-unsafe fn read_cstr_opt(ptr: *const c_char, label: &str) -> Result<Option<String>, String> {
-    if ptr.is_null() {
-        return Ok(None);
-    }
-    // SAFETY: Caller guarantees `ptr` is a valid NUL-terminated C string.
-    let cstr = unsafe { CStr::from_ptr(ptr) };
-    cstr.to_str()
-        .map(|s| Some(s.to_owned()))
-        .map_err(|_| format!("{label}: cadeia não é UTF-8 válido."))
-}
-
 fn unix_ms(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
@@ -318,7 +303,10 @@ fn validate_rel_path(rel_path: &str) -> Result<(), String> {
 }
 
 fn validate_rel_folder(rel_folder: &str) -> Result<String, String> {
-    let trimmed = rel_folder.trim_matches('/');
+    if rel_folder.starts_with('/') {
+        return Err("Pasta deve ser relativa ao cofre.".to_owned());
+    }
+    let trimmed = rel_folder.trim_end_matches('/');
     if trimmed.is_empty() {
         return Ok(String::new());
     }
@@ -415,7 +403,8 @@ fn read_note_in_vault(root_path: &Path, rel_path: &str) -> Result<(String, FileB
 }
 
 fn extract_snippet(text: &str) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(MAX_PREVIEW_SNIPPET_CHARS * 2);
+    let mut char_count = 0usize;
     for raw_line in text.lines() {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() || trimmed.starts_with("```") {
@@ -431,19 +420,24 @@ fn extract_snippet(text: &str) -> String {
         }
         if !out.is_empty() {
             out.push(' ');
+            char_count += 1;
         }
-        out.push_str(cleaned);
-        if out.chars().count() >= MAX_PREVIEW_SNIPPET_CHARS {
-            break;
+        let remaining = MAX_PREVIEW_SNIPPET_CHARS.saturating_sub(char_count);
+        let mut iter = cleaned.chars();
+        for ch in iter.by_ref().take(remaining) {
+            out.push(ch);
+            char_count += 1;
+        }
+        if iter.next().is_some() {
+            out.pop();
+            out.push('…');
+            return out;
+        }
+        if char_count >= MAX_PREVIEW_SNIPPET_CHARS {
+            return out;
         }
     }
-    if out.chars().count() > MAX_PREVIEW_SNIPPET_CHARS {
-        let mut truncated: String = out.chars().take(MAX_PREVIEW_SNIPPET_CHARS - 1).collect();
-        truncated.push('…');
-        truncated
-    } else {
-        out
-    }
+    out
 }
 
 fn secret_kind_info(kind: SecretKind) -> (&'static str, &'static str) {
@@ -496,16 +490,10 @@ fn heading_level_u8(level: HeadingLevel) -> u8 {
     }
 }
 
-fn byte_offset_to_line(text: &str, offset: usize) -> usize {
-    let clamped = offset.min(text.len());
-    text.as_bytes()[..clamped]
-        .iter()
-        .filter(|&&b| b == b'\n')
-        .count()
-        + 1
-}
-
 fn extract_headings(text: &str) -> Vec<HeadingJson> {
+    let bytes = text.as_bytes();
+    let mut last_offset = 0usize;
+    let mut line_cursor = 1usize;
     let mut headings = Vec::new();
     let parser = Parser::new(text).into_offset_iter();
     let mut current_level: Option<u8> = None;
@@ -515,8 +503,18 @@ fn extract_headings(text: &str) -> Vec<HeadingJson> {
     for (event, range) in parser {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
+                let clamped = range.start.min(bytes.len());
+                if clamped >= last_offset {
+                    line_cursor += bytes[last_offset..clamped]
+                        .iter()
+                        .filter(|&&b| b == b'\n')
+                        .count();
+                } else {
+                    line_cursor = bytes[..clamped].iter().filter(|&&b| b == b'\n').count() + 1;
+                }
+                last_offset = clamped;
                 current_level = Some(heading_level_u8(level));
-                current_line = byte_offset_to_line(text, range.start);
+                current_line = line_cursor;
                 current_text.clear();
             }
             Event::Text(t) | Event::Code(t) if current_level.is_some() => {
@@ -545,13 +543,22 @@ fn extract_headings(text: &str) -> Vec<HeadingJson> {
 }
 
 fn compute_stats(text: &str) -> NoteStatsJson {
-    let lines = if text.is_empty() {
-        1
-    } else {
-        text.bytes().filter(|&b| b == b'\n').count() + 1
-    };
-    let words = text.split_whitespace().count();
-    let chars = text.chars().count();
+    let mut lines = 1usize;
+    let mut words = 0usize;
+    let mut chars = 0usize;
+    let mut in_word = false;
+    for ch in text.chars() {
+        chars += 1;
+        if ch == '\n' {
+            lines += 1;
+        }
+        if ch.is_whitespace() {
+            in_word = false;
+        } else if !in_word {
+            in_word = true;
+            words += 1;
+        }
+    }
     let reading_minutes = if words == 0 { 0 } else { words.div_ceil(200) };
     NoteStatsJson {
         lines,
@@ -715,8 +722,10 @@ pub unsafe extern "C" fn agentnotes_ios_scan_vault_json(
             Ok(v) => v,
             Err(err) => return error_json(err.to_string()),
         };
-        let index = match Index::build(&vault) {
-            Ok(idx) => idx,
+        let (index, mut extras) = match Index::build_with_extra(&vault, |_, body| {
+            (extract_snippet(body), !scan_secrets(body).is_empty())
+        }) {
+            Ok(built) => built,
             Err(err) => return error_json(err.to_string()),
         };
 
@@ -731,10 +740,7 @@ pub unsafe extern "C" fn agentnotes_ios_scan_vault_json(
         let notes = hits
             .into_iter()
             .map(|note| {
-                let (snippet, has_secrets) = match read_note_in_vault(root_path, &note.path) {
-                    Ok((body, _)) => (extract_snippet(&body), !scan_secrets(&body).is_empty()),
-                    Err(_) => (String::new(), false),
-                };
+                let (snippet, has_secrets) = extras.remove(&note.path).unwrap_or_default();
                 NoteSummaryJson {
                     path: note.path.clone(),
                     title: note.title.clone(),
@@ -1695,12 +1701,6 @@ Voltar para [[Boas-vindas]].\n",
     })
 }
 
-/// Explicitly keeps `VaultError` imported and tested across workspace lints.
-#[allow(dead_code)]
-fn _describe_vault_error(err: &VaultError) -> String {
-    err.to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2362,5 +2362,68 @@ mod tests {
             fs::read_to_string(vault_dir.path().join("Trash/Igual 2.md")).expect("second trashed"),
             "from B"
         );
+    }
+
+    #[test]
+    #[ignore = "release benchmark, run with --ignored --nocapture"]
+    fn bench_scan_200_and_headings_1000() {
+        use std::fmt::Write as _;
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..200 {
+            let folder = format!("pasta{}", i % 10);
+            let sub = dir.path().join(&folder);
+            fs::create_dir_all(&sub).expect("mkdir");
+            let mut body = String::with_capacity(4096);
+            let _ = writeln!(body, "# Nota {i}\n");
+            for j in 0..40 {
+                let _ = writeln!(
+                    body,
+                    "Linha {j} da nota {i} com link [[Nota {}]] e texto comum de exemplo.",
+                    (i + 1) % 200
+                );
+            }
+            fs::write(sub.join(format!("Nota_{i:03}.md")), body).expect("write note");
+        }
+        let root = dir.path().to_string_lossy().into_owned();
+        let mut min_scan_ns = u128::MAX;
+        for _ in 0..5 {
+            let start = Instant::now();
+            // SAFETY: Valid UTF-8 slices passed to FFI entrypoint.
+            let resp = unsafe {
+                take_json(agentnotes_ios_scan_vault_json(
+                    root.as_ptr(),
+                    root.len(),
+                    "".as_ptr(),
+                    0,
+                    "".as_ptr(),
+                    0,
+                ))
+            };
+            min_scan_ns = min_scan_ns.min(start.elapsed().as_nanos());
+            assert_eq!(resp["ok"], true);
+            assert_eq!(resp["notes"].as_array().map(Vec::len), Some(200));
+        }
+
+        let mut big_md = String::with_capacity(120_000);
+        for h in 0..1000 {
+            let _ = writeln!(big_md, "## Secao {h}");
+            let _ = writeln!(
+                big_md,
+                "Paragrafo de detalhe para secao {h} com palavras adicionais para medir linhas."
+            );
+        }
+        let mut min_head_ns = u128::MAX;
+        for _ in 0..5 {
+            let start = Instant::now();
+            let headings = black_box(extract_headings(black_box(&big_md)));
+            min_head_ns = min_head_ns.min(start.elapsed().as_nanos());
+            assert_eq!(headings.len(), 1000);
+            assert_eq!(headings[999].line, 1999);
+        }
+
+        println!("ios_scan_200_ns={min_scan_ns} headings_1000_ns={min_head_ns}");
     }
 }

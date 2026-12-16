@@ -84,6 +84,8 @@ impl Defaults {
 pub struct Lexed {
     document: lexilla::Document,
     view: ViewStyles,
+    keeps: [bool; 256],
+    paint_group: [u8; 256],
 }
 
 impl Lexed {
@@ -146,7 +148,13 @@ impl Lexed {
             Some(document) => document,
             None => lexilla::Document::new("null", text)?,
         };
-        Ok(Lexed { document, view })
+        let (keeps, paint_group) = style_tables(&view);
+        Ok(Lexed {
+            document,
+            view,
+            keeps,
+            paint_group,
+        })
     }
 
     #[cfg(test)]
@@ -181,8 +189,6 @@ impl Lexed {
     /// Adjacent kept runs with identical paint merge before becoming [`Run`] objects.
     fn styled_runs(&self, range: Range<usize>) -> Result<Vec<(Range<usize>, u8)>, lexilla::Error> {
         let styles = self.document.styles(range.clone())?;
-        let default = self.view.highlight(STYLE_DEFAULT);
-        let default_font = self.view.style(STYLE_DEFAULT);
         let mut runs: Vec<(Range<usize>, u8)> = Vec::new();
         let mut i = 0;
         while i < styles.len() {
@@ -192,12 +198,7 @@ impl Lexed {
             while i < styles.len() && styles[i] == style {
                 i += 1;
             }
-            let font = self.view.style(style);
-            let keeps = default.underline
-                || self.view.highlight(style) != default
-                || font.font != default_font.font
-                || font.size != default_font.size;
-            if !keeps {
+            if !self.keeps[usize::from(style)] {
                 continue;
             }
             let span_start = range.start + start;
@@ -215,11 +216,7 @@ impl Lexed {
     }
 
     fn same_paint(&self, a: u8, b: u8) -> bool {
-        if a == b {
-            return true;
-        }
-        let (sa, sb) = (self.view.style(a), self.view.style(b));
-        self.view.highlight(a) == self.view.highlight(b) && sa.font == sb.font && sa.size == sb.size
+        self.paint_group[usize::from(a)] == self.paint_group[usize::from(b)]
     }
 
     /// How far the document is styled.
@@ -231,6 +228,34 @@ impl Lexed {
     pub fn highlight(&self, id: u8) -> Highlight {
         self.view.highlight(id)
     }
+}
+
+fn style_tables(view: &ViewStyles) -> ([bool; 256], [u8; 256]) {
+    let default = view.highlight(STYLE_DEFAULT);
+    let default_font = view.style(STYLE_DEFAULT);
+    let mut keeps = [false; 256];
+    let mut paint_group = [0u8; 256];
+    let mut representatives: Vec<u8> = Vec::with_capacity(32);
+    for raw in 0..=u8::MAX {
+        let idx = usize::from(raw);
+        let font = view.style(raw);
+        keeps[idx] = default.underline
+            || view.highlight(raw) != default
+            || font.font != default_font.font
+            || font.size != default_font.size;
+        if let Some(group) = representatives.iter().position(|&rep| {
+            let r_font = view.style(rep);
+            view.highlight(raw) == view.highlight(rep)
+                && font.font == r_font.font
+                && font.size == r_font.size
+        }) {
+            paint_group[idx] = group as u8;
+        } else {
+            paint_group[idx] = representatives.len() as u8;
+            representatives.push(raw);
+        }
+    }
+    (keeps, paint_group)
 }
 
 #[cfg(test)]
