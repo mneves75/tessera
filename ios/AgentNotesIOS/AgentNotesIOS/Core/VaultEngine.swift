@@ -33,15 +33,20 @@ actor VaultEngine {
     // MARK: - Notes
 
     func read(path: String) throws -> ReadNote {
-        closeBinding(for: path)
         var slot: OpaquePointer?
-        let note = try AgentNotesBridge.read(
-            vaultPath: vaultPath,
-            relPath: path,
-            binding: &slot
-        )
-        bindings[path] = slot
-        return note
+        do {
+            let note = try AgentNotesBridge.read(
+                vaultPath: vaultPath,
+                relPath: path,
+                binding: &slot
+            )
+            closeBinding(for: path)
+            bindings[path] = slot
+            return note
+        } catch {
+            AgentNotesBridge.freeBinding(&slot)
+            throw error
+        }
     }
 
     func save(path: String, text: String, recordVersion: Bool) throws -> SaveNote {

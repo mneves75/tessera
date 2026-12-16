@@ -107,7 +107,9 @@ private final class PasteAwareTextView: UITextView {
             setNeedsLayout()
         }
         gutterView.setNeedsDisplay()
-        highlightView.setNeedsDisplay()
+        if !highlightView.matches.isEmpty {
+            highlightView.setNeedsDisplay()
+        }
     }
 
     override func layoutSubviews() {
@@ -120,15 +122,14 @@ private final class PasteAwareTextView: UITextView {
             width: currentGutterWidth,
             height: bounds.height
         )
-        let highlightSize = CGSize(
-            width: max(contentSize.width, bounds.width),
-            height: max(contentSize.height, bounds.height)
-        )
-        if highlightView.frame.size != highlightSize {
-            highlightView.frame = CGRect(origin: .zero, size: highlightSize)
+        let highlightFrameChanged = highlightView.frame != bounds
+        if highlightFrameChanged {
+            highlightView.frame = bounds
         }
         gutterView.setNeedsDisplay()
-        highlightView.setNeedsDisplay()
+        if highlightFrameChanged || !highlightView.matches.isEmpty {
+            highlightView.setNeedsDisplay()
+        }
     }
 
     override func paste(_ sender: Any?) {
@@ -274,14 +275,54 @@ private final class MatchHighlightOverlayView: UIView {
     var matches: [NSRange] = []
     var activeMatch: NSRange?
 
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        contentMode = .redraw
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: MatchHighlightOverlayView, _) in
+            self.setNeedsDisplay()
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        backgroundColor = .clear
+        contentMode = .redraw
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: MatchHighlightOverlayView, _) in
+            self.setNeedsDisplay()
+        }
+    }
+
     override func draw(_ rect: CGRect) {
         guard let textView = hostTextView, !matches.isEmpty else { return }
         let docLen = (textView.text ?? "").utf16.count
         let begin = textView.beginningOfDocument
-        let visibleBounds = textView.bounds.insetBy(dx: 0, dy: -40)
+        let topPoint = CGPoint(x: max(0, textView.bounds.minX - 64), y: textView.bounds.minY)
+        let bottomPoint = CGPoint(x: textView.bounds.maxX + 64, y: textView.bounds.maxY)
+
+        let topOffset: Int
+        if let topPos = textView.closestPosition(to: topPoint) {
+            topOffset = max(0, textView.offset(from: begin, to: topPos))
+        } else {
+            topOffset = 0
+        }
+
+        let bottomOffset: Int
+        if let bottomPos = textView.closestPosition(to: bottomPoint) {
+            bottomOffset = min(docLen, max(topOffset, textView.offset(from: begin, to: bottomPos)) + 1)
+        } else {
+            bottomOffset = docLen
+        }
+
+        let visibleBounds = bounds.insetBy(dx: 0, dy: -40)
+        let startIdx = firstVisibleMatchIndex(for: topOffset)
 
         var painted = 0
-        for range in matches where painted < 250 {
+        for idx in startIdx..<matches.count where painted < 250 {
+            let range = matches[idx]
+            if range.location > bottomOffset {
+                break
+            }
             guard range.location >= 0,
                   range.length > 0,
                   range.location + range.length <= docLen,
@@ -293,7 +334,7 @@ private final class MatchHighlightOverlayView: UIView {
             let isActive = activeMatch == range
             let rects = textView.selectionRects(for: textRange)
             for selRect in rects {
-                let r = selRect.rect
+                let r = textView.convert(selRect.rect, to: self)
                 guard !r.isNull, !r.isEmpty else { continue }
                 if r.intersects(visibleBounds) {
                     (isActive ? UIColor.tesseraActiveMatchHighlight : UIColor.tesseraMatchHighlight).setFill()
@@ -302,6 +343,21 @@ private final class MatchHighlightOverlayView: UIView {
                 }
             }
         }
+    }
+
+    private func firstVisibleMatchIndex(for topOffset: Int) -> Int {
+        var lo = 0
+        var hi = matches.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let range = matches[mid]
+            if range.location &+ max(0, range.length) < topOffset {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
     }
 }
 
@@ -510,7 +566,10 @@ struct TesseraTextView: UIViewRepresentable {
                 height: pasteAware.bounds.height
             )
             pasteAware.gutterView.setNeedsDisplay()
-            pasteAware.highlightView.setNeedsDisplay()
+            pasteAware.highlightView.frame = pasteAware.bounds
+            if !pasteAware.highlightView.matches.isEmpty {
+                pasteAware.highlightView.setNeedsDisplay()
+            }
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {

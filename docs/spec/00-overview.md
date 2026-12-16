@@ -48,17 +48,17 @@ Upgrades follow [16-upstream-tracking.md](16-upstream-tracking.md).
 - Notepad++'s auto-updater, and Plugins Admin's Available and Updates tabs, which download a list
   from the network. Tessera's Plugins Admin manages installed plugins only (chapter 10).
 
-## Status (`1.0.0-beta.9`)
+## Status (`1.0.0-beta.10`)
 
 Milestones M0–M9, macOS power tools (`docs/specs/bbedit-features/spec.md`), speed and audit
 hardening, Agents Notes and sandboxed ACP agents (`docs/specs/agentnotes/plan.md`), formal
 verification ([149 model and trace checks](../formal/README.md)), property-testing suites, security residual closure, and the
-native SwiftUI iOS/iPadOS companion (`TesseraIOS`) are all consolidated into **`1.0.0-beta.9`**
+native SwiftUI iOS/iPadOS companions (`TesseraIOS` & `AgentNotesIOS`) are all consolidated into **`1.0.0-beta.10`**
 on **Zed v1.32.0** ([15-roadmap.md](15-roadmap.md)). Counts
 from the generated docs:
 
 - [command-coverage.md](command-coverage.md): 478 of v8.9.9's 480 main-menu commands performed
-  (58 by a Zed action, 420 by Tessera). Only the updater's two items remain disabled.
+  (57 by a Zed action, 421 by Tessera). Only the updater's two items remain disabled.
 - [02-formats/config.md](02-formats/config.md) (CFG-FIELD-1): all 309 `config.xml` fields read
   and written at v8.9.9's layout. 255 are applied, 44 have no effect on macOS, and 10 are
   kept for other reasons.

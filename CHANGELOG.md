@@ -2,6 +2,31 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.0.0-beta.10 — 2026-12-16
+
+- Harden `agentnotes_ios_core` FFI and vault boundaries: check argument length limits
+  against `isize::MAX`, validate root/relative paths and disallowed characters, cap
+  note creation at 16 MiB, bind vault folders via `O_NOFOLLOW`, route atomic writes
+  through `safe_save::Folder::write_checking_revision`, guard trash/rename moves
+  with `VaultLock` and `0o700` staging, and skip duplicate-title wikilink rewrites.
+- Fix `AgentNotesIOS` lifecycle, concurrency, and accessibility gaps: preserve prior
+  file bindings on read failures, start security-scoped access before creating
+  external bookmarks with stale bookmark refresh and `deinit` release, serialize
+  async saves with `loadGeneration` and `lastVersionedText` tracking, abort note/vault
+  switches when active flush fails, add IME `markedTextRange` and `backgroundTask`
+  guards, surface exclusion errors, and adapt status/row layouts for Dynamic Type and
+  differentiate-without-color.
+- Fix `TesseraIOS` highlight geometry and state edge cases: bound `MatchHighlightOverlayView`
+  to the viewport with binary-searched visible match painting, separate `isLossyLocked`
+  from `.editingDisabled` read-only state in `DocumentInspectorView`, guard task
+  cancellation tokens and closing-state shortcuts, ensure `DocumentBrowserView` waits on
+  dismissing sheets and cleans up failed export presentations, and enlarge inline find
+  and conversion banner controls to 44pt+ hit targets.
+- Pre-validate staging/target directories and symlinks in `build.sh` and
+  `crates/agentnotes/bundle.sh`, replace predictable `.$$` staging with `mktemp -d`,
+  pass `SDK_STAT_CACHE_ENABLE=NO` in `ios/build_ios.sh`, and sync version/command counts
+  across docs.
+
 ## 1.0.0-beta.9 — 2026-12-15
 
 - Reuse the Swift object path when the fresh compile matches byte for byte.

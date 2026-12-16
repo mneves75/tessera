@@ -83,6 +83,20 @@ crate="${0:A:h}"
 repo="${crate:h:h}"
 root="${AGENTNOTES_BUILD_ROOT:-$HOME/Library/Developer/AgentNotes}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/cargo-target}"
+if [[ -e "$root" || -L "$root" ]]; then
+	check_private_dir "$root"
+fi
+if [[ -e "$CARGO_TARGET_DIR" || -L "$CARGO_TARGET_DIR" ]]; then
+	check_private_dir "$CARGO_TARGET_DIR"
+fi
+if [[ -e "$CARGO_TARGET_DIR/release" || -L "$CARGO_TARGET_DIR/release" ]]; then
+	check_private_dir "$CARGO_TARGET_DIR/release"
+	for sub in deps build incremental .fingerprint examples; do
+		if [[ -e "$CARGO_TARGET_DIR/release/$sub" || -L "$CARGO_TARGET_DIR/release/$sub" ]]; then
+			check_private_dir "$CARGO_TARGET_DIR/release/$sub"
+		fi
+	done
+fi
 mkdir -p "$root/app" "$CARGO_TARGET_DIR"
 check_private_dir "$root"
 root="${root:A}"
@@ -95,10 +109,17 @@ cd "$repo"
 
 name="Agents Notes.app"
 built="$app_dir/$name"
+staging="" incoming=""
+cleanup() {
+	local folder
+	for folder in "$staging" "$incoming"; do
+		[[ -n "$folder" ]] && rm -rf -- "$folder"
+	done
+	return 0
+}
+trap cleanup EXIT INT TERM
 staging="$(mktemp -d "$app_dir/.AgentNotes.app.building.XXXXXX")"
 chmod 755 "$staging"
-cleanup() { rm -rf -- "$staging"; }
-trap cleanup EXIT INT TERM
 mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources"
 
 rustup run "$toolchain" cargo build --locked --release -p agentnotes
@@ -130,6 +151,15 @@ mv "$staging" "$built"
 print "built $built"
 
 if (( install )); then
+	if [[ -L "$HOME/Applications" || ( -e "$HOME/Applications" && ! -d "$HOME/Applications" ) ]]; then
+		print -u2 "bundle.sh: $HOME/Applications is a symlink or not a directory; refusing to install"
+		exit 1
+	fi
+	if [[ ! -e "$HOME/Applications" ]]; then
+		check_private_dir "$HOME"
+		mkdir -p "$HOME/Applications"
+	fi
+	check_private_dir "$HOME/Applications"
 	# A failed step never deletes or damages the installed app: the old bundle stays aside until the
 	# new one is in place, and comes back if the move fails.
 	installed="$HOME/Applications/$name"
@@ -139,7 +169,6 @@ if (( install )); then
 	elif [[ -e "$previous" ]]; then
 		rm -rf -- "$previous"
 	fi
-	mkdir -p "$HOME/Applications"
 	incoming="$(mktemp -d "$HOME/Applications/.AgentNotes.app.incoming.XXXXXX")"
 	chmod 755 "$incoming"
 	ditto "$built" "$incoming"
@@ -151,6 +180,7 @@ if (( install )); then
 		print -u2 "bundle.sh: cannot move the new bundle into place"
 		exit 1
 	fi
+	incoming=""
 	rm -rf -- "$previous"
 	print "installed $installed"
 fi

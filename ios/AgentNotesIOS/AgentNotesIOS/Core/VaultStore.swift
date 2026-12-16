@@ -16,13 +16,23 @@ final class VaultStore {
     private(set) var engine: VaultEngine
 
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private var scopedURL: URL?
+    @ObservationIgnored private let localVaultURL: URL
+    @ObservationIgnored nonisolated(unsafe) private var scopedURL: URL?
 
-    init(defaults: UserDefaults = .standard) {
+    deinit {
+        scopedURL?.stopAccessingSecurityScopedResource()
+    }
+
+    init(
+        defaults: UserDefaults = .standard,
+        localVaultURL: URL? = nil,
+        versionsURL: URL? = nil
+    ) {
         self.defaults = defaults
 
-        let versions = Self.defaultVersionsURL()
-        let localVault = Self.defaultVaultURL()
+        let versions = versionsURL ?? Self.defaultVersionsURL()
+        let localVault = localVaultURL ?? Self.defaultVaultURL()
+        self.localVaultURL = localVault
         var resolvedVault = localVault
         var resolvedExternal = false
         var resolvedScoped: URL?
@@ -33,6 +43,15 @@ final class VaultStore {
             resolvedVault = resolved.url
             resolvedExternal = true
             resolvedScoped = resolved.scoped
+            if resolved.stale {
+                if let refreshed = try? resolved.url.bookmarkData(
+                    options: .minimalBookmark,
+                    includingResourceValuesForKeys: nil,
+                    relativeTo: nil
+                ) {
+                    defaults.set(refreshed, forKey: Self.bookmarkKey)
+                }
+            }
         }
 
         self.versionsURL = versions
@@ -54,12 +73,20 @@ final class VaultStore {
     }
 
     func openExternalVault(_ url: URL) throws {
-        let bookmark = try url.bookmarkData(
-            options: .minimalBookmark,
-            includingResourceValuesForKeys: nil,
-            relativeTo: nil
-        )
         let scoped = url.startAccessingSecurityScopedResource()
+        let bookmark: Data
+        do {
+            bookmark = try url.bookmarkData(
+                options: .minimalBookmark,
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+        } catch {
+            if scoped {
+                url.stopAccessingSecurityScopedResource()
+            }
+            throw error
+        }
         stopAccessingCurrentVault()
         defaults.set(bookmark, forKey: Self.bookmarkKey)
         scopedURL = scoped ? url : nil
@@ -74,7 +101,7 @@ final class VaultStore {
     func useLocalVault() {
         stopAccessingCurrentVault()
         defaults.removeObject(forKey: Self.bookmarkKey)
-        let localVault = Self.defaultVaultURL()
+        let localVault = localVaultURL
         vaultURL = localVault
         isExternal = false
         engine = VaultEngine(
@@ -114,7 +141,7 @@ final class VaultStore {
             .appendingPathComponent("Versions", isDirectory: true)
     }
 
-    private static func resolve(bookmark: Data) throws -> (url: URL, scoped: URL?) {
+    private static func resolve(bookmark: Data) throws -> (url: URL, scoped: URL?, stale: Bool) {
         var stale = false
         let url = try URL(
             resolvingBookmarkData: bookmark,
@@ -123,6 +150,6 @@ final class VaultStore {
             bookmarkDataIsStale: &stale
         )
         let scoped = url.startAccessingSecurityScopedResource() ? url : nil
-        return (url.standardizedFileURL, scoped)
+        return (url.standardizedFileURL, scoped, stale)
     }
 }

@@ -25,26 +25,33 @@ struct MarkdownTextView: UIViewRepresentable {
         view.textContainerInset = UIEdgeInsets(top: 12, left: 20, bottom: 12, right: 20)
         view.accessibilityLabel = "Texto da nota"
         view.accessibilityHint = "Edite a nota em Markdown. O salvamento é automático."
-        view.font = AgentNotesTheme.editorFont(for: dynamicTypeSize)
-        view.typingAttributes = Self.attributes(for: view.font)
-        view.text = text
+        let font = AgentNotesTheme.editorFont(for: dynamicTypeSize)
+        view.font = font
+        let attrs = Self.attributes(for: font)
+        view.typingAttributes = attrs
+        view.attributedText = NSAttributedString(string: text, attributes: attrs)
         return view
     }
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.parent = self
+        guard uiView.markedTextRange == nil else { return }
         let font = AgentNotesTheme.editorFont(for: dynamicTypeSize)
-        if uiView.font != font {
+        let attrs = Self.attributes(for: font)
+        let fontChanged = uiView.font != font
+        if fontChanged {
             uiView.font = font
-            uiView.typingAttributes = Self.attributes(for: font)
+            uiView.typingAttributes = attrs
         }
-        guard uiView.text != text else { return }
-        let selection = uiView.selectedRange
-        uiView.text = text
-        let limit = (text as NSString).length
-        let location = min(selection.location, limit)
-        let length = min(selection.length, limit - location)
-        uiView.selectedRange = NSRange(location: location, length: length)
+        if uiView.text != text || fontChanged {
+            let selection = uiView.selectedRange
+            uiView.attributedText = NSAttributedString(string: text, attributes: attrs)
+            uiView.typingAttributes = attrs
+            let limit = (text as NSString).length
+            let location = min(selection.location, limit)
+            let length = min(selection.length, limit - location)
+            uiView.selectedRange = NSRange(location: location, length: length)
+        }
     }
 
     func makeCoordinator() -> Coordinator {

@@ -1024,6 +1024,17 @@ impl Folder {
         self.publish(name, bytes, binding, Publish::Save)
     }
 
+    /// [`write_atomically_checking_revision`] of `name` here, through this descriptor.
+    pub fn write_checking_revision(
+        &self,
+        name: &OsStr,
+        bytes: &[u8],
+        binding: &FileBinding,
+        expected: Option<FileRevision>,
+    ) -> Result<Saved, SaveError> {
+        self.publish_checked(name, bytes, binding, expected, Publish::Save)
+    }
+
     /// [`Folder::write`] of a new file at `name`, which never replaces an entry: one there is
     /// refused as [`Folder::write`] refuses it against [`FileBinding::Absent`], and a volume without
     /// an exclusive rename with [`NO_EXCLUSIVE_CREATE`], since its fallback could replace an entry
@@ -1063,6 +1074,17 @@ impl Folder {
         binding: &FileBinding,
         publish: Publish,
     ) -> Result<Saved, SaveError> {
+        self.publish_checked(name, bytes, binding, None, publish)
+    }
+
+    fn publish_checked(
+        &self,
+        name: &OsStr,
+        bytes: &[u8],
+        binding: &FileBinding,
+        expected: Option<FileRevision>,
+        publish: Publish,
+    ) -> Result<Saved, SaveError> {
         let path = self.path.join(name);
         entry_name(name).map_err(|reason| write_failed_because(&path, reason))?;
         if self.linked {
@@ -1080,7 +1102,7 @@ impl Folder {
             bytes,
             binding,
             None,
-            None,
+            expected,
             publish,
             &mut Seams::default(),
         )
@@ -3707,5 +3729,92 @@ mod regression_tests {
             .collect();
         leftovers.sort();
         assert_eq!(leftovers, ["doc.txt", "doc.txt.bak"]);
+    }
+
+    #[test]
+    fn folder_write_checking_revision_checks_revision_and_refuses_symlinks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(dir.path()).expect("real");
+        let sub = root.join("sub");
+        std::fs::create_dir(&sub).expect("mkdir sub");
+        let file = sub.join("note.md");
+        std::fs::write(&file, b"v1").expect("seed note");
+
+        let root_folder = Folder::open(&root).expect("open root");
+        let folder = root_folder
+            .real_sub_folder(OsStr::new("sub"))
+            .expect("open sub")
+            .expect("sub is not a symlink");
+        let (bytes, binding1) = folder
+            .read_at_most(OsStr::new("note.md"), 1024)
+            .expect("read");
+        assert_eq!(bytes, b"v1");
+
+        let saved = folder
+            .write_checking_revision(
+                OsStr::new("note.md"),
+                b"v2-longer",
+                &binding1,
+                binding1.revision(),
+            )
+            .expect("matching revision succeeds");
+        assert_eq!(std::fs::read(&file).expect("read v2"), b"v2-longer");
+
+        // Stale binding after atomic swap must fail with FileChangedOnDisk.
+        let err = folder
+            .write_checking_revision(
+                OsStr::new("note.md"),
+                b"stale",
+                &binding1,
+                binding1.revision(),
+            )
+            .expect_err("stale binding must fail");
+        assert!(
+            matches!(err, SaveError::FileChangedOnDisk { .. }),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read(&file).expect("unchanged"), b"v2-longer");
+
+        // In-place overwrite keeping the same inode must fail with FileModifiedOnDisk.
+        std::fs::write(&file, b"external-in-place").expect("in-place write");
+        let err = folder
+            .write_checking_revision(
+                OsStr::new("note.md"),
+                b"overwrite-in-place",
+                &saved.binding,
+                saved.binding.revision(),
+            )
+            .expect_err("stale revision on same inode must fail");
+        assert!(
+            matches!(err, SaveError::FileModifiedOnDisk { .. }),
+            "{err:?}"
+        );
+        assert_eq!(
+            std::fs::read(&file).expect("in-place preserved"),
+            b"external-in-place"
+        );
+
+        // Replace target file with a symlink to an outside file: refused without writing outside.
+        let outside_dir = tempfile::tempdir().expect("outside");
+        let outside = outside_dir.path().join("outside.md");
+        std::fs::write(&outside, b"OUTSIDE").expect("seed outside");
+        std::fs::remove_file(&file).expect("rm note");
+        std::os::unix::fs::symlink(&outside, &file).expect("symlink note");
+        let err = folder
+            .write_checking_revision(
+                OsStr::new("note.md"),
+                b"overwrite",
+                &saved.binding,
+                saved.binding.revision(),
+            )
+            .expect_err("symlink at entry must be refused");
+        assert!(
+            matches!(
+                err,
+                SaveError::FileChangedOnDisk { .. } | SaveError::ThroughLink { .. }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read(&outside).expect("outside intact"), b"OUTSIDE");
     }
 }

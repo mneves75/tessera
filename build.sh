@@ -109,6 +109,15 @@ check_private_file() {
 		exit 1
 	fi
 }
+if [[ -e "$root" || -L "$root" ]]; then
+	check_private_dir "$root"
+fi
+if [[ -e "$CARGO_TARGET_DIR" || -L "$CARGO_TARGET_DIR" ]]; then
+	check_private_dir "$CARGO_TARGET_DIR"
+fi
+if [[ -e "$CARGO_TARGET_DIR/$profile" || -L "$CARGO_TARGET_DIR/$profile" ]]; then
+	check_private_dir "$CARGO_TARGET_DIR/$profile"
+fi
 mkdir -p "$root/app" "$root/apple" "$CARGO_TARGET_DIR/$profile"
 check_private_dir "$root"
 root="${root:A}"
@@ -130,10 +139,10 @@ source "$repo/tools/pinned_toolchain.zsh"
 # Write the main app's metadata beside the bundle it will accompany. Link the matching Swift
 # object only for this bundle build, leaving ordinary Cargo builds and tests independent of it.
 built="$app_dir/Tessera.app"
-staging="" main_intents_work="" apple_work=""
+staging="" main_intents_work="" apple_work="" incoming=""
 cleanup() {
 	local folder
-	for folder in "$staging" "$main_intents_work" "$apple_work"; do
+	for folder in "$staging" "$main_intents_work" "$apple_work" "$incoming"; do
 		[[ -n "$folder" ]] && rm -rf -- "$folder"
 	done
 	return 0
@@ -249,6 +258,15 @@ fi
 app="$built"
 
 if (( install )); then
+	if [[ -L "$HOME/Applications" || ( -e "$HOME/Applications" && ! -d "$HOME/Applications" ) ]]; then
+		print -u2 "build.sh: $HOME/Applications is a symlink or not a directory; refusing to install"
+		exit 1
+	fi
+	if [[ ! -e "$HOME/Applications" ]]; then
+		check_private_dir "$HOME"
+		mkdir -p "$HOME/Applications"
+	fi
+	check_private_dir "$HOME/Applications"
 	# A failed step never deletes or damages the installed app: the old bundle stays aside until the
 	# new one is in place, and comes back if the move fails.
 	installed="$HOME/Applications/Tessera.app"
@@ -260,8 +278,8 @@ if (( install )); then
 		# existing folder would nest the bundle inside it and break the rollback below.
 		rm -rf -- "$previous"
 	fi
-	incoming="$HOME/Applications/.Tessera.app.incoming.$$"
-	mkdir -p "$HOME/Applications"
+	incoming="$(mktemp -d "$HOME/Applications/.Tessera.app.incoming.XXXXXX")"
+	chmod 755 "$incoming"
 	ditto "$built" "$incoming"
 	if [[ -e "$installed" ]]; then
 		mv "$installed" "$previous"
@@ -271,6 +289,7 @@ if (( install )); then
 		print -u2 "build.sh: cannot move the new bundle into place"
 		exit 1
 	fi
+	incoming=""
 	rm -rf -- "$previous"
 	print "installed $installed"
 	app="$installed"

@@ -1,4 +1,8 @@
-# Tessera `1.0.0-beta.9` progress
+# Tessera `1.0.0-beta.10` progress
+
+Beta 10 hardens `agentnotes_ios_core` (`safe_save` revision-checked writes, `O_NOFOLLOW` folder binding, FFI length/path validation), fixes async concurrency/accessibility/UI edge cases across `AgentNotesIOS` and `TesseraIOS`, hardens the build/packaging scripts, and aligns release documentation. Verified across all 24 `init.sh` lanes (149 formal checks, 96 lexer goldens, ASan/UBSan, 0 unignored advisories), `coverage_doc_is_current`, `TesseraIOSTests` (72/72), and `AgentNotesIOSTests` (12/12).
+
+## Beta 9
 
 Beta 9 checks the [App Intents object handoff](docs/formal/intent-object/README.md)
 and keeps cache uploads on main. The workspace stays on Zed v1.32.0.

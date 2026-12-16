@@ -8,6 +8,8 @@ struct DocumentInspectorView: View {
     let exceptions: [EolException]
     let documentRevision: UInt64
     let hasMixedEols: Bool
+    let isLossyLocked: Bool
+    let isUnlockDisabled: Bool
     let isReadOnly: Bool
     let loadGeneration: UInt64
     let isBackgroundBusy: Bool
@@ -26,7 +28,12 @@ struct DocumentInspectorView: View {
     @State private var confirmOverwrite = false
     @State private var confirmOverwriteGeneration: UInt64?
     @State private var activeTask: Task<Void, Never>?
+    @State private var activeTaskID = UUID()
     @State private var transformError: String?
+
+    var showsByteProtectionSection: Bool {
+        isLossyLocked
+    }
 
     private var pickerEncodings: [String] {
         TesseraCoreBridge.formatPickerEncodings(including: encoding)
@@ -47,7 +54,7 @@ struct DocumentInspectorView: View {
                     }
                 }
 
-                if isReadOnly {
+                if showsByteProtectionSection {
                     Section("Byte Protection") {
                         Text("This file was lossy-decoded. Save a UTF-8 copy to preserve the original file, or confirm unlocking it for in-place overwrite.")
                             .font(.footnote)
@@ -62,6 +69,7 @@ struct DocumentInspectorView: View {
                             confirmOverwriteGeneration = loadGeneration
                             confirmOverwrite = true
                         }
+                        .disabled(isUnlockDisabled)
                     }
                 }
 
@@ -78,7 +86,7 @@ struct DocumentInspectorView: View {
                         .monospacedDigit()
                     LabeledContent("Characters", value: "\(stats.chars)")
                         .monospacedDigit()
-                    LabeledContent("Encoded Bytes", value: "\(stats.bytes) B")
+                    LabeledContent("UTF-8 Bytes", value: "\(stats.bytes) B")
                         .monospacedDigit()
                 }
 
@@ -178,8 +186,14 @@ struct DocumentInspectorView: View {
         let currentExceptions = exceptions
         let targetRevision = documentRevision
         activeTask?.cancel()
+        let taskID = UUID()
+        activeTaskID = taskID
         activeTask = Task {
-            defer { activeTask = nil }
+            defer {
+                if activeTaskID == taskID {
+                    activeTask = nil
+                }
+            }
             do {
                 guard let result = try await runTransform(
                     source,

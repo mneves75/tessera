@@ -31,7 +31,7 @@ Unlike generic mobile text editors that silently normalize line endings, coerce 
 - Every document and note write goes strictly through `safe_save` (`ENC-SAVE-1`).
 - Product naming never includes the trademarked string `"Notepad++"`.
 - `TesseraIOS` uses **English** UI copy; `AgentNotesIOS` uses **pt-BR** UI copy.
-- Existing `TesseraIOS` `safe_save`, mixed-EOL, and Boost regex invariants remain untouched; all 62 existing `TesseraIOSTests` must remain green.
+- Existing `TesseraIOS` `safe_save`, mixed-EOL, and Boost regex invariants remain untouched; all 72 `TesseraIOSTests` and 12 `AgentNotesIOSTests` must remain green.
 
 ## Brand Commitments
 
@@ -41,7 +41,8 @@ Unlike generic mobile text editors that silently normalize line endings, coerce 
 ## Evidence on Hand
 
 - `apple/AppIcon.icon/` (SVG mosaic vector layers & icon spec for Tessera).
-- `crates/tessera_ios_core/` & `ios/TesseraIOS/` (working Swift + Rust bridge, 62 passing XCTests).
+- `crates/tessera_ios_core/` & `ios/TesseraIOS/` (working Swift + Rust bridge, 72 passing XCTests).
+- `crates/agentnotes_ios_core/` & `ios/AgentNotesIOS/` (working Swift + Rust bridge, 12 passing XCTests).
 - `crates/notes_core/` & `crates/safe_save/` (pure Rust vault, search, wikilinks, versions, secret scanner).
 
 ## Product Principles

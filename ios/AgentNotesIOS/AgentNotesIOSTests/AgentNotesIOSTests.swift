@@ -381,4 +381,135 @@ final class AgentNotesIOSTests: XCTestCase {
             )
         )
     }
+
+    func testVaultEngineReadFailurePreservesBinding() async throws {
+        let versionsURL = scratch.appendingPathComponent("versions", isDirectory: true)
+        let engine = VaultEngine(
+            vaultPath: vaultPath,
+            versionsPath: versionsURL.path(percentEncoded: false)
+        )
+        _ = try await engine.createNote(folder: "", title: "Preservada", initialText: "Inicial\n")
+        let initial = try await engine.read(path: "Preservada.md")
+        XCTAssertEqual(initial.text, "Inicial\n")
+
+        let noteURL = vaultURL.appendingPathComponent("Preservada.md")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: noteURL.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: noteURL.path)
+        }
+
+        do {
+            _ = try await engine.read(path: "Preservada.md")
+            XCTFail("Expected unreadable file to throw")
+        } catch {
+            // Expected permission error on chmod 000 note.
+        }
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: noteURL.path)
+        let saved = try await engine.save(path: "Preservada.md", text: "Atualizada\n", recordVersion: false)
+        XCTAssertTrue(saved.ok)
+        let reread = try await engine.read(path: "Preservada.md")
+        XCTAssertEqual(reread.text, "Atualizada\n")
+    }
+
+    @MainActor
+    func testNoteEditorModelFlushRecordsVersionAfterAutosaveAndRecoversConflict() async throws {
+        let versionsURL = scratch.appendingPathComponent("versions", isDirectory: true)
+        let engine = VaultEngine(
+            vaultPath: vaultPath,
+            versionsPath: versionsURL.path(percentEncoded: false)
+        )
+        _ = try await engine.createNote(folder: "", title: "Fluxo", initialText: "v1\n")
+
+        let editor = NoteEditorModel(path: "Fluxo.md", engine: engine)
+        await editor.load()
+        XCTAssertTrue(editor.isLoaded)
+
+        editor.updateText("v2\n")
+        let autosaved = await editor.saveIfNeeded(recordVersion: false)
+        XCTAssertTrue(autosaved)
+        XCTAssertFalse(editor.isDirty)
+        XCTAssertEqual(editor.versions.count, 0)
+
+        let flushed = await editor.flush(recordVersion: true)
+        XCTAssertTrue(flushed)
+        XCTAssertEqual(editor.versions.count, 1)
+
+        let noteURL = vaultURL.appendingPathComponent("Fluxo.md")
+        try Data("externo\n".utf8).write(to: noteURL)
+        editor.updateText("conflito\n")
+
+        let blocked = await editor.flush(recordVersion: true)
+        XCTAssertFalse(blocked)
+        XCTAssertNotNil(editor.conflictMessage)
+
+        await editor.reloadFromDisk()
+        XCTAssertEqual(editor.text, "externo\n")
+        XCTAssertNil(editor.conflictMessage)
+        XCTAssertFalse(editor.isDirty)
+
+        try Data("externo2\n".utf8).write(to: noteURL)
+        editor.updateText("meu-texto\n")
+        let blockedBeforeOverwrite = await editor.flush(recordVersion: true)
+        XCTAssertFalse(blockedBeforeOverwrite)
+        await editor.overwriteConflict()
+        XCTAssertNil(editor.conflictMessage)
+        XCTAssertFalse(editor.isDirty)
+        let finalNote = try await engine.read(path: "Fluxo.md")
+        XCTAssertEqual(finalNote.text, "meu-texto\n")
+    }
+
+    @MainActor
+    func testLibraryModelAbortsSwitchRenameTrashWhenFlushFails() async throws {
+        let suite = "com.agentnotes.ios.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let versionsURL = scratch.appendingPathComponent("versions", isDirectory: true)
+        let store = VaultStore(
+            defaults: defaults,
+            localVaultURL: vaultURL,
+            versionsURL: versionsURL
+        )
+        let library = LibraryModel(store: store)
+
+        _ = try await store.engine.createNote(folder: "", title: "Primeira", initialText: "A\n")
+        _ = try await store.engine.createNote(folder: "", title: "Segunda", initialText: "B\n")
+        await library.refresh()
+
+        let selected = await library.selectNote("Primeira.md")
+        XCTAssertTrue(selected)
+        let editor = NoteEditorModel(path: "Primeira.md", engine: store.engine)
+        library.activeEditor = editor
+        await editor.load()
+        XCTAssertTrue(editor.isLoaded)
+
+        try Data("conflito externo\n".utf8).write(to: vaultURL.appendingPathComponent("Primeira.md"))
+        editor.updateText("alteração local\n")
+
+        let switched = await library.selectNote("Segunda.md")
+        XCTAssertFalse(switched)
+        XCTAssertEqual(library.selectedPath, "Primeira.md")
+
+        do {
+            _ = try await library.renameNote(path: "Primeira.md", to: "Renomeada", rewriteWikilinks: false)
+            XCTFail("Expected rename to abort when flush fails")
+        } catch {
+            // Expected flush failure.
+        }
+
+        do {
+            try await library.trashNote(path: "Primeira.md")
+            XCTFail("Expected trash to abort when flush fails")
+        } catch {
+            // Expected flush failure.
+        }
+
+        let otherVault = scratch.appendingPathComponent("externo", isDirectory: true)
+        try FileManager.default.createDirectory(at: otherVault, withIntermediateDirectories: true)
+        await library.openExternalVault(otherVault)
+        XCTAssertEqual(library.selectedPath, "Primeira.md")
+        XCTAssertTrue(library.activeEditor === editor)
+        XCTAssertFalse(store.isExternal)
+    }
 }

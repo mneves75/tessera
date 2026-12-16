@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 @MainActor
@@ -21,6 +22,7 @@ struct AgentNotesRootView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @State private var lastSearchedQuery = ""
 
     var body: some View {
         Group {
@@ -34,16 +36,37 @@ struct AgentNotesRootView: View {
         .tint(AgentNotesTheme.accent)
         .task {
             await library.start()
+            lastSearchedQuery = library.query
         }
         .task(id: library.searchKey) {
             guard library.hasLoaded else { return }
-            try? await Task.sleep(for: .milliseconds(240))
-            guard !Task.isCancelled else { return }
+            let queryChanged = library.query != lastSearchedQuery
+            if queryChanged {
+                try? await Task.sleep(for: .milliseconds(240))
+                guard !Task.isCancelled else { return }
+            }
+            lastSearchedQuery = library.query
             await library.refresh()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
-                Task { await library.flushActiveEditor(recordVersion: true) }
+                let app = UIApplication.shared
+                var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+                bgTaskId = app.beginBackgroundTask(withName: "AgentNotesFlush") {
+                    if bgTaskId != .invalid {
+                        app.endBackgroundTask(bgTaskId)
+                        bgTaskId = .invalid
+                    }
+                }
+                Task { @MainActor in
+                    defer {
+                        if bgTaskId != .invalid {
+                            app.endBackgroundTask(bgTaskId)
+                            bgTaskId = .invalid
+                        }
+                    }
+                    _ = await library.flushActiveEditor(recordVersion: true)
+                }
             }
         }
         .alert(

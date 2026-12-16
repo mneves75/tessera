@@ -8,6 +8,7 @@ struct NoteInspectorView: View {
 
     @State private var pendingRestore: VersionEntry?
     @State private var showRestoreConfirmation = false
+    @State private var actionError: String?
 
     var body: some View {
         NavigationStack {
@@ -45,6 +46,19 @@ struct NoteInspectorView: View {
                 }
             } message: {
                 Text("O conteúdo atual será substituído pela versão escolhida e uma nova versão será gravada.")
+            }
+            .alert(
+                "Não foi possível concluir",
+                isPresented: Binding(
+                    get: { actionError != nil },
+                    set: { presented in
+                        if !presented { actionError = nil }
+                    }
+                )
+            ) {
+                Button("OK", role: .cancel) { actionError = nil }
+            } message: {
+                Text(actionError ?? "")
             }
         }
     }
@@ -85,8 +99,12 @@ struct NoteInspectorView: View {
                 systemImage: model.excluded ? "person.badge.plus" : "person.badge.minus"
             ) {
                 Task {
-                    try? await model.toggleExclusion()
-                    await library.refresh()
+                    do {
+                        try await model.toggleExclusion()
+                        await library.refresh()
+                    } catch {
+                        actionError = error.localizedDescription
+                    }
                 }
             }
         } header: {

@@ -22,7 +22,7 @@ struct LosslessWarningBanner: View {
                 .font(.caption.weight(.semibold))
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .frame(minHeight: 36)
+                .frame(minHeight: 44)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

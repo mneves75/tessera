@@ -153,7 +153,7 @@ class ScriptReview(unittest.TestCase):
         # Audit run 1, f-06: the bundle is signed from a build root, target or binary another
         # account could write, or from a predictable staging path. The refusal comes before any
         # toolchain step, so the failing `rustup` stub only matters on unfixed code.
-        for case in ("root", "target", "symlink"):
+        for case in ("root", "target", "symlink", "profile", "deps"):
             with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
                 base = Path(directory)
                 (base / "home").mkdir()
@@ -167,6 +167,14 @@ class ScriptReview(unittest.TestCase):
                     root.chmod(0o777)
                 elif case == "target":
                     target.chmod(0o777)
+                elif case == "profile":
+                    prof = target / "release"
+                    prof.mkdir()
+                    prof.chmod(0o777)
+                elif case == "deps":
+                    deps = target / "release" / "deps"
+                    deps.mkdir(parents=True)
+                    deps.chmod(0o777)
                 else:
                     real = base / "writable-real"
                     real.mkdir()
@@ -307,6 +315,7 @@ class ScriptReview(unittest.TestCase):
     def test_install_failure_restores_valid_app_with_existing_previous(self):
         # Execute the actual install block, changing only its destination to a fixture.
         source = (REPO / "build.sh").read_text()
+        self.assertIn('mktemp -d "$HOME/Applications/.Tessera.app.incoming.XXXXXX"', source)
         install_block = source.split("if (( install )); then\n", 1)[1].split(
             '\nif (( open_after )); then', 1
         )[0]

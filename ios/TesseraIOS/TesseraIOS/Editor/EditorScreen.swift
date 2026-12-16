@@ -37,6 +37,7 @@ struct EditorScreen: View {
     @State private var currentMatchIndex = 0
     @State private var findError: String?
     @State private var activeFindTask: Task<Void, Never>?
+    @State private var activeFindTaskID = UUID()
     @State private var scrollRequest: TextRangeScrollRequest?
     @State private var scrollRequestSeq: UInt64 = 0
     @State private var textViewBox = WeakTextViewBox()
@@ -51,12 +52,12 @@ struct EditorScreen: View {
         document.fileURL.lastPathComponent
     }
 
-    private var isReadOnly: Bool {
+    private var isLossyLocked: Bool {
         !model.lossless
     }
 
     private var isEditingDisabled: Bool {
-        isReadOnly || model.isClosing || model.isDocumentEditingDisabled
+        isLossyLocked || model.isClosing || model.isDocumentEditingDisabled
     }
 
     private var matchHighlightRanges: [NSRange] {
@@ -74,7 +75,7 @@ struct EditorScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if isReadOnly {
+            if isLossyLocked {
                 LosslessWarningBanner(
                     encoding: model.encoding,
                     onRequestUnlock: {
@@ -278,8 +279,12 @@ struct EditorScreen: View {
 
             ToolbarItemGroup(placement: .primaryAction) {
                 Button("Find", systemImage: "magnifyingglass") {
-                    withAnimation(.snappy(duration: 0.2)) {
-                        showFindBar.toggle()
+                    if showFindBar {
+                        closeFindBar()
+                    } else {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            showFindBar = true
+                        }
                     }
                 }
                 .labelStyle(.iconOnly)
@@ -391,6 +396,8 @@ struct EditorScreen: View {
             exceptions: model.exceptions,
             documentRevision: model.revision,
             hasMixedEols: !model.exceptions.isEmpty,
+            isLossyLocked: isLossyLocked,
+            isUnlockDisabled: model.isClosing || model.isDocumentEditingDisabled,
             isReadOnly: isEditingDisabled,
             loadGeneration: model.syncedLoadGeneration,
             isBackgroundBusy: model.isBackgroundOperationRunning,
@@ -489,6 +496,7 @@ struct EditorScreen: View {
         .frame(width: 0, height: 0)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+        .disabled(model.isClosing)
     }
 
     private struct SendableDocumentBox: @unchecked Sendable {
@@ -564,8 +572,14 @@ struct EditorScreen: View {
         let targetGeneration = model.syncedLoadGeneration
 
         activeFindTask?.cancel()
+        let taskID = UUID()
+        activeFindTaskID = taskID
         activeFindTask = Task {
-            defer { activeFindTask = nil }
+            defer {
+                if activeFindTaskID == taskID {
+                    activeFindTask = nil
+                }
+            }
             do {
                 guard let result = try await document.runBoundedBackgroundOperation({
                     try TesseraCoreBridge.regexSearch(
@@ -623,8 +637,14 @@ struct EditorScreen: View {
         let targetGeneration = model.syncedLoadGeneration
 
         activeFindTask?.cancel()
+        let taskID = UUID()
+        activeFindTaskID = taskID
         activeFindTask = Task {
-            defer { activeFindTask = nil }
+            defer {
+                if activeFindTaskID == taskID {
+                    activeFindTask = nil
+                }
+            }
             do {
                 guard let result = try await document.runBoundedBackgroundOperation({
                     try TesseraCoreBridge.regexReplaceAll(

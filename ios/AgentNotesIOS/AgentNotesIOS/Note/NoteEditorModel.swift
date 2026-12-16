@@ -38,7 +38,9 @@ final class NoteEditorModel {
 
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var inspectTask: Task<Void, Never>?
-    @ObservationIgnored private var isSaving = false
+    @ObservationIgnored private var inFlightSaveTask: Task<Bool, Never>?
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
+    @ObservationIgnored private var lastVersionedText: String?
     @ObservationIgnored private var pendingRecordVersion = false
 
     init(path: String, engine: VaultEngine) {
@@ -53,6 +55,11 @@ final class NoteEditorModel {
 
     var isDirty: Bool {
         text != lastPersistedText
+    }
+
+    private var isSaveFailed: Bool {
+        if case .failed = saveState { return true }
+        return false
     }
 
     var isLoaded: Bool {
@@ -70,13 +77,19 @@ final class NoteEditorModel {
     // MARK: - Loading
 
     func load() async {
+        saveTask?.cancel()
+        inspectTask?.cancel()
+        loadGeneration &+= 1
+        let gen = loadGeneration
         loadState = .loading
         do {
             let note = try await engine.read(path: path)
+            guard gen == loadGeneration else { return }
             title = note.title
             folder = note.folder
             text = note.text
             lastPersistedText = note.text
+            lastVersionedText = note.text
             pinned = note.pinned
             excluded = note.excluded
             links = note.wikilinks
@@ -89,12 +102,15 @@ final class NoteEditorModel {
             loadState = .loaded
             await loadVersions()
         } catch {
+            guard gen == loadGeneration else { return }
             loadState = .failed(error.localizedDescription)
         }
     }
 
     func reloadFromDisk() async {
         saveTask?.cancel()
+        inspectTask?.cancel()
+        _ = await inFlightSaveTask?.value
         await load()
     }
 
@@ -107,29 +123,44 @@ final class NoteEditorModel {
         scheduleInspect()
     }
 
-    func flush(recordVersion: Bool) async {
+    @discardableResult
+    func flush(recordVersion: Bool) async -> Bool {
         saveTask?.cancel()
-        await saveIfNeeded(recordVersion: recordVersion)
+        return await saveIfNeeded(recordVersion: recordVersion)
     }
 
-    func saveIfNeeded(recordVersion: Bool) async {
-        if isSaving {
+    @discardableResult
+    func saveIfNeeded(recordVersion: Bool) async -> Bool {
+        while let active = inFlightSaveTask {
             pendingRecordVersion = pendingRecordVersion || recordVersion
-            return
+            _ = await active.value
         }
-        guard isDirty else {
-            if recordVersion {
+        guard isLoaded else {
+            return !isDirty
+        }
+
+        let needsVersionOnly = recordVersion && lastVersionedText != text
+        let needsPendingVersion = pendingRecordVersion && lastVersionedText != text
+        if !isDirty && !needsVersionOnly && !needsPendingVersion {
+            let hadPendingVersion = pendingRecordVersion || recordVersion
+            pendingRecordVersion = false
+            if hadPendingVersion {
                 await loadVersions()
             }
-            return
+            return !isDirty && conflictMessage == nil && !isSaveFailed
         }
-        await performSave(recordVersion: recordVersion)
-        if pendingRecordVersion {
+
+        var wantVersion = recordVersion || pendingRecordVersion
+        pendingRecordVersion = false
+        var lastSucceeded = await performSave(recordVersion: wantVersion)
+
+        while lastSucceeded && (isDirty || (pendingRecordVersion && lastVersionedText != text)) {
+            wantVersion = pendingRecordVersion
             pendingRecordVersion = false
-            if isDirty {
-                await performSave(recordVersion: true)
-            }
+            lastSucceeded = await performSave(recordVersion: wantVersion)
         }
+
+        return lastSucceeded && !isDirty && conflictMessage == nil && !isSaveFailed
     }
 
     private func scheduleAutosave() {
@@ -141,34 +172,46 @@ final class NoteEditorModel {
         }
     }
 
-    private func performSave(recordVersion: Bool) async {
-        guard isLoaded, !isSaving else { return }
-        isSaving = true
+    private func performSave(recordVersion: Bool) async -> Bool {
+        guard isLoaded, inFlightSaveTask == nil else { return false }
+        let gen = loadGeneration
         let snapshot = text
         saveState = .saving
-        defer { isSaving = false }
-        do {
-            let saved = try await engine.save(
-                path: path,
-                text: snapshot,
-                recordVersion: recordVersion
-            )
-            lastPersistedText = snapshot
-            links = saved.wikilinks
-            secrets = saved.secrets
-            headings = saved.headings
-            stats = saved.stats
-            saveState = .saved(.now)
-            conflictMessage = nil
-            if recordVersion || saved.versionRecorded {
-                await loadVersions()
-            }
-        } catch {
-            saveState = .failed(error.localizedDescription)
-            if let notesError = error as? AgentNotesError, notesError.isConflict {
-                conflictMessage = notesError.localizedDescription
+        let task = Task<Bool, Never> { @MainActor in
+            do {
+                let saved = try await engine.save(
+                    path: path,
+                    text: snapshot,
+                    recordVersion: recordVersion
+                )
+                guard gen == loadGeneration else { return false }
+                lastPersistedText = snapshot
+                if recordVersion || saved.versionRecorded {
+                    lastVersionedText = snapshot
+                }
+                links = saved.wikilinks
+                secrets = saved.secrets
+                headings = saved.headings
+                stats = saved.stats
+                saveState = .saved(.now)
+                conflictMessage = nil
+                if recordVersion || saved.versionRecorded {
+                    await loadVersions()
+                }
+                return true
+            } catch {
+                guard gen == loadGeneration else { return false }
+                saveState = .failed(error.localizedDescription)
+                if let notesError = error as? AgentNotesError, notesError.isConflict {
+                    conflictMessage = notesError.localizedDescription
+                }
+                return false
             }
         }
+        inFlightSaveTask = task
+        let succeeded = await task.value
+        inFlightSaveTask = nil
+        return succeeded
     }
 
     // MARK: - Live inspection
@@ -184,8 +227,11 @@ final class NoteEditorModel {
 
     private func inspectNow() async {
         guard isLoaded else { return }
+        let gen = loadGeneration
+        let snapshot = text
         do {
-            let result = try await engine.inspect(path: path, text: text)
+            let result = try await engine.inspect(path: path, text: snapshot)
+            guard !Task.isCancelled, gen == loadGeneration, text == snapshot else { return }
             links = result.wikilinks
             secrets = result.secrets
             headings = result.headings
@@ -218,9 +264,11 @@ final class NoteEditorModel {
     // MARK: - Conflict recovery
 
     func overwriteConflict() async {
+        _ = await inFlightSaveTask?.value
         await engine.discardBinding(path: path)
         conflictMessage = nil
-        await saveIfNeeded(recordVersion: true)
+        saveState = .idle
+        _ = await saveIfNeeded(recordVersion: true)
     }
 
     // MARK: - Pin and exclusion

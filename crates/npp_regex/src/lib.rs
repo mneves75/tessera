@@ -1,6 +1,7 @@
 //! Notepad++'s regular-expression search: its Boost wrapper (`boostregex/BoostRegExSearch.cxx`,
-//! v8.9.9) with the Boost.Regex 1.92 headers it ships and Scintilla's `UniConversion`, compiled
-//! unchanged from `upstream/` against the stand-in `Document` in `standin/` (ADR 0013).
+//! v8.9.9 with Tessera's bounded-substitution and thread-local patches) with the Boost.Regex
+//! 1.92 headers it ships and Scintilla's `UniConversion`, compiled from `upstream/` against the
+//! stand-in `Document` in `standin/` (ADR 0013).
 //!
 //! A [`SearchDocument`] is one Scintilla document as the wrapper sees it: UTF-8 text, the
 //! wrapper's state (the last match, which decides whether a zero-length match may repeat,

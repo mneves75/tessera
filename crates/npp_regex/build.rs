@@ -1,6 +1,6 @@
-//! Compiles Notepad++'s Boost regex wrapper (`upstream/boostregex`, byte-identical to Notepad++
-//! v8.9.9's `boostregex/`, with the Boost.Regex headers it ships) and Scintilla's
-//! `UniConversion.cxx` as-is, against the stand-in headers in `standin/` and the bridge in
+//! Compiles Notepad++'s Boost regex wrapper (`upstream/boostregex`, Notepad++ v8.9.9 with
+//! Tessera's bounded-substitution and thread-local safety patches and Boost.Regex headers) and
+//! Scintilla's `UniConversion.cxx` against the stand-in headers in `standin/` and the bridge in
 //! `bridge/` (ADR 0013).
 
 fn main() {

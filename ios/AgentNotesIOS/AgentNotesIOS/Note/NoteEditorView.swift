@@ -28,6 +28,11 @@ struct NoteDetailPane: View {
             library.activeEditor = editor
             await editor.load()
         }
+        .onDisappear {
+            if let model, library.activeEditor === model {
+                library.activeEditor = nil
+            }
+        }
     }
 }
 
@@ -60,6 +65,8 @@ struct NoteEditorView: View {
     @Bindable var library: LibraryModel
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @State private var mode: EditorMode = .edit
     @State private var showInspector = false
     @State private var showRename = false
@@ -95,6 +102,16 @@ struct NoteEditorView: View {
             case .loaded:
                 loadedBody
             }
+        }
+        .background {
+            Button(effectiveMode == .preview ? "Editar nota" : "Visualizar nota") {
+                mode = effectiveMode == .preview ? .edit : .preview
+            }
+            .keyboardShortcut("p", modifiers: [.command, .shift])
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -319,14 +336,19 @@ struct NoteEditorView: View {
     }
 
     private var statusBar: some View {
-        HStack(spacing: 12) {
-            if let stats = model.stats {
-                Text("\(stats.words) palavras")
-                Text("\(stats.chars) caracteres")
-                Text("\(stats.readingMinutes) min")
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                statsTexts
+                Spacer(minLength: 8)
+                saveIndicator
             }
-            Spacer(minLength: 8)
-            saveIndicator
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 10) {
+                    statsTexts
+                }
+                saveIndicator
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(.caption.monospacedDigit())
         .foregroundStyle(.secondary)
@@ -342,18 +364,24 @@ struct NoteEditorView: View {
     }
 
     @ViewBuilder
+    private var statsTexts: some View {
+        if let stats = model.stats {
+            Text("\(stats.words) palavras")
+            Text("\(stats.chars) caracteres")
+            Text("\(stats.readingMinutes) min")
+        }
+    }
+
+    @ViewBuilder
     private var saveIndicator: some View {
         switch model.saveState {
         case .saving:
             Label("Salvando…", systemImage: "arrow.triangle.2.circlepath")
         case .failed:
             Label("Falha ao salvar", systemImage: "exclamationmark.triangle")
-                .foregroundStyle(AgentNotesTheme.danger)
-        case .saved(let date):
-            Label(
-                Date().timeIntervalSince(date) < 5 ? "Salvo" : "Salvo há pouco",
-                systemImage: "checkmark.circle"
-            )
+                .foregroundStyle(differentiateWithoutColor ? Color.primary : AgentNotesTheme.danger)
+        case .saved:
+            Label("Salvo", systemImage: "checkmark.circle")
         case .idle:
             if model.isDirty {
                 Label("Alterações não salvas", systemImage: "circle.dashed")

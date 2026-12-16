@@ -23,10 +23,11 @@ command of v8.9.9's main menu, performed or shown disabled.
 The conformance oracle ([14-conformance.md](14-conformance.md)) is built during M1 and grows with
 each milestone.
 
-## State (`1.0.0-beta.9`, 2026-12-15)
+## State (`1.0.0-beta.10`, 2026-12-16)
 
-All milestones M0–M9, macOS power tools, Agents Notes (macOS & Linux), TesseraIOS (`iPhone`/`iPad`),
+All milestones M0–M9, macOS power tools, Agents Notes (macOS & Linux), TesseraIOS & AgentNotesIOS (`iPhone`/`iPad`),
 and sandboxed ACP agents ship on **Zed v1.32.0** and **Rust 1.100.0**.
+Beta 10 hardens `agentnotes_ios_core` with `safe_save` revision checks and `O_NOFOLLOW` confinement, fixes async concurrency and accessibility issues in `AgentNotesIOS` and `TesseraIOS`, and hardens build scripts.
 Beta 9 avoids relinking identical Swift inputs and restricts CI cache writes to main.
 Beta 8 improves [Mark All and Find All](../specs/perf-hillclimb/beta-8.md).
 Beta 7 restores idle I/O worker retirement and models [note duplication](../formal/vault-duplicate/README.md).
@@ -40,15 +41,15 @@ records the workloads, layout changes, regressions and remaining limits.
 | M2 | 79041cd; session restore, snapshots off by default (CFG-DEV-6) and the change-history margin in afeae00; VIEW-EXT-1 in eda843a (`documents/external_change.rs`) | — |
 | M3 | e92965f; Find in Projects in 9951c26 | — |
 | M4 | de75af6; the UDL dialog in 4c2ad48 | — |
-| M5 | f1466ed, the command wave e9128fd, waves A–E (5b8338d … 3912fe4) | 5 of 480 commands left with reasons ([command-coverage.md](command-coverage.md)) |
+| M5 | f1466ed, the command wave e9128fd, waves A–E (5b8338d … 3912fe4) | 2 of 480 commands left with reasons ([command-coverage.md](command-coverage.md)) |
 | M6 | c74394b, fixes 2e1b79c; the panels waves 69c89b4 and c15569e; the Project Panels config 83d5df5 | — |
 | M7 | 51bbe6a; the remaining Preferences rows in tracks T1–T5 (5662e41 … 9951c26); the gaps waves a94c7cc and 4914400; menu-state 8a82481 | 44 `config.xml` fields have no effect on macOS ([02-formats/config.md](02-formats/config.md)) |
 | M8 | 969469f | — |
 | M9 | d9cba60 (tessera-cli, agent mode); Spotlight in 4c2ad48; the macOS waves d0da22b and 4432cc1; the command-line waves b2b76a7, 3a2926c and 928d783 | App Intents (MAC-INT-2), Quick Look (MAC-QL-1) and the text service (MAC-SVC-1) are built; they are proved in Shortcuts and `qlmanage` at install ([12-macos-integration.md](12-macos-integration.md)) |
 
-This table records the milestone baseline now shipped in **`1.0.0-beta.9`** (including 478/480
+This table records the milestone baseline now shipped in **`1.0.0-beta.10`** (including 478/480
 Notepad++ menu coverage, Liquid Glass icon, BBEdit-inspired `Tools › Tessera` power tools, lag
-probe and live menu sweep, Agents Notes on macOS and Linux, TesseraIOS companion, sandboxed ACP
+probe and live menu sweep, Agents Notes on macOS and Linux, TesseraIOS & AgentNotesIOS companions, sandboxed ACP
 agents, 149 formal checks, historical-bug property suites, empirical Hillclimb speedups,
 Notepad++ `v8.9.9.1` & Nextpad++ macOS parity enhancements, and security audit findings closed). The full build proof runs
 `./init.sh --app --formal --advisories` at the release commit with

@@ -2599,4 +2599,80 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertEqual(reopened.text, "\u{FEFF}hello")
         XCTAssertTrue(reopened.lossless)
     }
+
+    @MainActor
+    func testDocumentInspectorSeparatesLossyLockFromReadOnly() {
+        let stats = TextStats(lines: 1, words: 1, chars: 5, bytes: 5)
+        let nonLossyReadOnly = DocumentInspectorView(
+            encoding: .constant("UTF-8"),
+            eol: .constant("LF"),
+            stats: stats,
+            text: "hello",
+            exceptions: [],
+            documentRevision: 1,
+            hasMixedEols: false,
+            isLossyLocked: false,
+            isUnlockDisabled: true,
+            isReadOnly: true,
+            loadGeneration: 1,
+            isBackgroundBusy: false,
+            errorMessage: nil,
+            wrapLines: .constant(true),
+            showLineNumbers: .constant(true),
+            fontScaleStep: .constant(0),
+            onNormalizeEols: { false },
+            onSaveUtf8Copy: {},
+            onConfirmLossyOverwrite: { _ in false },
+            runTransform: { _, _, _, _, _ in nil },
+            onApplyTransform: { _, _, _ in .unchanged },
+            onComplete: { _ in },
+            onDismiss: {}
+        )
+        XCTAssertFalse(nonLossyReadOnly.showsByteProtectionSection)
+
+        let lossyReadOnly = DocumentInspectorView(
+            encoding: .constant("ISO-8859-1"),
+            eol: .constant("LF"),
+            stats: stats,
+            text: "hello",
+            exceptions: [],
+            documentRevision: 1,
+            hasMixedEols: false,
+            isLossyLocked: true,
+            isUnlockDisabled: false,
+            isReadOnly: true,
+            loadGeneration: 1,
+            isBackgroundBusy: false,
+            errorMessage: nil,
+            wrapLines: .constant(true),
+            showLineNumbers: .constant(true),
+            fontScaleStep: .constant(0),
+            onNormalizeEols: { false },
+            onSaveUtf8Copy: {},
+            onConfirmLossyOverwrite: { _ in false },
+            runTransform: { _, _, _, _, _ in nil },
+            onApplyTransform: { _, _, _ in .unchanged },
+            onComplete: { _ in },
+            onDismiss: {}
+        )
+        XCTAssertTrue(lossyReadOnly.showsByteProtectionSection)
+    }
+
+    @MainActor
+    func testExportPresentationFailureCleansUpPendingExportAndTempDir() throws {
+        let exportDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tessera-export-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: exportDir) }
+
+        let dummyURL = exportDir.appendingPathComponent("sample.txt")
+        try Data("sample\n".utf8).write(to: dummyURL)
+
+        let browser = TesseraDocumentBrowserController(forOpening: nil)
+        let picker = UIDocumentPickerViewController(forExporting: [dummyURL], asCopy: true)
+        browser.tryPresentExportPickerForTesting(picker, exportDir: exportDir)
+
+        XCTAssertFalse(browser.hasPendingExport)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: exportDir.path))
+    }
 }

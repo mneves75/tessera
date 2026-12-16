@@ -92,6 +92,7 @@ PY
 	for app in $apps; do
 		name="${app%%:*}"
 		prefix="${app##*:}"
+		# Disable Clang stat cache so Xcode 27's FSEvents validation does not stall across apps sharing derived data.
 		xcodebuild \
 			-project "$repo/ios/$name/$name.xcodeproj" \
 			-scheme "$name" \
@@ -100,6 +101,7 @@ PY
 			-destination "$destination" \
 			-derivedDataPath "$derived_data" \
 			"${prefix}_SIM_LIB_DIR=$sim_lib_dir" \
+			SDK_STAT_CACHE_ENABLE=NO \
 			CODE_SIGNING_ALLOWED=NO \
 			test
 	done
@@ -117,6 +119,7 @@ if (( run_device == 1 )); then
 			-destination "generic/platform=iOS" \
 			-derivedDataPath "$derived_data" \
 			"${prefix}_DEVICE_LIB_DIR=$device_lib_dir" \
+			SDK_STAT_CACHE_ENABLE=NO \
 			CODE_SIGNING_ALLOWED=NO \
 			build
 	done

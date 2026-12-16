@@ -53,6 +53,7 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     }
 
     private var pendingExport: PendingExport?
+    private var isPreparingExportPresentation = false
     private(set) var queuedExternalURLs: [URL] = []
     private var isQueueRetryScheduled = false
     private var isOpeningDocument = false
@@ -417,7 +418,11 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         discardAndCloseOnSuccess: Bool,
         encodingOverride: String? = nil
     ) {
-        guard pendingExport == nil, document.acceptsRecovery(for: version) else { return }
+        guard pendingExport == nil,
+              !isPreparingExportPresentation,
+              document.acceptsRecovery(for: version) else {
+            return
+        }
         let exportDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("tessera-export-\(UUID().uuidString)", isDirectory: true)
         let copyURL = exportDir.appendingPathComponent(Self.boundedExportFileName(for: document.fileURL))
@@ -453,12 +458,104 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
                 await self?.closeDocument(document, discarding: version)
             }
         }
+        isPreparingExportPresentation = true
+        presentExportPicker(
+            picker,
+            exportDir: exportDir,
+            onSuccess: discardAndCloseOnSuccess ? onSuccess : nil
+        )
+    }
+
+    var hasPendingExport: Bool {
+        pendingExport != nil || isPreparingExportPresentation
+    }
+
+    @MainActor
+    func cleanupFailedExportPresentation(directory: URL) {
+        isPreparingExportPresentation = false
+        if pendingExport?.directory == directory {
+            pendingExport = nil
+        }
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    @MainActor
+    func tryPresentExportPickerForTesting(
+        _ picker: UIDocumentPickerViewController,
+        exportDir: URL
+    ) {
+        isPreparingExportPresentation = true
+        presentExportPicker(picker, exportDir: exportDir, onSuccess: nil, attemptsRemaining: 0)
+    }
+
+    @MainActor
+    private func activePresenterForExport() -> (presenter: UIViewController, pendingDismissal: UIViewController?) {
+        var current: UIViewController = self
+        while let next = current.presentedViewController {
+            if next.isBeingDismissed {
+                return (current, next)
+            }
+            current = next
+        }
+        return (current, current.isBeingDismissed ? current : nil)
+    }
+
+    @MainActor
+    private func presentExportPicker(
+        _ picker: UIDocumentPickerViewController,
+        exportDir: URL,
+        onSuccess: (@MainActor () -> Void)?,
+        attemptsRemaining: Int = 6
+    ) {
+        let (presenter, pendingDismissal) = activePresenterForExport()
+        if let pendingDismissal {
+            if attemptsRemaining <= 0 {
+                cleanupFailedExportPresentation(directory: exportDir)
+                presentAlert(
+                    title: "Export Failed",
+                    message: "Unable to present the export picker while another view is dismissing."
+                )
+                return
+            }
+            if let coordinator = pendingDismissal.transitionCoordinator {
+                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.presentExportPicker(
+                            picker,
+                            exportDir: exportDir,
+                            onSuccess: onSuccess,
+                            attemptsRemaining: attemptsRemaining - 1
+                        )
+                    }
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(120))
+                    self?.presentExportPicker(
+                        picker,
+                        exportDir: exportDir,
+                        onSuccess: onSuccess,
+                        attemptsRemaining: attemptsRemaining - 1
+                    )
+                }
+            }
+            return
+        }
+
+        isPreparingExportPresentation = false
         pendingExport = PendingExport(
             picker: picker,
             directory: exportDir,
-            onSuccess: discardAndCloseOnSuccess ? onSuccess : nil
+            onSuccess: onSuccess
         )
-        (presentedViewController ?? self).present(picker, animated: true)
+        presenter.present(picker, animated: true)
+        if picker.presentingViewController == nil {
+            cleanupFailedExportPresentation(directory: exportDir)
+            presentAlert(
+                title: "Export Failed",
+                message: "Unable to present the export picker in the current window state."
+            )
+        }
     }
 
     @MainActor

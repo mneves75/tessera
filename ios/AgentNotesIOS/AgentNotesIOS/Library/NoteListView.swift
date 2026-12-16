@@ -88,6 +88,7 @@ struct NoteListView: View {
                     Label("Nova nota", systemImage: "square.and.pencil")
                 }
                 .accessibilityLabel("Nova nota")
+                .keyboardShortcut("n", modifiers: .command)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 moreMenu
@@ -195,6 +196,9 @@ struct NoteRow: View {
     let note: NoteSummary
     let isSelected: Bool
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -217,25 +221,51 @@ struct NoteRow: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
             }
-            HStack(spacing: 8) {
-                Label(note.displayFolder, systemImage: "folder")
-                Text(note.modifiedDate, style: .relative)
-                Spacer(minLength: 0)
-                if note.hasSecrets {
-                    Label("Segredos", systemImage: "lock.shield")
-                        .foregroundStyle(AgentNotesTheme.ochre)
-                        .accessibilityLabel("Possíveis segredos nesta nota")
-                }
-                if note.excluded {
-                    Label("Fora dos agentes", systemImage: "person.badge.minus")
-                        .foregroundStyle(AgentNotesTheme.danger)
-                }
-            }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            .labelStyle(.titleAndIcon)
+            metadataRow
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var metadataRow: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Label(note.displayFolder, systemImage: "folder")
+                        Text(note.modifiedDate, style: .relative)
+                    }
+                    if note.hasSecrets || note.excluded {
+                        HStack(spacing: 8) {
+                            metadataBadges
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Label(note.displayFolder, systemImage: "folder")
+                    Text(note.modifiedDate, style: .relative)
+                    Spacer(minLength: 0)
+                    metadataBadges
+                }
+            }
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .labelStyle(.titleAndIcon)
+    }
+
+    @ViewBuilder
+    private var metadataBadges: some View {
+        if note.hasSecrets {
+            Label("Segredos", systemImage: "lock.shield")
+                .foregroundStyle(differentiateWithoutColor ? Color.primary : AgentNotesTheme.ochre)
+                .accessibilityLabel("Possíveis segredos nesta nota")
+        }
+        if note.excluded {
+            Label("Fora dos agentes", systemImage: "person.badge.minus")
+                .foregroundStyle(differentiateWithoutColor ? Color.primary : AgentNotesTheme.danger)
+        }
     }
 }

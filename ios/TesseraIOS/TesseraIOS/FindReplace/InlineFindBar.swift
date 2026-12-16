@@ -68,18 +68,20 @@ struct InlineFindBar: View {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .frame(minWidth: 44, minHeight: 44)
                     .disabled(matches.isEmpty)
 
                 Button("Next Match", systemImage: "chevron.down", action: onNextMatch)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .frame(minWidth: 44, minHeight: 44)
                     .disabled(matches.isEmpty)
 
                 Button("Close Find", systemImage: "xmark", action: onClose)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
-                    .frame(minWidth: 36, minHeight: 36)
+                    .frame(minWidth: 44, minHeight: 44)
             }
 
             HStack(spacing: 8) {
