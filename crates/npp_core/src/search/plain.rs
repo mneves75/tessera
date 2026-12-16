@@ -43,6 +43,34 @@ fn non_ascii_lead_masks() -> &'static [u128; 128] {
     })
 }
 
+/// Precomputed case-insensitive first-byte filter shared by forward and backward scans.
+struct CiQuery {
+    search: Vec<u8>,
+    first_fold: u8,
+    upper_first: u8,
+    can_fast_ascii: bool,
+    first_lead_mask: u128,
+}
+
+impl CiQuery {
+    fn new(needle: &[u8]) -> Self {
+        let search = fold_search(needle);
+        let first_fold = search[0];
+        let first_lead_mask = if first_fold < 0x80 {
+            non_ascii_lead_masks()[usize::from(first_fold)]
+        } else {
+            u128::MAX
+        };
+        Self {
+            search,
+            first_fold,
+            upper_first: first_fold.to_ascii_uppercase(),
+            can_fast_ascii: first_fold < 0x80 && first_lead_mask == 0,
+            first_lead_mask,
+        }
+    }
+}
+
 impl Find<'_> {
     /// `Document::FindText` without `SCFIND_REGEXP`: the start of the match and its length, or
     /// `None` (−1). An empty search returns `min_pos` with length 0 (`:2354-2355`).
@@ -56,122 +84,228 @@ impl Find<'_> {
         let start_pos = self.move_outside_char(min_pos, increment, false);
         let end_pos = self.move_outside_char(max_pos, increment, false);
         let limit_pos = start_pos.max(end_pos);
-        let mut pos = start_pos;
-        if !forward {
-            pos = self.next_position(pos, increment);
-        }
+        let pos = if forward {
+            start_pos
+        } else {
+            self.next_position(start_pos, increment)
+        };
         let (before_str, after_str) = self.text.slices(0..self.text.len());
         let before = before_str.as_bytes();
         let after = after_str.as_bytes();
         let split = before.len() as isize;
 
-        if self.match_case {
-            let end_search = if start_pos <= end_pos {
-                end_pos - length_find + 1
-            } else {
-                end_pos
-            };
-            let first = self.search[0];
-            if forward && !is_trail(first) {
-                // memchr + compare (:2393-2406): the candidate is not checked against end_search.
-                while pos < end_search {
-                    let Some(found) = find_byte_slices(before, after, first, pos, limit_pos) else {
-                        break;
-                    };
-                    pos = found;
-                    let rest = match_bytes_at(self, before, after, split, pos, self.search);
-                    if rest && self.word_options(pos, length_find) {
-                        return Some((pos, length_find));
-                    }
-                    pos += 1;
+        match (self.match_case, forward) {
+            (true, true) => self.run_match_case_forward(
+                before,
+                after,
+                split,
+                pos,
+                end_pos,
+                limit_pos,
+                length_find,
+            ),
+            (true, false) => self.run_match_case_backward(
+                before,
+                after,
+                split,
+                pos,
+                end_pos,
+                limit_pos,
+                length_find,
+            ),
+            (false, true) => self.run_ci_forward(before, after, split, pos, end_pos, limit_pos),
+            (false, false) => self.run_ci_backward(before, after, split, pos, end_pos, limit_pos),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_match_case_forward(
+        &self,
+        before: &[u8],
+        after: &[u8],
+        split: isize,
+        mut pos: isize,
+        end_pos: isize,
+        limit_pos: isize,
+        length_find: isize,
+    ) -> Option<(isize, isize)> {
+        let end_search = end_pos - length_find + 1;
+        let first = self.search[0];
+        if !is_trail(first) {
+            // memchr + compare (:2393-2406): the candidate is not checked against end_search.
+            while pos < end_search {
+                let Some(found) = find_byte_slices(before, after, first, pos, limit_pos) else {
+                    break;
+                };
+                pos = found;
+                let rest = match_bytes_at(self, before, after, split, pos, self.search);
+                if rest && self.word_options(pos, length_find) {
+                    return Some((pos, length_find));
                 }
-            } else {
-                while if forward {
-                    pos < end_search
-                } else {
-                    pos >= end_search
-                } {
-                    let lead = self.at(pos);
-                    if lead == first {
-                        let found = pos + length_find <= limit_pos
-                            && match_bytes_at(self, before, after, split, pos, self.search);
-                        if found && self.word_options(pos, length_find) {
-                            return Some((pos, length_find));
-                        }
-                    }
-                    if forward && lead < 0x80 {
-                        pos += 1;
-                    } else if !self.next_character(&mut pos, increment) {
-                        break;
-                    }
-                }
+                pos += 1;
             }
             return None;
         }
+        while pos < end_search {
+            let lead = self.at(pos);
+            if lead == first {
+                let found = pos + length_find <= limit_pos
+                    && match_bytes_at(self, before, after, split, pos, self.search);
+                if found && self.word_options(pos, length_find) {
+                    return Some((pos, length_find));
+                }
+            }
+            if lead < 0x80 {
+                pos += 1;
+            } else if !self.next_character(&mut pos, 1) {
+                break;
+            }
+        }
+        None
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    fn run_match_case_backward(
+        &self,
+        before: &[u8],
+        after: &[u8],
+        split: isize,
+        mut pos: isize,
+        end_pos: isize,
+        limit_pos: isize,
+        length_find: isize,
+    ) -> Option<(isize, isize)> {
+        let first = self.search[0];
+        if !is_trail(first) {
+            let mut end_excl = (pos.min(limit_pos - length_find) + 1).min(self.len());
+            while end_pos < end_excl {
+                let Some(found) = rfind_byte_slices(before, after, first, end_pos, end_excl) else {
+                    break;
+                };
+                if match_bytes_at(self, before, after, split, found, self.search)
+                    && self.word_options(found, length_find)
+                {
+                    return Some((found, length_find));
+                }
+                end_excl = found;
+            }
+            return None;
+        }
+        while pos >= end_pos {
+            let lead = self.at(pos);
+            if lead == first {
+                let found = pos + length_find <= limit_pos
+                    && match_bytes_at(self, before, after, split, pos, self.search);
+                if found && self.word_options(pos, length_find) {
+                    return Some((pos, length_find));
+                }
+            }
+            if !self.next_character(&mut pos, -1) {
+                break;
+            }
+        }
+        None
+    }
+
+    fn run_ci_forward(
+        &self,
+        before: &[u8],
+        after: &[u8],
+        split: isize,
+        mut pos: isize,
+        end_pos: isize,
+        limit_pos: isize,
+    ) -> Option<(isize, isize)> {
         // Case-insensitive UTF-8 (:2436-2490). Fold leaves room past lenSearch; the memcmp then
         // compares against zero bytes there, which a folded character never is.
-        let search = fold_search(self.search);
-        let first_fold = search[0];
-        let can_fast_ascii =
-            first_fold < 0x80 && non_ascii_lead_masks()[usize::from(first_fold)] == 0;
-        let upper_first = first_fold.to_ascii_uppercase();
-        let first_lead_mask = if first_fold < 0x80 {
-            non_ascii_lead_masks()[usize::from(first_fold)]
-        } else {
-            u128::MAX
-        };
-
-        if forward {
-            while pos < end_pos {
-                if can_fast_ascii {
-                    let Some(found) = find_ascii_ci_slices(
-                        before,
-                        after,
-                        first_fold,
-                        upper_first,
-                        pos,
-                        limit_pos,
-                    ) else {
-                        break;
-                    };
-                    pos = found;
-                } else if first_fold < 0x80 {
-                    let Some(found) =
-                        scan_ci_candidate(before, after, first_fold, first_lead_mask, pos, end_pos)
-                    else {
-                        break;
-                    };
-                    pos = found;
-                }
-
-                let (matched, index_document) =
-                    self.match_folded_at(before, after, split, pos, limit_pos, &search);
-                if matched && self.word_options(pos, index_document - pos) {
-                    return Some((pos, index_document - pos));
-                }
-
-                let lead = byte_slices(before, after, split, pos);
-                let width_first = if lead < 0x80 {
-                    1
-                } else {
-                    let (bytes, len) = char_bytes_slices(before, after, split, pos, lead);
-                    classify(&bytes[..len]).1 as isize
+        let ci = CiQuery::new(self.search);
+        while pos < end_pos {
+            if ci.can_fast_ascii {
+                let Some(found) = find_ascii_ci_slices(
+                    before,
+                    after,
+                    ci.first_fold,
+                    ci.upper_first,
+                    pos,
+                    limit_pos,
+                ) else {
+                    break;
                 };
-                pos += width_first;
+                pos = found;
+            } else if ci.first_fold < 0x80 {
+                let Some(found) = scan_ci_candidate(
+                    before,
+                    after,
+                    ci.first_fold,
+                    ci.first_lead_mask,
+                    pos,
+                    end_pos,
+                ) else {
+                    break;
+                };
+                pos = found;
             }
-            return None;
-        }
 
-        while pos >= end_pos {
             let (matched, index_document) =
-                self.match_folded_at(before, after, split, pos, limit_pos, &search);
+                self.match_folded_at(before, after, split, pos, limit_pos, &ci.search);
             if matched && self.word_options(pos, index_document - pos) {
                 return Some((pos, index_document - pos));
             }
-            if !self.next_character(&mut pos, increment) {
+
+            let lead = byte_slices(before, after, split, pos);
+            let width_first = if lead < 0x80 {
+                1
+            } else {
+                let (bytes, len) = char_bytes_slices(before, after, split, pos, lead);
+                classify(&bytes[..len]).1 as isize
+            };
+            pos += width_first;
+        }
+        None
+    }
+
+    fn run_ci_backward(
+        &self,
+        before: &[u8],
+        after: &[u8],
+        split: isize,
+        pos: isize,
+        end_pos: isize,
+        limit_pos: isize,
+    ) -> Option<(isize, isize)> {
+        let ci = CiQuery::new(self.search);
+        let mut end_excl = (pos + 1).min(limit_pos);
+        while end_pos < end_excl {
+            let found = if ci.can_fast_ascii {
+                rfind_ascii_ci_slices(
+                    before,
+                    after,
+                    ci.first_fold,
+                    ci.upper_first,
+                    end_pos,
+                    end_excl,
+                )
+            } else if ci.first_fold < 0x80 {
+                rscan_ci_candidate(
+                    before,
+                    after,
+                    ci.first_fold,
+                    ci.first_lead_mask,
+                    end_pos,
+                    end_excl,
+                )
+            } else {
+                rscan_non_ascii_candidate(before, after, end_pos, end_excl)
+            };
+            let Some(found) = found else {
                 break;
+            };
+            let (matched, index_document) =
+                self.match_folded_at(before, after, split, found, limit_pos, &ci.search);
+            if matched && self.word_options(found, index_document - found) {
+                return Some((found, index_document - found));
             }
+            end_excl = found;
         }
         None
     }
@@ -446,12 +580,13 @@ fn char_bytes_slices(
     (bytes, len)
 }
 
-fn find_byte_slices(
+#[inline]
+fn find_in_slices(
     before: &[u8],
     after: &[u8],
-    byte: u8,
     from: isize,
     to: isize,
+    finder: impl Fn(&[u8]) -> Option<usize>,
 ) -> Option<isize> {
     if from >= to {
         return None;
@@ -459,45 +594,6 @@ fn find_byte_slices(
     let start = from.max(0) as usize;
     let end = to.max(0) as usize;
     let split = before.len();
-    if start < split {
-        let b_end = end.min(split);
-        if let Some(off) = memchr::memchr(byte, &before[start..b_end]) {
-            return Some((start + off) as isize);
-        }
-    }
-    if end > split {
-        let a_start = start.saturating_sub(split);
-        let a_end = (end - split).min(after.len());
-        if a_start < a_end
-            && let Some(off) = memchr::memchr(byte, &after[a_start..a_end])
-        {
-            return Some((split + a_start + off) as isize);
-        }
-    }
-    None
-}
-
-fn find_ascii_ci_slices(
-    before: &[u8],
-    after: &[u8],
-    lower: u8,
-    upper: u8,
-    from: isize,
-    to: isize,
-) -> Option<isize> {
-    if from >= to {
-        return None;
-    }
-    let start = from.max(0) as usize;
-    let end = to.max(0) as usize;
-    let split = before.len();
-    let finder = |slice: &[u8]| {
-        if lower == upper {
-            memchr::memchr(lower, slice)
-        } else {
-            memchr::memchr2(lower, upper, slice)
-        }
-    };
     if start < split {
         let b_end = end.min(split);
         if let Some(off) = finder(&before[start..b_end]) {
@@ -514,6 +610,171 @@ fn find_ascii_ci_slices(
         }
     }
     None
+}
+
+#[inline]
+fn rfind_slices_with_base(
+    before: &[u8],
+    after: &[u8],
+    from: isize,
+    to_excl: isize,
+    scan: impl Fn(&[u8], isize, usize, usize) -> Option<isize>,
+) -> Option<isize> {
+    if from >= to_excl {
+        return None;
+    }
+    let start = from.max(0) as usize;
+    let end = to_excl.max(0) as usize;
+    let split = before.len();
+    if end > split {
+        let a_start = start.saturating_sub(split);
+        let a_end = (end - split).min(after.len());
+        if a_start < a_end
+            && let Some(pos) = scan(after, split as isize, a_start, a_end)
+        {
+            return Some(pos);
+        }
+    }
+    if start < split {
+        let b_end = end.min(split);
+        if start < b_end {
+            return scan(before, 0, start, b_end);
+        }
+    }
+    None
+}
+
+#[inline]
+fn rfind_in_slices(
+    before: &[u8],
+    after: &[u8],
+    from: isize,
+    to_excl: isize,
+    finder: impl Fn(&[u8]) -> Option<usize>,
+) -> Option<isize> {
+    rfind_slices_with_base(before, after, from, to_excl, |slice, base, start, end| {
+        finder(&slice[start..end]).map(|off| base + start as isize + off as isize)
+    })
+}
+
+fn find_byte_slices(
+    before: &[u8],
+    after: &[u8],
+    byte: u8,
+    from: isize,
+    to: isize,
+) -> Option<isize> {
+    find_in_slices(before, after, from, to, |slice| memchr::memchr(byte, slice))
+}
+
+fn rfind_byte_slices(
+    before: &[u8],
+    after: &[u8],
+    byte: u8,
+    from: isize,
+    to_excl: isize,
+) -> Option<isize> {
+    rfind_in_slices(before, after, from, to_excl, |slice| {
+        memchr::memrchr(byte, slice)
+    })
+}
+
+fn find_ascii_ci_slices(
+    before: &[u8],
+    after: &[u8],
+    lower: u8,
+    upper: u8,
+    from: isize,
+    to: isize,
+) -> Option<isize> {
+    find_in_slices(before, after, from, to, |slice| {
+        if lower == upper {
+            memchr::memchr(lower, slice)
+        } else {
+            memchr::memchr2(lower, upper, slice)
+        }
+    })
+}
+
+fn rfind_ascii_ci_slices(
+    before: &[u8],
+    after: &[u8],
+    lower: u8,
+    upper: u8,
+    from: isize,
+    to_excl: isize,
+) -> Option<isize> {
+    rfind_in_slices(before, after, from, to_excl, |slice| {
+        if lower == upper {
+            memchr::memrchr(lower, slice)
+        } else {
+            memchr::memrchr2(lower, upper, slice)
+        }
+    })
+}
+
+fn rscan_ci_in_slice(
+    slice: &[u8],
+    base: isize,
+    start: usize,
+    end: usize,
+    first_fold: u8,
+    lead_mask: u128,
+) -> Option<isize> {
+    let mut idx = end;
+    while idx > start {
+        idx -= 1;
+        let mut b = slice[idx];
+        if b < 0x80 {
+            if b.to_ascii_lowercase() == first_fold {
+                return Some(base + idx as isize);
+            }
+            continue;
+        }
+        while idx > start && is_trail(b) {
+            idx -= 1;
+            b = slice[idx];
+        }
+        if !is_trail(b) && (lead_mask & (1u128 << (b - 0x80))) != 0 {
+            return Some(base + idx as isize);
+        }
+    }
+    None
+}
+
+fn rscan_ci_candidate(
+    before: &[u8],
+    after: &[u8],
+    first_fold: u8,
+    lead_mask: u128,
+    from: isize,
+    to_excl: isize,
+) -> Option<isize> {
+    rfind_slices_with_base(before, after, from, to_excl, |slice, base, start, end| {
+        rscan_ci_in_slice(slice, base, start, end, first_fold, lead_mask)
+    })
+}
+
+fn rscan_non_ascii_candidate(
+    before: &[u8],
+    after: &[u8],
+    from: isize,
+    to_excl: isize,
+) -> Option<isize> {
+    rfind_slices_with_base(before, after, from, to_excl, |slice, base, start, end| {
+        let mut idx = end;
+        while idx > start {
+            idx -= 1;
+            if slice[idx] < 0x80 {
+                continue;
+            }
+            while idx > start && is_trail(slice[idx]) {
+                idx -= 1;
+            }
+            return Some(base + idx as isize);
+        }
+        None
+    })
 }
 
 /// Scans forward from `from` (up to `to`) for the next position whose lead byte could match
@@ -787,5 +1048,88 @@ mod tests {
         };
         assert_eq!(upper_find.run(0, len), Some((0, 5)), "forward A+FFFE+B");
         assert_eq!(upper_find.run(len, 0), Some((0, 5)), "reverse A+FFFE+B");
+    }
+
+    fn backward_reference(
+        find: &super::Find<'_>,
+        min_pos: isize,
+        max_pos: isize,
+    ) -> Option<(isize, isize)> {
+        let length_find = find.search.len() as isize;
+        if length_find == 0 {
+            return (min_pos >= 0).then_some((min_pos, 0));
+        }
+        let start_pos = find.move_outside_char(min_pos, -1, false);
+        let end_pos = find.move_outside_char(max_pos, -1, false);
+        let limit_pos = start_pos.max(end_pos);
+        let mut pos = find.next_position(start_pos, -1);
+        let (before_str, after_str) = find.text.slices(0..find.text.len());
+        let before = before_str.as_bytes();
+        let after = after_str.as_bytes();
+        let split = before.len() as isize;
+
+        if find.match_case {
+            let first = find.search[0];
+            while pos >= end_pos {
+                let lead = find.at(pos);
+                if lead == first {
+                    let found = pos + length_find <= limit_pos
+                        && super::match_bytes_at(find, before, after, split, pos, find.search);
+                    if found && find.word_options(pos, length_find) {
+                        return Some((pos, length_find));
+                    }
+                }
+                if !find.next_character(&mut pos, -1) {
+                    break;
+                }
+            }
+            return None;
+        }
+
+        let search = super::fold_search(find.search);
+        while pos >= end_pos {
+            let (matched, index_document) =
+                find.match_folded_at(before, after, split, pos, limit_pos, &search);
+            if matched && find.word_options(pos, index_document - pos) {
+                return Some((pos, index_document - pos));
+            }
+            if !find.next_character(&mut pos, -1) {
+                break;
+            }
+        }
+        None
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn backward_simd_matches_reference(
+            doc in "[a-zA-Z0-9 _\r\n€ßKſé\u{FFFE}]{0,80}",
+            split_frac in 0usize..=80,
+            needle in "[a-zA-Z0-9 _€ßKſé\u{FFFE}]{1,8}",
+            match_case in proptest::bool::ANY,
+            whole_word in proptest::bool::ANY,
+            raw_min in -2isize..90,
+            raw_max in -2isize..90,
+        ) {
+            let split_at = doc
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(doc.len()))
+                .nth(split_frac.min(doc.chars().count()))
+                .unwrap_or(doc.len());
+            let mut buf = npp_regex::SearchDocument::new(&doc);
+            let _ = buf.replace(split_at..split_at, "", npp_regex::EditSource::User);
+            let parts = buf.parts();
+            let len = parts.len() as isize;
+            let lo = raw_max.min(len);
+            let hi = raw_min.clamp(lo + 1, (len + 2).max(lo + 1));
+            let find = super::Find {
+                text: parts,
+                search: needle.as_bytes(),
+                match_case,
+                whole_word,
+            };
+            proptest::prop_assert_eq!(find.run(hi, lo), backward_reference(&find, hi, lo));
+        }
     }
 }

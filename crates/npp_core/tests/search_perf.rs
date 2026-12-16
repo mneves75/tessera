@@ -1,7 +1,7 @@
 //! Public search operations, excluding rendering and disk I/O.
 use npp_core::search::finder::{FileHits, Summary, finder_block};
 use npp_core::search::marks::{FOUND, MarkOptions, Marks};
-use npp_core::search::{Options, Searcher};
+use npp_core::search::{Operation, Options, Searcher};
 use std::{hint::black_box, time::Instant};
 
 #[test]
@@ -62,5 +62,46 @@ fn dense_search() {
             merge.as_nanos(),
             find.as_nanos()
         );
+    }
+}
+
+#[test]
+#[ignore = "release benchmark, run with --ignored --nocapture"]
+fn plain_backward_search() {
+    let mut text = "Lorem ipsum dolor sit amet, consectetur adipiscing elit.\n".repeat(160_000);
+    text.replace_range(..12, "needle_head ");
+    text.push_str(" café needle_tail\n");
+    let head_end = "needle_head".len();
+    let len = text.len();
+    for (label, match_case, query) in [
+        ("exact_miss_all", true, "ZZZ_NOT_PRESENT"),
+        ("ci_miss_all", false, "zzz_not_present"),
+        ("exact_long_scan", true, "needle_head"),
+        ("ci_long_scan", false, "NEEDLE_HEAD"),
+        ("ci_tail_s_scan", false, "s_not_present"),
+    ] {
+        let mut searcher = Searcher::new(&text);
+        let opts = Options {
+            match_case,
+            ..Options::default()
+        };
+        let mut min_ns = u128::MAX;
+        let mut total_hits = 0usize;
+        for _ in 0..5 {
+            let start = Instant::now();
+            let hit = black_box(searcher.find(query, len as isize, 0, &opts, Operation::FindNext))
+                .expect("find");
+            min_ns = min_ns.min(start.elapsed().as_nanos());
+            if hit.is_some() {
+                total_hits += 1;
+            }
+            if query.eq_ignore_ascii_case("needle_head") {
+                assert_eq!(hit, Some(0..head_end));
+            } else {
+                assert_eq!(hit, None);
+            }
+        }
+        assert!(total_hits == 0 || total_hits == 5);
+        println!("backward_{label} bytes={} min_ns={min_ns}", len);
     }
 }
