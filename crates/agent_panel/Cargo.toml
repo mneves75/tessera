@@ -29,6 +29,7 @@ pulldown-cmark.workspace = true
 notes_core.workspace = true
 run_workspace.workspace = true
 safe_save.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 theme.workspace = true

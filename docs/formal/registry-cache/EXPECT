@@ -1,0 +1,4 @@
+# cfg spec expected-exit  (0 holds, 12 invariant violated)
+RegistryCache.cfg                RegistryCache.tla 0
+MutAccept304Empty.cfg            RegistryCache.tla 12
+MutForwardValidatorCrossHost.cfg RegistryCache.tla 12

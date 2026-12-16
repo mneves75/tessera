@@ -260,7 +260,11 @@ pub async fn install_agent(
     let (node, npm) = find_node(&login_env)
         .ok_or_else(|| anyhow!("o Node não está no PATH do shell de login"))?;
     let runtime = Npm { node, npm };
-    let registry = install::fetch_registry(&http).await?;
+    let cache_path = data.join("registry-cache.json");
+    let cached = install::load_registry_cache(&cache_path);
+    let fetched = install::fetch_registry_cached(&http, cached.as_ref()).await?;
+    let _ = install::save_registry_cache(&cache_path, &fetched.cache);
+    let registry = fetched.agents;
     let pinned = registry_entry(registry, agent)?;
     let dir = data.join(INSTALLS).join(registry_id(agent));
     let (chosen, note) = match install::install(&runtime, &dir.join(&pinned.version), &pinned).await
