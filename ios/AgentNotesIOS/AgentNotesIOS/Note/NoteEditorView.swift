@@ -212,7 +212,11 @@ struct NoteEditorView: View {
         }
         .background(AgentNotesTheme.canvas)
         .safeAreaInset(edge: .bottom) {
-            statusBar
+            NoteEditorStatusBar(
+                stats: model.stats,
+                saveState: model.saveState,
+                isDirty: model.isDirty
+            )
         }
     }
 
@@ -335,62 +339,6 @@ struct NoteEditorView: View {
         }
     }
 
-    private var statusBar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                statsTexts
-                Spacer(minLength: 8)
-                saveIndicator
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 10) {
-                    statsTexts
-                }
-                saveIndicator
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .font(.caption.monospacedDigit())
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(.regularMaterial)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(AgentNotesTheme.hairline)
-                .frame(height: 0.5)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder
-    private var statsTexts: some View {
-        if let stats = model.stats {
-            Text("\(stats.words) palavras")
-            Text("\(stats.chars) caracteres")
-            Text("\(stats.readingMinutes) min")
-        }
-    }
-
-    @ViewBuilder
-    private var saveIndicator: some View {
-        switch model.saveState {
-        case .saving:
-            Label("Salvando…", systemImage: "arrow.triangle.2.circlepath")
-        case .failed:
-            Label("Falha ao salvar", systemImage: "exclamationmark.triangle")
-                .foregroundStyle(differentiateWithoutColor ? Color.primary : AgentNotesTheme.danger)
-        case .saved:
-            Label("Salvo", systemImage: "checkmark.circle")
-        case .idle:
-            if model.isDirty {
-                Label("Alterações não salvas", systemImage: "circle.dashed")
-            } else {
-                Label("Salvo no disco", systemImage: "checkmark.circle")
-            }
-        }
-    }
-
     private func togglePin() {
         Task {
             do {
@@ -424,5 +372,113 @@ struct NoteEditorView: View {
                 actionError = error.localizedDescription
             }
         }
+    }
+}
+
+struct NoteEditorStatusBar: View {
+    let stats: NoteStats?
+    let saveState: NoteEditorModel.SaveState
+    let isDirty: Bool
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(AgentNotesTheme.hairline)
+                .frame(height: 0.5)
+
+            ViewThatFits(in: .horizontal) {
+                regularLayout
+                compactLayout
+                ScrollView(.horizontal, showsIndicators: false) {
+                    compactLayout
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(.regularMaterial)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var regularLayout: some View {
+        HStack(spacing: 12) {
+            if !dynamicTypeSize.isAccessibilitySize {
+                reserved("00000 palavras", displaying: wordsText)
+                reserved("000000 caract.", displaying: charsText)
+                reserved("000 min", displaying: minutesText)
+            }
+            Spacer(minLength: 8)
+            saveIndicator
+        }
+    }
+
+    private var compactLayout: some View {
+        HStack(spacing: 8) {
+            if !dynamicTypeSize.isAccessibilitySize {
+                reserved("00000P • 000 min", displaying: compactStatsText)
+            }
+            Spacer(minLength: 4)
+            saveIndicator
+        }
+    }
+
+    private var wordsText: String {
+        stats.map { "\($0.words) palavras" } ?? "— palavras"
+    }
+
+    private var charsText: String {
+        stats.map { "\($0.chars) caract." } ?? "— caract."
+    }
+
+    private var minutesText: String {
+        stats.map { "\($0.readingMinutes) min" } ?? "— min"
+    }
+
+    private var compactStatsText: String {
+        stats.map { "\($0.words)P • \($0.readingMinutes) min" } ?? "—P • — min"
+    }
+
+    private var saveInfo: (label: String, symbol: String, isError: Bool) {
+        switch saveState {
+        case .saving:
+            return ("Salvando…", "arrow.triangle.2.circlepath", false)
+        case .failed:
+            return ("Falha ao salvar", "exclamationmark.triangle", true)
+        case .saved:
+            return ("Salvo", "checkmark.circle", false)
+        case .idle:
+            return isDirty
+                ? ("Alterações não salvas", "circle.dashed", false)
+                : ("Salvo no disco", "checkmark.circle", false)
+        }
+    }
+
+    private var saveIndicator: some View {
+        let info = saveInfo
+        return HStack(spacing: 4) {
+            Image(systemName: info.symbol)
+                .frame(width: 14, alignment: .center)
+            reserved("Alterações não salvas", displaying: info.label)
+        }
+        .foregroundStyle(info.isError ? (differentiateWithoutColor ? Color.primary : AgentNotesTheme.danger) : Color.secondary)
+        .accessibilityLabel(info.label)
+    }
+
+    private func reserved(_ placeholder: String, displaying value: String) -> some View {
+        Text(verbatim: placeholder)
+            .lineLimit(1)
+            .hidden()
+            .accessibilityHidden(true)
+            .overlay(alignment: .leading) {
+                Text(verbatim: value)
+                    .lineLimit(1)
+            }
+            .fixedSize()
     }
 }
