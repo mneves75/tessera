@@ -147,7 +147,17 @@ apple_work="$(mktemp -d "$apple_dir/extensions.XXXXXX")"
 mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources/Fonts"
 "$repo/tools/build_front_document_intents.sh" "$main_intents_work" "$staging/Contents/Resources"
 (
-	export TESSERA_FRONT_INTENTS_OBJECT="$main_intents_work/TesseraFrontDocumentIntents.o"
+	# Cargo tracks both the link path and its mtime. Publish immutable objects
+	# beside their temporary directory so simultaneous builds can coexist.
+	fresh="$main_intents_work/TesseraFrontDocumentIntents.o"
+	digest="$(shasum -a 256 < "$fresh")"
+	object="$apple_dir/front-intents-${digest%% *}.o"
+	if [[ ! -e "$object" && ! -L "$object" ]]; then
+		ln -h "$fresh" "$object" || [[ -f "$object" ]]
+	fi
+	check_private_file "$object"
+	cmp -s "$fresh" "$object" || { print -u2 "build.sh: mismatched App Intents object"; exit 1; }
+	export TESSERA_FRONT_INTENTS_OBJECT="$object"
 	export TESSERA_FRONT_INTENTS_SWIFT_LIB="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/macosx"
 	cargo_profile=()
 	if [[ "$profile" == "release" ]]; then

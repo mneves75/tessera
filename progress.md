@@ -1,4 +1,9 @@
-# Tessera `1.0.0-beta.8` progress
+# Tessera `1.0.0-beta.9` progress
+
+Beta 9 checks the [App Intents object handoff](docs/formal/intent-object/README.md)
+and keeps cache uploads on main. The workspace stays on Zed v1.32.0.
+
+## Beta 8
 
 Beta 8 removes repeated copying during Mark All and Find All.
 See the [paired measurements](docs/specs/perf-hillclimb/beta-8.md).

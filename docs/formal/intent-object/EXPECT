@@ -1,0 +1,3 @@
+IntentObject.cfg IntentObject.tla 0
+MutReplace.cfg IntentObject.tla 12
+MutTrust.cfg IntentObject.tla 12

@@ -851,13 +851,12 @@ mod xml {
     }
 
     fn element(start: &quick_xml::events::BytesStart<'_>) -> Option<Element> {
-        let name = String::from_utf8(start.name().as_ref().to_vec()).ok()?;
+        let name = start.name().as_ref().to_owned();
         let mut attrs = Vec::new();
         for attr in start.attributes() {
             let attr = attr.ok()?;
-            let key = String::from_utf8(attr.key.as_ref().to_vec()).ok()?;
-            let raw = std::str::from_utf8(&attr.value).ok()?;
-            let value = quick_xml::escape::unescape(raw).ok()?.into_owned();
+            let key = attr.key.as_ref().to_owned();
+            let value = quick_xml::escape::unescape(&attr.value).ok()?.into_owned();
             attrs.push((key, value));
         }
         Some(Element {

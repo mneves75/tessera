@@ -23,10 +23,11 @@ command of v8.9.9's main menu, performed or shown disabled.
 The conformance oracle ([14-conformance.md](14-conformance.md)) is built during M1 and grows with
 each milestone.
 
-## State (`1.0.0-beta.8`, 2026-12-14)
+## State (`1.0.0-beta.9`, 2026-12-15)
 
 All milestones M0–M9, macOS power tools, Agents Notes (macOS & Linux), TesseraIOS (`iPhone`/`iPad`),
 and sandboxed ACP agents ship on **Zed v1.32.0** and **Rust 1.100.0**.
+Beta 9 avoids relinking identical Swift inputs and restricts CI cache writes to main.
 Beta 8 improves [Mark All and Find All](../specs/perf-hillclimb/beta-8.md).
 Beta 7 restores idle I/O worker retirement and models [note duplication](../formal/vault-duplicate/README.md).
 Beta 6 added [iOS workflow models](../formal/README.md), one-shot save approval, faster
@@ -45,10 +46,10 @@ records the workloads, layout changes, regressions and remaining limits.
 | M8 | 969469f | — |
 | M9 | d9cba60 (tessera-cli, agent mode); Spotlight in 4c2ad48; the macOS waves d0da22b and 4432cc1; the command-line waves b2b76a7, 3a2926c and 928d783 | App Intents (MAC-INT-2), Quick Look (MAC-QL-1) and the text service (MAC-SVC-1) are built; they are proved in Shortcuts and `qlmanage` at install ([12-macos-integration.md](12-macos-integration.md)) |
 
-This table records the milestone baseline now shipped in **`1.0.0-beta.8`** (including 478/480
+This table records the milestone baseline now shipped in **`1.0.0-beta.9`** (including 478/480
 Notepad++ menu coverage, Liquid Glass icon, BBEdit-inspired `Tools › Tessera` power tools, lag
 probe and live menu sweep, Agents Notes on macOS and Linux, TesseraIOS companion, sandboxed ACP
-agents, 146 formal checks, historical-bug property suites, empirical Hillclimb speedups,
+agents, 149 formal checks, historical-bug property suites, empirical Hillclimb speedups,
 Notepad++ `v8.9.9.1` & Nextpad++ macOS parity enhancements, and security audit findings closed). The full build proof runs
 `./init.sh --app --formal --advisories` at the release commit with
 the pinned compiler (`tools/pinned_toolchain.zsh`). Live app verification and the security gate are

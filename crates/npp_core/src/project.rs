@@ -137,16 +137,16 @@ pub fn parse(xml: &str, workspace: &str) -> Option<Vec<Folder>> {
         if stack.len() >= MAX_DEPTH {
             return None;
         }
-        let tag = start.name().as_ref().to_vec();
-        let opened = match (stack.len(), tag.as_slice()) {
-            (0, b"NotepadPlus") if !root_seen => {
+        let tag = start.name();
+        let opened = match (stack.len(), tag.as_ref()) {
+            (0, "NotepadPlus") if !root_seen => {
                 root_seen = true;
                 Some(Folder::default())
             }
-            (1, b"Project") if is_open(&stack, 0) => Some(named(start)),
-            (depth, b"Folder") if depth >= 2 && is_open(&stack, depth - 1) => Some(named(start)),
-            (depth, b"File") if depth >= 2 && is_open(&stack, depth - 1) => {
-                let name = attribute(start, b"name").unwrap_or_default();
+            (1, "Project") if is_open(&stack, 0) => Some(named(start)),
+            (depth, "Folder") if depth >= 2 && is_open(&stack, depth - 1) => Some(named(start)),
+            (depth, "File") if depth >= 2 && is_open(&stack, depth - 1) => {
+                let name = attribute(start, "name").unwrap_or_default();
                 if let Some(Some(parent)) = stack.last_mut() {
                     parent
                         .children
@@ -185,19 +185,19 @@ fn close(closed: Option<Folder>, stack: &mut [Option<Folder>], projects: &mut Ve
 
 fn named(start: &BytesStart) -> Folder {
     Folder {
-        name: attribute(start, b"name").unwrap_or_default(),
+        name: attribute(start, "name").unwrap_or_default(),
         children: Vec::new(),
         expanded: false,
     }
 }
 
-fn attribute(start: &BytesStart, key: &[u8]) -> Option<String> {
+fn attribute(start: &BytesStart, key: &str) -> Option<String> {
     let attribute = start
         .attributes()
         .flatten()
         .find(|attribute| attribute.key.as_ref() == key)?;
     // Raw whitespace becomes spaces before escapes decode, so `&#9;` stays a tab.
-    let raw = String::from_utf8_lossy(&attribute.value).replace(['\t', '\n'], " ");
+    let raw = attribute.value.replace(['\t', '\n'], " ");
     Some(unescape(&raw).map_or(raw.clone(), |text| text.into_owned()))
 }
 

@@ -17,6 +17,7 @@ env:
   CARGO_TERM_COLOR: always
   GIT_NO_LAZY_FETCH: "1"
 
+# Restore on every run. Only main publishes caches that later PRs and tags can use.
 jobs:
   fmt:
     name: Format check (Linux)
@@ -46,6 +47,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: shared-ubuntu-2404
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy & test shared crates
         run: |
           crates=(-p safe_save -p npp_core -p npp_regex -p uchardet -p lexilla
@@ -85,7 +87,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: macos-native
-          save-if: ${{ github.ref_type != 'tag' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test both native RPC clients
         run: |
           # Keep process-shutdown deadlines independent of the other subprocess tests.
@@ -106,8 +108,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: macos-tessera
-          # Tags can restore the main cache. Their own caches only help reruns of that tag.
-          save-if: ${{ github.ref_type != 'tag' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Verify vendored Zed patches
         run: |
           cargo fetch --locked --target host-tuple --target aarch64-apple-ios-sim
