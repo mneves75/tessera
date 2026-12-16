@@ -73,12 +73,19 @@ jobs:
       - name: Run Apple extension tests
         run: tools/apple_tests.sh
       - name: Verify repeatable App Intents builds and cache refusals
+        # IntentModes requires the macOS 26 SDK. macos-15 defaults to Xcode 16.
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
         run: |
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
           python3 -I tests/scripts_test.py ScriptReview.test_bundle_reuses_only_identical_intent_objects
           for run in first second; do
             tools/build_front_document_intents.sh "$RUNNER_TEMP/$run" "$RUNNER_TEMP/$run/resources"
           done
           cmp "$RUNNER_TEMP/first/TesseraFrontDocumentIntents.o" "$RUNNER_TEMP/second/TesseraFrontDocumentIntents.o"
+          metadata=resources/Metadata.appintents/extract.actionsdata
+          cmp "$RUNNER_TEMP/first/$metadata" "$RUNNER_TEMP/second/$metadata"
       - name: Run TLA+ formal model checks
         shell: bash
         run: |

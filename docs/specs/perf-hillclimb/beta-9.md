@@ -33,14 +33,19 @@ for name in first second; do
 done
 cmp "$TESSERA_BUILD_ROOT/first/TesseraFrontDocumentIntents.o" "$TESSERA_BUILD_ROOT/second/TesseraFrontDocumentIntents.o"
 /usr/bin/time -p ./build.sh
-stat -f '%i %m' "$CARGO_TARGET_DIR/release/tessera"
+shasum -a 256 "$CARGO_TARGET_DIR/release/tessera"
+stat -f '%m' "$CARGO_TARGET_DIR/release/tessera"
 /usr/bin/time -p ./build.sh
-stat -f '%i %m' "$CARGO_TARGET_DIR/release/tessera"
+shasum -a 256 "$CARGO_TARGET_DIR/release/tessera"
+stat -f '%m' "$CARGO_TARGET_DIR/release/tessera"
 codesign --verify --deep --strict "$TESSERA_BUILD_ROOT/app/Tessera.app"
 ```
 
-The second run should retain the executable's inode and modification time
-and skip compiling Tessera. A plain cargo build in between can invalidate
+On Apple silicon with Xcode 27.3 the repeat build took 10.53 seconds,
+including 1.45 seconds for Cargo. Cargo skipped compiling Tessera. The
+executable kept the same SHA-256 and modification time even though its
+inode changed. This is a warm build measurement, with no cold-build
+speedup inferred. A plain cargo build in between can invalidate
 that result because it omits the Swift link inputs. Run one bundle writer
 per destination at a time. Each distinct input leaves one small object in
 the build root's apple directory. Retire that directory with the build root
