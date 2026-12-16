@@ -1165,7 +1165,9 @@ mod tests {
                 first_only,
                 backward_reference(&find, hit.0, 0).expect("ref earlier hit")
             );
-            assert!(first_only.0 < split_at as isize && first_only.0 + first_only.1 > split_at as isize);
+            assert!(
+                first_only.0 < split_at as isize && first_only.0 + first_only.1 > split_at as isize
+            );
         }
     }
 }

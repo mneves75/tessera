@@ -810,8 +810,29 @@ fn header_validator(response: &Response<AsyncBody>, name: header::HeaderName) ->
         .and_then(sanitize_http_validator)
 }
 
-fn is_valid_cache_entry(entry: &RegistryCacheEntry) -> bool {
-    let has_validator = entry
+fn has_valid_agents(entry: &RegistryCacheEntry) -> bool {
+    !entry.agents.is_empty()
+        && entry.agents.iter().all(|agent| {
+            !agent.id.is_empty()
+                && !agent.name.is_empty()
+                && is_package_name(&agent.package)
+                && is_exact_version(&agent.version)
+        })
+}
+
+fn has_valid_optional_validators(entry: &RegistryCacheEntry) -> bool {
+    entry
+        .etag
+        .as_deref()
+        .is_none_or(|v| sanitize_http_validator(v).is_some())
+        && entry
+            .last_modified
+            .as_deref()
+            .is_none_or(|v| sanitize_http_validator(v).is_some())
+}
+
+fn has_valid_validator(entry: &RegistryCacheEntry) -> bool {
+    entry
         .etag
         .as_deref()
         .and_then(sanitize_http_validator)
@@ -820,15 +841,7 @@ fn is_valid_cache_entry(entry: &RegistryCacheEntry) -> bool {
             .last_modified
             .as_deref()
             .and_then(sanitize_http_validator)
-            .is_some();
-    has_validator
-        && !entry.agents.is_empty()
-        && entry.agents.iter().all(|agent| {
-            !agent.id.is_empty()
-                && !agent.name.is_empty()
-                && is_package_name(&agent.package)
-                && is_exact_version(&agent.version)
-        })
+            .is_some()
 }
 
 /// Loads and validates a cached ACP registry index from disk (refusing symlinks and oversized or
@@ -845,12 +858,12 @@ pub fn load_registry_cache(path: &Path) -> Option<RegistryCacheEntry> {
         .last_modified
         .as_deref()
         .and_then(sanitize_http_validator);
-    is_valid_cache_entry(&entry).then_some(entry)
+    (has_valid_agents(&entry) && has_valid_validator(&entry)).then_some(entry)
 }
 
 /// Atomically persists a validated ACP registry cache entry to `path` via `safe_save`.
 pub fn save_registry_cache(path: &Path, entry: &RegistryCacheEntry) -> Result<()> {
-    if !is_valid_cache_entry(entry) {
+    if !has_valid_agents(entry) || !has_valid_optional_validators(entry) {
         bail!("cache do registro inválido");
     }
     if let Ok(meta) = std::fs::symlink_metadata(path)
@@ -878,7 +891,7 @@ pub async fn fetch_registry_cached(
 ) -> Result<RegistryFetch> {
     let url = Url::parse(REGISTRY_URL)?;
     let window = client.open(url.host_str().map(str::to_owned));
-    let valid_cache = cached.filter(|entry| is_valid_cache_entry(entry));
+    let valid_cache = cached.filter(|entry| has_valid_agents(entry) && has_valid_validator(entry));
     let etag = valid_cache
         .and_then(|entry| entry.etag.as_deref())
         .and_then(sanitize_http_validator);

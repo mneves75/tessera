@@ -260,14 +260,56 @@ pub fn export_html(
         heading_text: String::new(),
         heading_html: String::new(),
         heading_counts: HashMap::new(),
+        heading_redirects: HashMap::new(),
     };
 
     if markdown.contains("[^") {
+        let mut footnote_ids = Vec::new();
         for event in Parser::new_ext(markdown, options) {
             if let Event::Start(Tag::FootnoteDefinition(label)) = event {
                 let mut fn_id = String::from("fn-");
                 push_slug_id(&mut fn_id, &label);
-                state.heading_counts.insert(fn_id, 1);
+                state.heading_counts.insert(fn_id.clone(), 1);
+                footnote_ids.push(fn_id);
+            }
+        }
+        if !footnote_ids.is_empty() {
+            let mut sim_counts = state.heading_counts.clone();
+            let mut active_id: Option<String> = None;
+            let mut heading_text = String::new();
+            let mut in_image = false;
+            for event in Parser::new_ext(markdown, options) {
+                match event {
+                    Event::Start(Tag::Heading { id, .. }) => {
+                        active_id = Some(id.map(Into::into).unwrap_or_default());
+                        heading_text.clear();
+                    }
+                    Event::Start(Tag::Image { .. }) if active_id.is_some() => in_image = true,
+                    Event::End(TagEnd::Image) if active_id.is_some() => in_image = false,
+                    Event::Text(t) | Event::Code(t) if active_id.is_some() && !in_image => {
+                        heading_text.push_str(&t);
+                    }
+                    Event::SoftBreak | Event::HardBreak if active_id.is_some() && !in_image => {
+                        heading_text.push(' ');
+                    }
+                    Event::End(TagEnd::Heading(_)) => {
+                        if let Some(explicit) = active_id.take() {
+                            let raw = if explicit.is_empty() {
+                                heading_text.trim()
+                            } else {
+                                explicit.trim()
+                            };
+                            let mut base = String::new();
+                            push_slug_id(&mut base, raw);
+                            let assigned = unique_heading_id(raw, &mut sim_counts);
+                            if state.heading_counts.contains_key(&base) && assigned != base {
+                                state.heading_redirects.entry(base).or_insert(assigned);
+                            }
+                            heading_text.clear();
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
     }
@@ -305,6 +347,7 @@ struct RenderState<'a> {
     heading_text: String,
     heading_html: String,
     heading_counts: HashMap<String, usize>,
+    heading_redirects: HashMap<String, String>,
 }
 
 fn render_image_event(out: &mut String, event: Event<'_>, state: &mut RenderState<'_>) {
@@ -409,8 +452,15 @@ fn render_start_tag(out: &mut String, tag: Tag<'_>, state: &mut RenderState<'_>)
             ..
         } => {
             if matches!(link_type, LinkType::WikiLink { .. }) {
+                let mut slug = String::new();
+                push_slug_id(&mut slug, &dest_url);
+                let target = state
+                    .heading_redirects
+                    .get(&slug)
+                    .map(String::as_str)
+                    .unwrap_or(&slug);
                 out.push_str("<a class=\"wikilink\" href=\"#");
-                push_slug_id(out, &dest_url);
+                out.push_str(target);
                 out.push_str("\">");
                 state.link_stack.push(LinkKind::Anchor);
             } else if is_dangerous_url(&dest_url) {
@@ -1189,9 +1239,10 @@ $$\n\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}\n$$\n\n\
 
     #[test]
     fn heading_id_does_not_collide_with_footnote_definition_id() {
-        let md = "# fn-1\n\nTexto com referência[^1].\n\n[^1]: Nota de rodapé.\n";
+        let md = "Veja [[fn-1]].\n\n# fn-1\n\nTexto com referência[^1].\n\n[^1]: Nota de rodapé.\n";
         let html = export_html(md, "Colisao", None, None, None);
         assert_eq!(html.matches("id=\"fn-1\"").count(), 1);
+        assert!(html.contains("<a class=\"wikilink\" href=\"#fn-1-2\">fn-1</a>"));
         assert!(html.contains("<div class=\"footnote-definition\" id=\"fn-1\">"));
         assert!(html.contains("<h1 id=\"fn-1-2\">fn-1</h1>"));
     }
