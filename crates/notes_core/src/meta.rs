@@ -334,6 +334,55 @@ pub(crate) fn meta_folder_made(
     Ok((made, unsynced))
 }
 
+/// A file's device and inode: the entry itself, however its path is spelled.
+type DiskEntry = (u64, u64);
+
+/// The entry at `rel` under `root`, never following a link there; `None` when nothing is there.
+fn entry_on_disk(root: &Path, rel: &str) -> Result<Option<DiskEntry>, String> {
+    match fs::symlink_metadata(root.join(rel)) {
+        Ok(found) => Ok(Some((found.dev(), found.ino()))),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// What a [`PathList`] covers in one vault ([`PathList::coverage`]).
+pub struct Coverage<'a> {
+    list: &'a PathList,
+    root: &'a Path,
+    listed: Result<HashSet<DiskEntry>, String>,
+}
+
+impl Coverage<'_> {
+    /// [`PathList::covers`], from the entries already looked up.
+    pub fn covers(&self, rel_path: &str) -> Result<bool, MetaError> {
+        if self.list.names(rel_path) {
+            return Ok(true);
+        }
+        let listed = self
+            .listed
+            .as_ref()
+            .map_err(|reason| MetaError::Lookup(reason.clone()))?;
+        if listed.is_empty() {
+            return Ok(false);
+        }
+        for place in path_prefixes(rel_path) {
+            let place = entry_on_disk(self.root, place).map_err(MetaError::Lookup)?;
+            if place.is_some_and(|place| listed.contains(&place)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
 impl PathList {
     pub fn agent_exclude(root: &Path) -> PathList {
         PathList::load(root, AGENT_EXCLUDE)
@@ -449,34 +498,29 @@ impl PathList {
     /// following a link there; one that names nothing covers nothing. Any other failed lookup is
     /// an error, as the snapshot refuses it, since what the entry covers is then unknown.
     pub fn covers(&self, root: &Path, rel_path: &str) -> Result<bool, MetaError> {
-        if path_prefixes(rel_path).any(|place| self.contains(place)) {
+        if self.names(rel_path) {
             return Ok(true);
         }
-        let entry = |rel: &str| match fs::symlink_metadata(root.join(rel)) {
-            Ok(found) => Ok(Some((found.dev(), found.ino()))),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) =>
-            {
-                Ok(None)
-            }
-            Err(error) => Err(MetaError::Lookup(error.to_string())),
-        };
-        let mut listed = HashSet::new();
-        for path in self.paths() {
-            listed.extend(entry(path)?);
+        self.coverage(root).covers(rel_path)
+    }
+
+    /// Whether an entry is `rel_path` or a folder it lies in, as spelled.
+    fn names(&self, rel_path: &str) -> bool {
+        path_prefixes(rel_path).any(|place| self.contains(place))
+    }
+
+    /// [`PathList::covers`] for many paths: what the entries name on disk is looked up here,
+    /// once, not again for every path.
+    pub fn coverage<'a>(&'a self, root: &'a Path) -> Coverage<'a> {
+        let listed = self
+            .paths()
+            .filter_map(|path| entry_on_disk(root, path).transpose())
+            .collect();
+        Coverage {
+            list: self,
+            root,
+            listed,
         }
-        if listed.is_empty() {
-            return Ok(false);
-        }
-        for place in path_prefixes(rel_path) {
-            if entry(place)?.is_some_and(|place| listed.contains(&place)) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     /// Writes the list through `safe_save`, creating `.agentnotes/` when needed, under the

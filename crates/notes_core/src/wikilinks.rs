@@ -18,16 +18,17 @@ fn links_in(body: &str) -> impl Iterator<Item = (&str, Range<usize>)> {
     std::iter::from_fn(move || {
         while let Some(open) = body[from..].find("[[") {
             let start = from + open + 2;
-            let Some(close) = body[start..].find("]]") else {
+            let Some(stop) = body[start..].find(['[', ']', '\n']) else {
                 from = body.len();
                 return None;
             };
-            let inner = &body[start..start + close];
-            if inner.contains(['[', ']', '\n']) {
-                from = start;
+            // The next link can start no earlier than here, so no byte is searched twice.
+            from = start + stop;
+            if !body[from..].starts_with("]]") {
                 continue;
             }
-            from = start + close + 2;
+            let inner = &body[start..from];
+            from += 2;
             let end = inner.find(['#', '|']).unwrap_or(inner.len());
             let raw = &inner[..end];
             let trimmed = raw.trim();
