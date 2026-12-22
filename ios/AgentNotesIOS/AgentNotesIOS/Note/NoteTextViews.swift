@@ -91,17 +91,26 @@ struct MarkdownTextView: UIViewRepresentable {
             applyTopOverlayInset(parent.topOverlayInset, to: textView)
         }
 
-        /// Reserves room for the banner floating over the top edge. The inset changes only while
-        /// the note is not being edited, so text under the caret never jumps; a view resting at
-        /// the top follows the inset so its first line stays visible.
+        /// Reserves room for the banner floating over the top edge. While the note is being edited
+        /// the room only grows, and the text moves only when the caret would be covered; it shrinks
+        /// once editing ends. A view resting at the top follows the inset, so its first line stays
+        /// visible.
         func applyTopOverlayInset(_ inset: CGFloat, to view: UITextView) {
             let target = MarkdownTextView.baseTopInset + inset
-            guard abs(view.contentInset.top - target) > 0.5, !view.isFirstResponder else { return }
+            let editing = view.isFirstResponder
+            guard abs(view.contentInset.top - target) > 0.5,
+                  !editing || target > view.contentInset.top else { return }
             let wasAtTop = view.contentOffset.y <= -view.adjustedContentInset.top + 0.5
             view.contentInset.top = target
             view.verticalScrollIndicatorInsets.top = inset
-            if wasAtTop {
-                view.contentOffset.y = -view.adjustedContentInset.top
+            let top = -view.adjustedContentInset.top
+            if editing, let caret = view.selectedTextRange?.start {
+                let caretTop = view.caretRect(for: caret).minY
+                if caretTop.isFinite {
+                    view.contentOffset.y = max(top, min(view.contentOffset.y, caretTop + top))
+                }
+            } else if wasAtTop {
+                view.contentOffset.y = top
             }
         }
     }
@@ -203,6 +212,14 @@ struct MarkdownBlock: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Parses for the preview off the main actor, one note at a time. A request cancelled while it
+/// waited its turn is skipped, so typing never piles up parses of text already replaced.
+actor MarkdownPreviewParser {
+    func blocks(from markdown: String) -> [MarkdownBlock]? {
+        Task.isCancelled ? nil : MarkdownBlock.blocks(from: markdown)
+    }
+}
+
 /// Read-only Markdown rendering using Foundation's parser, so no network code or
 /// third-party Markdown engine is involved.
 struct MarkdownPreviewView: View {
@@ -211,7 +228,8 @@ struct MarkdownPreviewView: View {
     var topOverlayInset: CGFloat = 0
 
     @State private var blocks: [MarkdownBlock] = []
-    @State private var hasRendered = false
+    @State private var hasStarted = false
+    @State private var parser = MarkdownPreviewParser()
 
     var body: some View {
         ScrollView {
@@ -229,18 +247,14 @@ struct MarkdownPreviewView: View {
         .contentMargins(.top, topOverlayInset, for: .scrollContent)
         .background(AgentNotesTheme.canvas)
         .task(id: text) {
-            if hasRendered {
+            if hasStarted {
                 // Beside the editor the text changes on every keystroke: parse after a pause.
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled else { return }
             }
-            let source = text
-            let parsed = await Task.detached(priority: .userInitiated) {
-                MarkdownBlock.blocks(from: source)
-            }.value
-            guard !Task.isCancelled else { return }
+            hasStarted = true
+            guard let parsed = await parser.blocks(from: text), !Task.isCancelled else { return }
             blocks = parsed
-            hasRendered = true
         }
     }
 

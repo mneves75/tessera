@@ -88,18 +88,34 @@ struct NoteInspectorView: View {
     /// Drawn here because the sheet an iPhone shows this in, opened from a pushed screen, never
     /// displays a navigation bar of its own.
     private var header: some View {
-        ZStack {
-            Text("Inspetor")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-            Button("Fechar", action: onClose)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-                .frame(maxWidth: .infinity, alignment: .trailing)
+        // Side by side, or stacked when large text leaves no room for both.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                headerTitle
+                Spacer(minLength: 0)
+                closeButton
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                headerTitle
+                closeButton
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 6)
         .background(AgentNotesTheme.surface)
+    }
+
+    private var headerTitle: some View {
+        Text("Inspetor")
+            .font(.headline)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var closeButton: some View {
+        Button("Fechar", action: onClose)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
     }
 
     // MARK: - Sections

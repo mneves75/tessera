@@ -28,7 +28,7 @@ Each row is a view that moved text or a list after it was drawn, why, and what h
 
 | Where | Cause | Fix |
 | --- | --- | --- |
-| Tessera for iOS, editor | The status, error, lossy-file and Find banners were rows above the text | They float over it. The lossy-file and error banners reserve space at the top only while you are not editing |
+| Tessera for iOS, editor | The status, error, lossy-file and Find banners were rows above the text | They float over it. The lossy-file and error banners reserve space at the top. While you edit, the text moves only if a banner would cover the cursor |
 | Agents Notes for iOS, editor | The secrets banner was a row above the text and appeared while you typed | It floats, and reserves space the same way |
 | Tessera for iOS, Find bar | The counter, the List button, the spinner and the error row came and went | Their widths are reserved, and the spinner covers a hidden label |
 | Agents Notes for iOS, note list | An "indexing" row was inserted above the notes and then removed | Progress and a failed load are drawn over the empty list |

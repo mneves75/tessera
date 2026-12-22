@@ -2717,7 +2717,7 @@ final class TesseraIOSTests: XCTestCase {
         )
         doc.applyDecoded(try TesseraCoreBridge.decode(data: Data("alpha\nbeta\n".utf8)))
         let gen = doc.model.syncedLoadGeneration
-        let representable = TesseraTextView(
+        func makeRepresentable() -> TesseraTextView { TesseraTextView(
             text: doc.model.text,
             revision: doc.model.revision,
             loadGeneration: gen,
@@ -2746,8 +2746,8 @@ final class TesseraIOSTests: XCTestCase {
             onFallbackTextChange: { updated, expectedGen in
                 _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
             }
-        )
-        let coordinator = representable.makeCoordinator()
+        ) }
+        let coordinator = makeRepresentable().makeCoordinator()
         let textView = UITextView()
         textView.text = doc.model.text
         textView.delegate = coordinator
@@ -2778,6 +2778,76 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertEqual(doc.model.text, "alpha\n")
         XCTAssertTrue(coordinator.reconcileTextIfNeeded(on: textView, text: doc.model.text, revision: doc.model.revision))
         XCTAssertEqual(textView.text, "alpha\n")
+        doc.model.isClosing = false
+
+        // A bulk edit is applied once: a view that already shows it leaves it alone.
+        XCTAssertTrue(doc.model.applyTextAndExceptions(text: "Xalpha\n", exceptions: [], recordBulkActionName: "Sort"))
+        let edit = try XCTUnwrap(doc.model.latestBulkEdit)
+        coordinator.parent = makeRepresentable()
+        textView.text = doc.model.text
+        coordinator.syncedRevision = doc.model.revision
+        XCTAssertFalse(coordinator.applyPendingBulkEditIfNeeded(on: textView, bulkEdit: edit))
+        XCTAssertEqual(textView.text, "Xalpha\n")
+
+        // A view more than one revision behind takes the whole text, not an edit made on another one.
+        textView.text = "older"
+        coordinator.syncedRevision = doc.model.revision - 2
+        XCTAssertFalse(coordinator.applyPendingBulkEditIfNeeded(on: textView, bulkEdit: edit))
+        XCTAssertTrue(coordinator.reconcileTextIfNeeded(on: textView, text: doc.model.text, revision: doc.model.revision))
+        XCTAssertEqual(textView.text, "Xalpha\n")
+    }
+
+    @MainActor
+    private func makeEmptyRepresentable() -> TesseraTextView {
+        TesseraTextView(
+            text: "",
+            revision: 0,
+            loadGeneration: 0,
+            eolEpoch: 0,
+            latestBulkEdit: nil,
+            wrapLines: true,
+            isEditable: true,
+            onApplyMultiRangeEdit: { _, _, _, _ in .rejected },
+            onApplyCanvasEdit: { _, _, _, _, _ in .rejected },
+            onApplyUndoDelta: { _, _, _, _, _, _ in nil },
+            onApplyBatchUndoDelta: { _, _, _ in nil },
+            onConsumeBulkEdit: { _ in },
+            onFallbackTextChange: { _, _ in }
+        )
+    }
+
+    @MainActor
+    func testABannerNeverCoversTheCaretAndLeavesOtherTextStill() throws {
+        final class EditingTextView: UITextView {
+            var editing = true
+            override var isFirstResponder: Bool { editing }
+        }
+        let coordinator = TesseraTextView.Coordinator(parent: makeEmptyRepresentable())
+        let view = EditingTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        view.text = String(repeating: "line\n", count: 200)
+        view.layoutIfNeeded()
+
+        // The caret is on the first line, where the banner lands: the text moves clear of it.
+        view.selectedRange = NSRange(location: 0, length: 0)
+        view.contentOffset = .zero
+        coordinator.applyTopOverlayInset(60, to: view)
+        let caret = view.caretRect(for: try XCTUnwrap(view.selectedTextRange).start)
+        XCTAssertGreaterThanOrEqual(caret.minY - view.contentOffset.y, 60)
+
+        // Once the banner goes, the space stays until editing ends, so nothing jumps.
+        let resting = view.contentOffset
+        coordinator.applyTopOverlayInset(0, to: view)
+        XCTAssertEqual(view.contentOffset, resting)
+        view.editing = false
+        coordinator.textViewDidEndEditing(view)
+        XCTAssertEqual(view.contentInset.top, 0)
+
+        // The caret is well below the banner: the text does not move.
+        view.editing = true
+        view.selectedRange = NSRange(location: 60, length: 0)
+        view.contentOffset = .zero
+        coordinator.applyTopOverlayInset(60, to: view)
+        XCTAssertEqual(view.contentOffset, .zero)
     }
 
     @MainActor

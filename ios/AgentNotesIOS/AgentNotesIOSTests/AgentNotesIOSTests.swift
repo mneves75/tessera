@@ -783,6 +783,22 @@ final class AgentNotesIOSTests: XCTestCase {
         XCTAssertNotNil(library.errorMessage)
     }
 
+    @MainActor
+    func testTheSecretsBannerNeverCoversTheCaret() throws {
+        final class EditingTextView: UITextView {
+            override var isFirstResponder: Bool { true }
+        }
+        let coordinator = MarkdownTextView(text: .constant("")).makeCoordinator()
+        let view = EditingTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        view.text = String(repeating: "linha\n", count: 200)
+        view.layoutIfNeeded()
+        view.selectedRange = NSRange(location: 0, length: 0)
+        view.contentOffset = .zero
+        coordinator.applyTopOverlayInset(60, to: view)
+        let caret = view.caretRect(for: try XCTUnwrap(view.selectedTextRange).start)
+        XCTAssertGreaterThanOrEqual(caret.minY - view.contentOffset.y, 60)
+    }
+
     func testMarkdownPreviewKeepsBlocksApart() {
         let source = """
         # Título

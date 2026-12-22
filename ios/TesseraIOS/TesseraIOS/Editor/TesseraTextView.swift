@@ -463,7 +463,6 @@ struct TesseraTextView: UIViewRepresentable {
             context.coordinator.syncedEolEpoch = eolEpoch
             context.coordinator.syncedRevision = revision
             context.coordinator.needsTextReconcile = false
-            context.coordinator.lastAppliedBulkEditId = 0
             context.coordinator.pendingDelegateSync = false
             textChangedInUI = true
         } else if metadataReset {
@@ -525,7 +524,6 @@ struct TesseraTextView: UIViewRepresentable {
         var syncedRevision: UInt64 = 0
         var syncedLoadGeneration: UInt64 = 0
         var syncedEolEpoch: UInt64 = 0
-        var lastAppliedBulkEditId: UInt64 = 0
         var undoInvalidationToken: UInt64 = 0
         var lastWrapLines: Bool = true
         var lastFontScaleStep: Int = 0
@@ -562,17 +560,26 @@ struct TesseraTextView: UIViewRepresentable {
             return true
         }
 
-        /// Reserves room for the banners floating over the top edge. The inset changes only while
-        /// the view is not being edited, so text under the caret never jumps; a view resting at
-        /// the top follows the inset so its first line stays visible.
+        /// Reserves room for the banners floating over the top edge. While the text is being edited
+        /// the room only grows, and the text moves only when the caret would be covered; it shrinks
+        /// once editing ends. A view resting at the top follows the inset, so its first line stays
+        /// visible.
         func applyTopOverlayInset(_ inset: CGFloat, to view: UITextView) {
             topOverlayInset = inset
-            guard abs(view.contentInset.top - inset) > 0.5, !view.isFirstResponder else { return }
+            let editing = view.isFirstResponder
+            guard abs(view.contentInset.top - inset) > 0.5,
+                  !editing || inset > view.contentInset.top else { return }
             let wasAtTop = view.contentOffset.y <= -view.adjustedContentInset.top + 0.5
             view.contentInset.top = inset
             view.verticalScrollIndicatorInsets.top = inset
-            if wasAtTop {
-                view.contentOffset.y = -view.adjustedContentInset.top
+            let top = -view.adjustedContentInset.top
+            if editing, let caret = view.selectedTextRange?.start {
+                let caretTop = view.caretRect(for: caret).minY
+                if caretTop.isFinite {
+                    view.contentOffset.y = max(top, min(view.contentOffset.y, caretTop + top))
+                }
+            } else if wasAtTop {
+                view.contentOffset.y = top
             }
         }
 
@@ -612,19 +619,23 @@ struct TesseraTextView: UIViewRepresentable {
             emitTelemetry(from: textView)
         }
 
+        /// Applies a bulk edit to the text it was made on. Its id is the revision it produced, so a
+        /// view that already shows it, or that is further behind, is left to
+        /// `reconcileTextIfNeeded`.
         @discardableResult
         func applyPendingBulkEditIfNeeded(
             on uiView: UITextView,
             bulkEdit: PendingBulkEdit?
         ) -> Bool {
             guard let bulkEdit,
-                  bulkEdit.id != lastAppliedBulkEditId,
+                  bulkEdit.id == parent.revision,
+                  bulkEdit.id == syncedRevision &+ 1,
+                  !needsTextReconcile,
                   bulkEdit.loadGeneration == syncedLoadGeneration,
                   bulkEdit.eolEpoch == syncedEolEpoch,
                   uiView.markedTextRange == nil else {
                 return false
             }
-            lastAppliedBulkEditId = bulkEdit.id
             let previousSelection = uiView.selectedRange
             let oldLength = (bulkEdit.oldFragment as NSString).length
             if bulkEdit.location >= 0 && bulkEdit.location + oldLength <= uiView.textStorage.length {
