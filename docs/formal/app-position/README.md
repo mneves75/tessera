@@ -49,7 +49,7 @@ Fullscreen returns its restore bounds and is right.
 ## Commands and results
 
 ```
-everystate -workers auto -json -config <cfg> AppPosition.tla      # everystate 0.4.12
+everystate -workers auto -json -config <cfg> AppPosition.tla      # everystate 0.4.13
 ```
 
 | cfg | Checks | Expected | Exit | generated / distinct | depth / trace |

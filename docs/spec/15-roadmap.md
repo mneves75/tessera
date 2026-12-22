@@ -26,7 +26,7 @@ each milestone.
 ## State (`1.0.0-beta.11`, 2026-12-16)
 
 All milestones M0–M9, macOS power tools, Agents Notes (macOS & Linux), TesseraIOS & AgentNotesIOS (`iPhone`/`iPad`),
-and sandboxed ACP agents ship on **Zed v1.32.0** and **Rust 1.100.0**.
+and sandboxed ACP agents ship on **Zed v1.33.0** and **Rust 1.100.0**.
 Beta 11 delivers [empirical performance, wire-bytes, zero-CLS, concurrency, and CI improvements](../specs/perf-hillclimb/beta-11.md) (`160` formal checks, `AgentNotesIOS` concurrent save livelock fix, SIMD backward plain search, conditional ETag cache, expanded property tests) over Beta 10.
 Beta 10 hardens `agentnotes_ios_core` with `safe_save` revision checks and `O_NOFOLLOW` confinement, fixes async concurrency and accessibility issues in `AgentNotesIOS` and `TesseraIOS`, and hardens build scripts.
 Beta 9 avoids relinking identical Swift inputs and restricts CI cache writes to main.

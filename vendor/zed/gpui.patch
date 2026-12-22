@@ -1,5 +1,5 @@
 diff --git a/src/app.rs b/src/app.rs
-index a0a9de7..169f772 100644
+index 838cc40..a0d10ee 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -960,6 +960,13 @@ enum PlatformOwnedDragState {
@@ -16,7 +16,7 @@ index a0a9de7..169f772 100644
  /// Contains the state of the full application, and passed as a reference to a variety of callbacks.
  /// Other [Context] derefs to this type.
  /// You need a reference to an `App` to access the state of a [Entity].
-@@ -2183,9 +2190,15 @@ impl App {
+@@ -2195,9 +2202,15 @@ impl App {
          self.platform.delete_credentials(url)
      }
  
@@ -34,7 +34,7 @@ index a0a9de7..169f772 100644
      }
  
      /// Registers the given URL scheme (e.g. `zed` for `zed://` urls) to be
-@@ -2300,9 +2313,12 @@ impl App {
+@@ -2312,9 +2325,12 @@ impl App {
          self.platform.reveal_path(path)
      }
  
@@ -50,7 +50,7 @@ index a0a9de7..169f772 100644
  
      /// Returns whether the user has configured scrollbars to auto-hide at the platform level.
 diff --git a/src/elements/img.rs b/src/elements/img.rs
-index 6cc5db8..32d0f75 100644
+index ebe2679..4124d3e 100644
 --- a/src/elements/img.rs
 +++ b/src/elements/img.rs
 @@ -1,9 +1,9 @@
@@ -64,9 +64,9 @@ index 6cc5db8..32d0f75 100644
 +    ObjectFit, Pixels, RenderImage, Resource, SharedString, SharedUri, StyleRefinement, Styled,
 +    Task, Window, decode_gif_image, decode_static_image, decode_webp_image, px,
  };
- use anyhow::Result;
+ use anyhow::{Result, anyhow};
  
-@@ -656,9 +656,15 @@ impl Asset for ImageAssetLoader {
+@@ -652,9 +652,15 @@ impl Asset for ImageAssetLoader {
  
              if let Ok(format) = image::guess_format(&bytes) {
                  let data = match format {
@@ -86,7 +86,7 @@ index 6cc5db8..32d0f75 100644
  
                  Ok(Arc::new(RenderImage::new(data)))
 diff --git a/src/platform.rs b/src/platform.rs
-index 956dc7d..0f289df 100644
+index 1e49f55..b819954 100644
 --- a/src/platform.rs
 +++ b/src/platform.rs
 @@ -38,12 +38,13 @@ pub(crate) type PlatformScreenCaptureFrame =
@@ -94,14 +94,14 @@ index 956dc7d..0f289df 100644
  use crate::{
      Action, AnyWindowHandle, App, AsyncWindowContext, BackgroundExecutor, Bounds, Corners,
 -    DEFAULT_WINDOW_SIZE, DevicePixels, DispatchEventResult, Edges, ExternalDragPayload, Font,
--    FontId, FontMetrics, FontRun, ForegroundExecutor, GlyphId, GpuSpecs, Hsla, ImageSource, Keymap,
--    LineLayout, MissingGlyphSink, Pixels, PlatformGestures, PlatformInput, Point, Priority,
+-    FontId, FontMetrics, FontRun, ForegroundExecutor, Global, GlyphId, GpuSpecs, Hsla, ImageSource,
+-    Keymap, LineLayout, MissingGlyphSink, Pixels, PlatformGestures, PlatformInput, Point, Priority,
 -    RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Scene, ShapedGlyph,
 -    ShapedRun, SharedString, Size, SvgRenderer, SystemWindowTab, Task, Window, WindowControlArea,
 -    hash, point, px, size,
 +    DEFAULT_WINDOW_SIZE, DevicePixels, DirectionalLineLayout, DispatchEventResult, Edges,
 +    ExternalDragPayload, FixedAdvance, Font, FontId, FontMetrics, FontRun, ForegroundExecutor,
-+    GlyphId, GpuSpecs, Hsla, ImageSource, Keymap, LineLayout, MissingGlyphSink, Pixels,
++    Global, GlyphId, GpuSpecs, Hsla, ImageSource, Keymap, LineLayout, MissingGlyphSink, Pixels,
 +    PlatformGestures, PlatformInput, Point, Priority, RenderGlyphParams, RenderImage,
 +    RenderImageParams, RenderSvgParams, Scene, ShapedGlyph, ShapedRun, SharedString, Size,
 +    SvgRenderer, SystemWindowTab, Task, TextDirection, Window, WindowControlArea, hash, point, px,
@@ -109,7 +109,7 @@ index 956dc7d..0f289df 100644
  };
  #[cfg(any(target_os = "linux", target_os = "freebsd"))]
  use anyhow::bail;
-@@ -1663,6 +1664,32 @@ pub trait PlatformTextSystem: Send + Sync {
+@@ -1699,6 +1700,32 @@ pub trait PlatformTextSystem: Send + Sync {
      ) -> Result<(Size<DevicePixels>, Vec<u8>)>;
      /// Layout a line of text with the given font runs.
      fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout;
@@ -142,7 +142,7 @@ index 956dc7d..0f289df 100644
      /// Returns the recommended text rendering mode for the given font and size.
      fn recommended_rendering_mode(&self, _font_id: FontId, _font_size: Pixels)
      -> TextRenderingMode;
-@@ -3507,19 +3534,45 @@ pub struct Image {
+@@ -3593,19 +3620,45 @@ pub struct Image {
      pub id: u64,
  }
  
@@ -189,7 +189,7 @@ index 956dc7d..0f289df 100644
      let orientation = decoder
          .orientation()
          .context("reading decoder's orientation")?;
-@@ -3535,9 +3588,11 @@ pub(crate) fn decode_static_image_from_decoder(
+@@ -3621,9 +3674,11 @@ pub(crate) fn decode_static_image_from_decoder(
  }
  
  fn decode_animated_frames<'a>(
@@ -202,7 +202,7 @@ index 956dc7d..0f289df 100644
      let mut frames = SmallVec::new();
  
      for frame in decoder.into_frames() {
-@@ -3549,6 +3604,10 @@ fn decode_animated_frames<'a>(
+@@ -3635,6 +3690,10 @@ fn decode_animated_frames<'a>(
                  }
                  frames.push(frame);
              }
@@ -213,7 +213,7 @@ index 956dc7d..0f289df 100644
              Err(err) => {
                  log::debug!("Skipping {format_name} frame due to decode error: {err}");
              }
-@@ -3562,19 +3621,35 @@ fn decode_animated_frames<'a>(
+@@ -3648,19 +3707,35 @@ fn decode_animated_frames<'a>(
      Ok(frames)
  }
  
@@ -255,7 +255,7 @@ index 956dc7d..0f289df 100644
      }
  }
  
-@@ -3640,20 +3715,23 @@ impl Image {
+@@ -3753,20 +3828,23 @@ impl Image {
  
      /// Convert the clipboard image to an `ImageData` object.
      pub fn to_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
@@ -287,7 +287,7 @@ index 956dc7d..0f289df 100644
          };
  
          Ok(Arc::new(RenderImage::new(frames)))
-@@ -3772,20 +3850,143 @@ mod image_tests {
+@@ -3885,20 +3963,143 @@ mod image_tests {
          }
      }
  
@@ -444,7 +444,7 @@ index 956dc7d..0f289df 100644
          let image = Image::from_bytes(ImageFormat::Webp, ANIMATED_WEBP.to_vec());
          let render_image = image.to_image_data(SvgRenderer::new(Arc::new(()))).unwrap();
 diff --git a/src/text_system.rs b/src/text_system.rs
-index 90eb72a..6ea3afd 100644
+index b42d762..44f7ffa 100644
 --- a/src/text_system.rs
 +++ b/src/text_system.rs
 @@ -1,9 +1,11 @@
@@ -513,7 +513,7 @@ index 90eb72a..6ea3afd 100644
      /// Returns the width of an `em`.
      ///
      /// Uses the width of the `m` character in the given font and size.
-@@ -641,6 +690,29 @@ pub struct WindowTextSystem {
+@@ -656,6 +705,29 @@ pub struct WindowTextSystem {
      text_system: Arc<TextSystem>,
  }
  
@@ -543,7 +543,7 @@ index 90eb72a..6ea3afd 100644
  impl WindowTextSystem {
      /// Create a new WindowTextSystem with the given TextSystem.
      pub fn new(text_system: Arc<TextSystem>) -> Self {
-@@ -688,38 +760,83 @@ impl WindowTextSystem {
+@@ -787,38 +859,83 @@ impl WindowTextSystem {
          font_size: Pixels,
          runs: &[TextRun],
          force_width: Option<Pixels>,
@@ -649,7 +649,7 @@ index 90eb72a..6ea3afd 100644
          }
      }
  
-@@ -873,20 +990,87 @@ impl WindowTextSystem {
+@@ -972,20 +1089,87 @@ impl WindowTextSystem {
          Text: AsRef<str>,
          SharedString: From<Text>,
      {
@@ -745,7 +745,7 @@ index 90eb72a..6ea3afd 100644
              let decoration_changed = if let Some(last_run) = last_run
                  && last_run.color == run.color
                  && last_run.underline == run.underline
-@@ -904,6 +1088,7 @@ impl WindowTextSystem {
+@@ -1003,6 +1187,7 @@ impl WindowTextSystem {
              if let Some(font_run) = font_runs.last_mut()
                  && font_id == font_run.font_id
                  && !decoration_changed
@@ -753,7 +753,7 @@ index 90eb72a..6ea3afd 100644
              {
                  font_run.len += run.len;
              } else {
-@@ -911,10 +1096,15 @@ impl WindowTextSystem {
+@@ -1010,10 +1195,15 @@ impl WindowTextSystem {
                      len: run.len,
                      font_id,
                  });
@@ -1008,7 +1008,7 @@ index 0000000..2b2e5e3
 +    }
 +}
 diff --git a/src/text_system/line.rs b/src/text_system/line.rs
-index ccf15c4..6437214 100644
+index 3215775..6d07541 100644
 --- a/src/text_system/line.rs
 +++ b/src/text_system/line.rs
 @@ -1,7 +1,8 @@
@@ -1155,6 +1155,15 @@ index ccf15c4..6437214 100644
          self
      }
  
+@@ -132,7 +225,7 @@ impl ShapedLine {
+         align: TextAlign,
+         align_width: Option<Pixels>,
+         window: &mut Window,
+-        _cx: &mut App,
++        cx: &mut App,
+         mut paint_underline: impl FnMut(
+             Range<usize>,
+             Point<Pixels>,
 @@ -141,9 +234,22 @@ impl ShapedLine {
              &mut Window,
          ),
@@ -1178,7 +1187,7 @@ index ccf15c4..6437214 100644
              line_height,
              align,
              align_width,
-@@ -168,9 +274,29 @@ impl ShapedLine {
+@@ -167,9 +273,29 @@ impl ShapedLine {
          if !has_background(&self.decoration_runs) {
              return Ok(());
          }
@@ -1208,7 +1217,7 @@ index ccf15c4..6437214 100644
              line_height,
              align,
              align_width,
-@@ -183,6 +309,97 @@ impl ShapedLine {
+@@ -181,6 +307,97 @@ impl ShapedLine {
          Ok(())
      }
  
@@ -1306,7 +1315,7 @@ index ccf15c4..6437214 100644
      /// Split this shaped line at a byte index, returning `(prefix, suffix)`.
      ///
      /// - `prefix` contains glyphs for bytes `[0, byte_index)` with original positions.
-@@ -193,6 +410,10 @@ impl ShapedLine {
+@@ -191,6 +408,10 @@ impl ShapedLine {
      ///   split into two with adjusted lengths.
      /// - `font_size`, `ascent`, and `descent` are copied to both halves.
      pub fn split_at(&self, byte_index: usize) -> (ShapedLine, ShapedLine) {
@@ -1317,7 +1326,7 @@ index ccf15c4..6437214 100644
          let (left_layout, right_layout) = self.layout.split_at(byte_index);
  
          // Partition decoration runs. A run straddling the boundary is split into two.
-@@ -246,12 +467,19 @@ impl ShapedLine {
+@@ -244,12 +465,19 @@ impl ShapedLine {
              layout: Arc::new(left_layout),
              text: left_text,
              decoration_runs: left_decorations,
@@ -1337,7 +1346,7 @@ index ccf15c4..6437214 100644
          };
  
          (left, right)
-@@ -372,6 +600,12 @@ impl<'a> ShapedLineCursor<'a> {
+@@ -370,6 +598,12 @@ impl<'a> ShapedLineCursor<'a> {
              }),
              text: SharedString::new(&self.line.text[previous_index..byte_index]),
              decoration_runs: decorations,
@@ -1350,7 +1359,7 @@ index ccf15c4..6437214 100644
          }
      }
  
-@@ -400,6 +634,7 @@ impl LineLayout {
+@@ -398,6 +632,7 @@ impl LineLayout {
          paint_line(
              origin,
              self,
@@ -1358,7 +1367,7 @@ index ccf15c4..6437214 100644
              line_height,
              align,
              align_width,
-@@ -432,6 +667,7 @@ impl LineLayout {
+@@ -429,6 +664,7 @@ impl LineLayout {
          paint_line_background(
              origin,
              self,
@@ -1366,7 +1375,7 @@ index ccf15c4..6437214 100644
              line_height,
              align,
              align_width,
-@@ -478,6 +714,7 @@ impl WrappedLine {
+@@ -474,6 +710,7 @@ impl WrappedLine {
          paint_line(
              origin,
              &self.layout.unwrapped_layout,
@@ -1374,7 +1383,7 @@ index ccf15c4..6437214 100644
              line_height,
              align,
              align_width,
-@@ -512,6 +749,7 @@ impl WrappedLine {
+@@ -507,6 +744,7 @@ impl WrappedLine {
          paint_line_background(
              origin,
              &self.layout.unwrapped_layout,
@@ -1382,7 +1391,7 @@ index ccf15c4..6437214 100644
              line_height,
              align,
              align_width,
-@@ -528,6 +766,7 @@ impl WrappedLine {
+@@ -522,6 +760,7 @@ impl WrappedLine {
  fn paint_line(
      origin: Point<Pixels>,
      layout: &LineLayout,
@@ -1390,7 +1399,7 @@ index ccf15c4..6437214 100644
      line_height: Pixels,
      align: TextAlign,
      align_width: Option<Pixels>,
-@@ -572,7 +811,8 @@ fn paint_line(
+@@ -565,7 +804,8 @@ fn paint_line(
          let mut max_glyph_size = size(px(0.), px(0.));
          let mut first_glyph_x = origin.x;
          for (run_ix, run) in layout.runs.iter().enumerate() {
@@ -1400,7 +1409,7 @@ index ccf15c4..6437214 100644
  
              for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
                  glyph_origin.x = anchor_x + (glyph.position.x - anchor_position);
-@@ -739,14 +979,14 @@ fn paint_line(
+@@ -732,14 +972,14 @@ fn paint_line(
                              glyph_origin + baseline_offset + vertical_offset,
                              run.font_id,
                              glyph.id,
@@ -1417,7 +1426,7 @@ index ccf15c4..6437214 100644
                              color,
                          )?;
                      }
-@@ -802,6 +1042,7 @@ fn has_background(decoration_runs: &[DecorationRun]) -> bool {
+@@ -795,6 +1035,7 @@ fn has_background(decoration_runs: &[DecorationRun]) -> bool {
  fn paint_line_background(
      origin: Point<Pixels>,
      layout: &LineLayout,
@@ -1425,7 +1434,7 @@ index ccf15c4..6437214 100644
      line_height: Pixels,
      align: TextAlign,
      align_width: Option<Pixels>,
-@@ -833,7 +1074,8 @@ fn paint_line_background(
+@@ -825,7 +1066,8 @@ fn paint_line_background(
          let mut anchor_position = px(0.);
          let mut max_glyph_size = size(px(0.), px(0.));
          for (run_ix, run) in layout.runs.iter().enumerate() {
@@ -1435,7 +1444,7 @@ index ccf15c4..6437214 100644
  
              for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
                  glyph_origin.x = anchor_x + (glyph.position.x - anchor_position);
-@@ -945,6 +1187,24 @@ fn paint_line_background(
+@@ -937,6 +1179,24 @@ fn paint_line_background(
      })
  }
  
@@ -1460,7 +1469,7 @@ index ccf15c4..6437214 100644
  fn aligned_origin_x(
      origin: Point<Pixels>,
      align_width: Pixels,
-@@ -1009,6 +1269,8 @@ mod tests {
+@@ -1001,6 +1261,8 @@ mod tests {
              }),
              text: SharedString::new(text),
              decoration_runs: SmallVec::from(decorations.to_vec()),
@@ -1469,7 +1478,7 @@ index ccf15c4..6437214 100644
          }
      }
  
-@@ -1291,6 +1553,7 @@ mod tests {
+@@ -1283,6 +1545,7 @@ mod tests {
                  paint_line(
                      origin,
                      &wrapped.unwrapped_layout,
@@ -1477,7 +1486,7 @@ index ccf15c4..6437214 100644
                      line_height,
                      TextAlign::Left,
                      Some(px(16.)),
-@@ -1437,6 +1700,8 @@ mod tests {
+@@ -1428,6 +1691,8 @@ mod tests {
              }),
              text: "abcdef".into(),
              decoration_runs: SmallVec::new(),
@@ -1486,7 +1495,7 @@ index ccf15c4..6437214 100644
          };
  
          // First split at byte 2 — mid-run in run A
-@@ -1727,6 +1992,8 @@ mod tests {
+@@ -1718,6 +1983,8 @@ mod tests {
              }),
              text: "a😀bcdef".into(),
              decoration_runs: SmallVec::new(),
@@ -1496,7 +1505,7 @@ index ccf15c4..6437214 100644
          let mut cursor = line.cursor();
          let first = cursor.take_until(5);
 diff --git a/src/text_system/line_layout.rs b/src/text_system/line_layout.rs
-index dba83ff..ab2226a 100644
+index 5f586d1..0d1e30b 100644
 --- a/src/text_system/line_layout.rs
 +++ b/src/text_system/line_layout.rs
 @@ -1,4 +1,7 @@
@@ -1508,7 +1517,7 @@ index dba83ff..ab2226a 100644
  use gpui_util::collections::{FxHashMap, FxHashSet};
  use itertools::Itertools;
  use smallvec::SmallVec;
-@@ -58,6 +61,51 @@ pub struct ShapedGlyph {
+@@ -246,6 +249,52 @@ pub struct ShapedGlyph {
  }
  
  impl LineLayout {
@@ -1517,7 +1526,8 @@ index dba83ff..ab2226a 100644
 +        let x = self.width;
 +        let index = self.len;
 +        self.runs.extend(suffix.runs.iter().cloned().map(|mut run| {
-+            for glyph in &mut run.glyphs {
++            // One shift for all: the glyphs keep their order.
++            for glyph in &mut run.glyphs.glyphs {
 +                glyph.position.x += x;
 +                glyph.index += index;
 +            }
@@ -1544,7 +1554,7 @@ index dba83ff..ab2226a 100644
 +    /// Give a separately shaped run of ASCII spaces the width of its source tab.
 +    pub fn with_tab_width(&self, width: Pixels) -> Self {
 +        let mut runs = self.runs.clone();
-+        for glyph in runs.iter_mut().flat_map(|run| &mut run.glyphs) {
++        for glyph in runs.iter_mut().flat_map(|run| &mut run.glyphs.glyphs) {
 +            glyph.position.x = width * (glyph.index as f32 / self.len as f32);
 +        }
 +        Self {
@@ -1560,7 +1570,7 @@ index dba83ff..ab2226a 100644
      /// The index for the character at the given x coordinate
      pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
          if x >= self.width {
-@@ -474,13 +522,32 @@ impl WrappedLineLayout {
+@@ -653,13 +702,32 @@ impl WrappedLineLayout {
      }
  }
  
@@ -1597,7 +1607,7 @@ index dba83ff..ab2226a 100644
      if unused.len() > cache.len() {
          std::mem::swap(cache, unused);
      }
-@@ -511,12 +578,18 @@ struct LineLayoutCacheState {
+@@ -690,12 +758,18 @@ struct LineLayoutCacheState {
  
  #[derive(Default)]
  struct FrameCache {
@@ -1617,7 +1627,7 @@ index dba83ff..ab2226a 100644
  #[derive(Clone, Default)]
  pub(crate) struct LineLayoutIndex {
      font_generation: usize,
-@@ -633,9 +706,11 @@ impl LineLayoutCache {
+@@ -812,9 +886,11 @@ impl LineLayoutCache {
              text: text.as_ref(),
              font_size,
              runs,
@@ -1629,7 +1639,7 @@ index dba83ff..ab2226a 100644
          } as &dyn AsCacheKeyRef;
  
          let state = self.state.borrow();
-@@ -676,9 +751,11 @@ impl LineLayoutCache {
+@@ -855,9 +931,11 @@ impl LineLayoutCache {
                  text,
                  font_size,
                  runs: SmallVec::from(runs),
@@ -1641,7 +1651,7 @@ index dba83ff..ab2226a 100644
              });
  
              let mut state = self.state.borrow_mut();
-@@ -699,6 +776,62 @@ impl LineLayoutCache {
+@@ -878,6 +956,62 @@ impl LineLayoutCache {
          runs: &[FontRun],
          force_width: Option<Pixels>,
      ) -> Arc<LineLayout>
@@ -1704,7 +1714,7 @@ index dba83ff..ab2226a 100644
      where
          Text: AsRef<str>,
          SharedString: From<Text>,
-@@ -708,14 +841,16 @@ impl LineLayoutCache {
+@@ -887,14 +1021,16 @@ impl LineLayoutCache {
              text: text.as_ref(),
              font_size,
              runs,
@@ -1722,7 +1732,7 @@ index dba83ff..ab2226a 100644
          }
          drop(state);
  
-@@ -727,29 +862,48 @@ impl LineLayoutCache {
+@@ -906,29 +1042,48 @@ impl LineLayoutCache {
          if let Some((key, layout)) = previous_frame.lines.remove_entry(key) {
              current_frame.lines.insert(key.clone(), layout.clone());
              current_frame.used_lines.push(key);
@@ -1780,7 +1790,7 @@ index dba83ff..ab2226a 100644
          }
      }
  
-@@ -818,9 +972,11 @@ struct CacheKey {
+@@ -997,9 +1152,11 @@ struct CacheKey {
      text: SharedString,
      font_size: Pixels,
      runs: SmallVec<[FontRun; 1]>,
@@ -1792,7 +1802,7 @@ index dba83ff..ab2226a 100644
  }
  
  #[derive(Copy, Clone, PartialEq, Eq, Hash)]
-@@ -828,9 +984,11 @@ struct CacheKeyRef<'a> {
+@@ -1007,9 +1164,11 @@ struct CacheKeyRef<'a> {
      text: &'a str,
      font_size: Pixels,
      runs: &'a [FontRun],
@@ -1804,7 +1814,7 @@ index dba83ff..ab2226a 100644
  }
  
  impl PartialEq for dyn AsCacheKeyRef + '_ {
-@@ -853,9 +1011,14 @@ impl AsCacheKeyRef for CacheKey {
+@@ -1032,9 +1191,14 @@ impl AsCacheKeyRef for CacheKey {
              text: &self.text,
              font_size: self.font_size,
              runs: self.runs.as_slice(),

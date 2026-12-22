@@ -5,7 +5,7 @@
 #                           release build, menu and shortcut tables, vendored Zed, sign args,
 #                           diff check
 #   ./init.sh --app         also ./build.sh (assembles Tessera.app under the build root; no install)
-#   ./init.sh --formal      also the TLA+ models in docs/formal (everystate 0.4.12, docs/formal/check.sh)
+#   ./init.sh --formal      also the TLA+ models in docs/formal (everystate 0.4.13, docs/formal/check.sh)
 #   ./init.sh --advisories  also cargo-audit on Cargo.lock, cached database only (tools/check-advisories.sh)
 #   ./init.sh --json PATH   writes the results to PATH instead of the default
 #   ./init.sh --print-plan  prints the commands it would run and runs nothing

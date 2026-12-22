@@ -15,11 +15,30 @@
 
 1. Read the new tag's `Cargo.toml` and `rust-toolchain.toml`: copy its `[patch.crates-io]` entries
    that are in Tessera's graph and its toolchain into Tessera's root files.
-2. Move every Zed line in `Cargo.toml` to the new tag in one change and run
-   `rustup run <toolchain> cargo update -p gpui` (any Zed crate updates the whole git source).
-3. Re-run ADR 0011's checks on the new build: `./init.sh`, a launch with `TESSERA_DATA_DIR`, the
+2. Move every Zed line in `Cargo.toml` to the new tag in one change, and every GPUI line to the
+   `zed-industries/gpui` revision in that tag's root manifest, never to GPUI's `main`: two copies
+   of a GPUI type do not unify. Then run `rustup run <toolchain> cargo update -p gpui -p editor`
+   (one crate of each repository updates its whole git source).
+3. Move the source pins in `tools/vendor_zed.py`, port each `vendor/zed/<crate>.patch`, and run
+   `python3 -I tools/vendor_zed.py --check`. Re-check the citations in `portability-ledger.csv`.
+4. Re-run ADR 0011's checks on the new build: `./init.sh`, a launch with `TESSERA_DATA_DIR`, the
    40-second socket sample, the save round trip, and the window close and quit prompts.
-4. Record the new numbers in ADR 0011 and the tag in `00-overview.md`.
+5. Record the new numbers in ADR 0011 and the tag in `00-overview.md`.
+
+### Beta 12 dependency decisions
+
+Zed is at [v1.33.0](https://github.com/zed-industries/zed/releases/tag/v1.33.0), commit
+`3b41dc26161f439597e42a189131869c46775d8c`. That release moved GPUI and its helper crates to
+`zed-industries/gpui`; the root manifest names revision `72729192efec27c9f1072f5fba3c272dc38ee2fa`,
+and so does Tessera's. `Cargo.lock` holds 104 crates from the first repository and 17 from the
+second, beside ten vendored ones.
+
+Every other crate is at the newest release its dependents accept. These holds were tested again:
+
+- `rust-embed*` stays at 8.11.0 and `yawc` at 0.4.3, for the reasons under beta 6.
+- `agent-client-protocol` moved to 5.7.0 with Zed's own constraint.
+- `blocking` stays on the fixed commit below: no newer version is published.
+- Rust stays at 1.100.0, Zed's toolchain.
 
 ### Beta 6 dependency decisions
 
@@ -52,15 +71,12 @@ one commit after 1.7.0. Remove the Cargo patch when a published version passes
 
 ## Standalone GPUI (`zed-industries/gpui`)
 
-- `zed-industries/gpui` (`v0.3.0`) cannot replace Zed's in-tree `crates/gpui` directly while
-  `editor`, `workspace`, `project`, and `ui` depend on Zed's workspace `gpui` types (`Entity`,
-  `Window`, `App`, `View` type-unification).
-- Upstream `zed-industries/gpui` branches audited at `1.0.0-beta.5`:
-  - `limit-decoded-image-size` (`gpui#291`): backported into `vendor/zed/gpui.patch` (`img.rs`,
-    `platform.rs`) for defense-in-depth against oversized still/GIF/animated WebP allocations.
-  - `gpui-scene-replay-fast-path`, `gpui-text-paint-line-hoist`,
-    `gpui-text-merge-runs-at-spaces`: tracked for future Zed tags or targeted Hillclimb
-    backports once `v1.33.0` lands.
+- Zed v1.33.0 takes GPUI from this repository, at a revision of 2026-12-09. Tessera follows that
+  revision; GPUI's `main` moves its API ahead of Zed's.
+- `limit-decoded-image-size` (`gpui#291`) is in `vendor/zed/gpui.patch` (`img.rs`, `platform.rs`)
+  against oversized still, GIF and animated WebP allocations.
+- Merged after that revision, so they arrive with a later Zed tag: `gpui#310` (`Scene::replay`
+  without redundant clones), `gpui#513`, `gpui#519`, `gpui#648` and `gpui#810`.
 
 ## Notepad++ `v8.9.9.1` & Nextpad++ `v1.1.4` Parity (`1.0.0-beta.5`)
 

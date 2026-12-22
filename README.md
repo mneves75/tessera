@@ -5,7 +5,7 @@ together with **Agents Notes**, a cross-platform (macOS & Linux) Markdown notes 
 same engine, and **TesseraIOS** & **AgentNotesIOS**, native SwiftUI companions for iOS/iPadOS.
 
 Tessera is a Rust app built on [Zed](https://github.com/zed-industries/zed)'s editor and workspace
-crates (**v1.32.0**), with Notepad++'s menu bar and behavior on top, and opt-in AI requests through
+crates (**v1.33.0**), with Notepad++'s menu bar and behavior on top, and opt-in AI requests through
 [pi](https://pi.dev) or sandboxed ACP agents. It reads and writes Notepad++'s settings, themes,
 user-defined languages, shortcuts, macros and sessions, and edits, searches and converts encodings
 as Notepad++ does.
@@ -126,7 +126,7 @@ a run snapshot ([ADR 0022](docs/adr/0022-acp-agents.md)).
 ## Licenses & Attributions
 
 Tessera and Agents Notes are licensed under [GPL-3.0-or-later](LICENSE). Notepad++ is © Don Ho and
-contributors (GPL-3). Zed is © Zed Industries; `Cargo.lock` lists 119 Zed crates from the `v1.32.0`
-tag plus 10 vendored patched copies under `vendor/zed/`, each GPL-3.0-or-later or Apache-2.0
+contributors (GPL-3). Zed is © Zed Industries; `Cargo.lock` lists 104 Zed crates from the `v1.33.0`
+tag and 17 GPUI crates from the revision it names, plus 10 vendored patched copies under `vendor/zed/`, each GPL-3.0-or-later or Apache-2.0
 (documented in [docs/spec/portability-ledger.csv](docs/spec/portability-ledger.csv)). `pi` is ©
 Earendil Works and runs as a separate program.

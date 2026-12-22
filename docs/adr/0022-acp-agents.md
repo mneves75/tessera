@@ -4,7 +4,7 @@ Status: accepted, 2026-11-28 (supersedes the "Zed's agent panel with ACP" Reject
 
 ## Decision
 
-Both Agents Notes (`crates/agentnotes`) and Tessera (`crates/tessera`) run external coding agents over the Agent Client Protocol (ACP) through Zed v1.31.0's lower ACP crates (`agent_servers`, `acp_thread`, `action_log`) wrapped under our own UI crate (`crates/agent_panel`) and snapshot engine (`crates/run_workspace`).
+Both Agents Notes (`crates/agentnotes`) and Tessera (`crates/tessera`) run external coding agents over the Agent Client Protocol (ACP) through Zed's lower ACP crates (`agent_servers`, `acp_thread`, `action_log`) wrapped under our own UI crate (`crates/agent_panel`) and snapshot engine (`crates/run_workspace`).
 
 - **No Zed cloud agent stack.** `agent_ui`, `agent` and `language_models` stay out of the dependency graph. Every cloud crate `agent_servers` references (`client`, `cloud_api_client`, `cloud_llm_client`, `language_model`) is one Tessera already links and keeps inert behind `BlockedHttpClient`.
 - **Two-layer containment (KTD6).**

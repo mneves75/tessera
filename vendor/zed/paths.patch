@@ -1,5 +1,5 @@
 diff --git a/src/paths.rs b/src/paths.rs
-index 9c16f1d..65ba577 100644
+index 9b6f52c..b90dc99 100644
 --- a/src/paths.rs
 +++ b/src/paths.rs
 @@ -118,104 +118,35 @@ pub fn set_custom_data_dir(dir: &str) -> &'static PathBuf {

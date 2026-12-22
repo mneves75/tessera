@@ -1,5 +1,5 @@
 diff --git a/src/buffer_store.rs b/src/buffer_store.rs
-index b8a5e27..9641719 100644
+index 5d9bafa..6338de5 100644
 --- a/src/buffer_store.rs
 +++ b/src/buffer_store.rs
 @@ -6,7 +6,11 @@ use crate::{
@@ -170,10 +170,10 @@ index b8a5e27..9641719 100644
                  };
  
 diff --git a/src/git_store.rs b/src/git_store.rs
-index 375037f..6281adf 100644
+index 4a0a1c2..f3bb9af 100644
 --- a/src/git_store.rs
 +++ b/src/git_store.rs
-@@ -103,6 +103,12 @@ use worktree::{
+@@ -104,6 +104,12 @@ use worktree::{
  };
  use zeroize::Zeroize;
  
@@ -186,7 +186,7 @@ index 375037f..6281adf 100644
  pub struct GitStore {
      state: GitStoreState,
      project: Option<WeakEntity<Project>>,
-@@ -2566,6 +2572,9 @@ impl GitStore {
+@@ -2616,6 +2622,9 @@ impl GitStore {
                  else {
                      return;
                  };
@@ -197,7 +197,7 @@ index 375037f..6281adf 100644
                  self.update_repositories_from_worktree(
                      *worktree_id,
 diff --git a/src/project.rs b/src/project.rs
-index d036d7c..b145a63 100644
+index aa5e760..61cb8c3 100644
 --- a/src/project.rs
 +++ b/src/project.rs
 @@ -56,7 +56,7 @@ pub use project_search::{Search, SearchResults};
@@ -209,7 +209,7 @@ index d036d7c..b145a63 100644
  use client::{
      Client, Collaborator, PendingEntitySubscription, ProjectId, TypedEnvelope, UserStore, proto,
  };
-@@ -3363,13 +3363,23 @@ impl Project {
+@@ -3375,13 +3375,23 @@ impl Project {
          &mut self,
          path: impl Into<ProjectPath>,
          cx: &mut App,
@@ -234,7 +234,7 @@ index d036d7c..b145a63 100644
          })
      }
  
-@@ -4131,7 +4141,22 @@ impl Project {
+@@ -4143,7 +4153,22 @@ impl Project {
          let buffer_id = buffer.read(cx).remote_id();
          match event {
              BufferEvent::ReloadNeeded => {

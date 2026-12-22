@@ -1,8 +1,8 @@
 diff --git a/src/project_panel.rs b/src/project_panel.rs
-index cc8b23d..b8c6c58 100644
+index 2956f6e..814304c 100644
 --- a/src/project_panel.rs
 +++ b/src/project_panel.rs
-@@ -66,11 +66,11 @@ use ui::{
+@@ -65,11 +65,11 @@ use ui::{
      ScrollAxes, ScrollableHandle, Scrollbars, StickyCandidate, Tooltip, WithScrollbar, prelude::*,
  };
  use util::{
@@ -16,7 +16,7 @@ index cc8b23d..b8c6c58 100644
  };
  use workspace::{
      DraggedSelection, OpenInTerminal, OpenMode, OpenOptions, OpenVisible, PreviewTabsSettings,
-@@ -88,10 +88,32 @@ use zed_actions::{
+@@ -87,10 +87,32 @@ use zed_actions::{
  
  use crate::{
      project_panel_settings::ProjectPanelScrollbarProxy,
@@ -50,7 +50,7 @@ index cc8b23d..b8c6c58 100644
  const NEW_ENTRY_ID: ProjectEntryId = ProjectEntryId::MAX;
  
  struct VisibleEntriesForWorktree {
-@@ -258,12 +280,16 @@ impl EditState {
+@@ -261,12 +283,16 @@ impl EditState {
  }
  
  #[derive(Clone, Debug)]
@@ -67,7 +67,7 @@ index cc8b23d..b8c6c58 100644
  enum EntryTransferOperation {
      Copy,
      Move,
-@@ -1156,16 +1182,7 @@ impl ProjectPanel {
+@@ -1162,16 +1188,7 @@ impl ProjectPanel {
              let is_remote = project.is_remote();
              let is_collab = project.is_via_collab();
              let is_local = project.is_local() || project.is_via_wsl_with_host_interop(cx);
@@ -85,14 +85,15 @@ index cc8b23d..b8c6c58 100644
              let should_show_compare = !is_dir && self.file_abs_paths_to_diff(cx).is_some();
  
              let (has_git_repo, has_history) = {
-@@ -1184,39 +1201,27 @@ impl ProjectPanel {
+@@ -1190,42 +1207,27 @@ impl ProjectPanel {
                  (has_git_repo, has_history)
              };
  
 -            let has_pasteable_content = self.has_pasteable_content(cx);
+-            let context_menu = ContextMenu::build(window, cx, |menu, window, cx| {
 +            let abs_path = worktree.absolutize(&entry.path);
 +            let extra = cx.try_global::<ExtraMenu>().map(|extra| extra.0.clone());
-             let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
++            let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
                  menu.context(self.focus_handle.clone()).map(|menu| {
                      if is_read_only {
 -                        menu.when(is_markdown, |menu| {
@@ -125,6 +126,9 @@ index cc8b23d..b8c6c58 100644
 +                        menu.when(is_local, |menu| {
                                  menu.action("Open in Default App", Box::new(OpenWithSystem))
                              })
+-                            .when(self.quick_look_entry(window, cx).is_some(), |menu| {
+-                                menu.action("Quick Look", Box::new(QuickLook))
+-                            })
 -                            .action("Open in Terminal", Box::new(OpenInTerminal))
 -                            .when(is_markdown, |menu| {
 -                                menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
@@ -138,7 +142,7 @@ index cc8b23d..b8c6c58 100644
                              .when(is_dir, |menu| {
                                  menu.separator()
                                      .action("Find in Folder…", Box::new(NewSearchInDirectory))
-@@ -1231,18 +1236,10 @@ impl ProjectPanel {
+@@ -1240,18 +1242,10 @@ impl ProjectPanel {
                                  menu.separator()
                                      .action("Compare Marked Files", Box::new(CompareMarkedFiles))
                              })
@@ -161,7 +165,7 @@ index cc8b23d..b8c6c58 100644
                              .when(is_remote, |menu| {
                                  menu.separator()
                                      .action("Download...", Box::new(DownloadFromRemote))
-@@ -1280,21 +1277,14 @@ impl ProjectPanel {
+@@ -1289,21 +1283,14 @@ impl ProjectPanel {
                                          )
                                      })
                              })
@@ -189,7 +193,7 @@ index cc8b23d..b8c6c58 100644
                                      .action("Remove from Project", Box::new(RemoveFromProject))
                              })
                              .when(is_dir && !is_root, |menu| {
-@@ -1310,6 +1300,11 @@ impl ProjectPanel {
+@@ -1319,6 +1306,11 @@ impl ProjectPanel {
                                      .action("Expand All", Box::new(ExpandAllEntries))
                                      .action("Collapse All", Box::new(CollapseAllEntries))
                              })
@@ -201,7 +205,7 @@ index cc8b23d..b8c6c58 100644
                      }
                  })
              });
-@@ -1350,6 +1345,32 @@ impl ProjectPanel {
+@@ -1359,6 +1351,32 @@ impl ProjectPanel {
          cx.notify();
      }
  
@@ -234,7 +238,7 @@ index cc8b23d..b8c6c58 100644
      fn open_context_menu(
          &mut self,
          _: &OpenContextMenu,
-@@ -2449,14 +2470,18 @@ impl ProjectPanel {
+@@ -2456,14 +2474,18 @@ impl ProjectPanel {
          });
      }
  
@@ -257,7 +261,7 @@ index cc8b23d..b8c6c58 100644
      fn add_entry(&mut self, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) {
          let Some((worktree_id, entry_id)) = self
              .selection
-@@ -2539,6 +2564,8 @@ impl ProjectPanel {
+@@ -2546,6 +2568,8 @@ impl ProjectPanel {
          cx.notify();
      }
  
@@ -266,7 +270,7 @@ index cc8b23d..b8c6c58 100644
      fn unflatten_entry_id(&self, leaf_entry_id: ProjectEntryId) -> ProjectEntryId {
          if let Some(ancestors) = self.state.ancestors.get(&leaf_entry_id) {
              ancestors
-@@ -2559,6 +2586,8 @@ impl ProjectPanel {
+@@ -2566,6 +2590,8 @@ impl ProjectPanel {
          self.undo_manager.redo().log_err();
      }
  
@@ -275,7 +279,7 @@ index cc8b23d..b8c6c58 100644
      fn rename_impl(
          &mut self,
          selection: Option<Range<usize>>,
-@@ -2624,8 +2653,9 @@ impl ProjectPanel {
+@@ -2631,8 +2657,9 @@ impl ProjectPanel {
          }
      }
  
@@ -287,7 +291,7 @@ index cc8b23d..b8c6c58 100644
      }
  
      fn trash(&mut self, action: &Trash, window: &mut Window, cx: &mut Context<Self>) {
-@@ -3585,24 +3615,18 @@ impl ProjectPanel {
+@@ -3592,24 +3619,18 @@ impl ProjectPanel {
          }
      }
  
@@ -320,7 +324,7 @@ index cc8b23d..b8c6c58 100644
      fn create_paste_path(
          &self,
          source: &SelectedEntry,
-@@ -3667,21 +3691,13 @@ impl ProjectPanel {
+@@ -3674,21 +3695,13 @@ impl ProjectPanel {
          Some((new_path.as_rel_path().into(), disambiguation_range))
      }
  
@@ -347,7 +351,7 @@ index cc8b23d..b8c6c58 100644
      fn paste_from_internal_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
          let Some(clipboard_entry) = self
              .clipboard
-@@ -3705,6 +3721,8 @@ impl ProjectPanel {
+@@ -3712,6 +3725,8 @@ impl ProjectPanel {
          }
      }
  
@@ -356,7 +360,7 @@ index cc8b23d..b8c6c58 100644
      fn transfer_entries(
          &mut self,
          entries: BTreeSet<SelectedEntry>,
-@@ -4010,13 +4028,9 @@ impl ProjectPanel {
+@@ -4015,13 +4030,9 @@ impl ProjectPanel {
          .detach();
      }
  
@@ -373,7 +377,7 @@ index cc8b23d..b8c6c58 100644
      }
  
      fn copy_path(
-@@ -4274,6 +4288,8 @@ impl ProjectPanel {
+@@ -4297,6 +4308,8 @@ impl ProjectPanel {
          }
      }
  
@@ -382,7 +386,7 @@ index cc8b23d..b8c6c58 100644
      fn move_worktree_root(
          &mut self,
          entry_to_move: ProjectEntryId,
-@@ -4297,6 +4313,8 @@ impl ProjectPanel {
+@@ -4320,6 +4333,8 @@ impl ProjectPanel {
          });
      }
  
@@ -391,7 +395,7 @@ index cc8b23d..b8c6c58 100644
      fn move_worktree_entry(
          &mut self,
          entry_to_move: ProjectEntryId,
-@@ -4458,6 +4476,66 @@ impl ProjectPanel {
+@@ -4481,6 +4496,66 @@ impl ProjectPanel {
          Some((worktree.read(cx), entry))
      }
  
@@ -458,7 +462,7 @@ index cc8b23d..b8c6c58 100644
      pub fn selected_entry_project_path(&self, cx: &App) -> Option<ProjectPath> {
          let (worktree, entry) = self.selected_sub_entry(cx)?;
          Some(ProjectPath {
-@@ -4495,6 +4573,8 @@ impl ProjectPanel {
+@@ -4518,6 +4593,8 @@ impl ProjectPanel {
          Some(worktree.absolutize(&root_entry.path))
      }
  
@@ -467,7 +471,7 @@ index cc8b23d..b8c6c58 100644
      fn write_entries_to_system_clipboard(&self, entries: &BTreeSet<SelectedEntry>, cx: &mut App) {
          let project = self.project.read(cx);
          let paths: Vec<String> = entries
-@@ -4517,6 +4597,8 @@ impl ProjectPanel {
+@@ -4540,6 +4617,8 @@ impl ProjectPanel {
          }
      }
  
@@ -476,7 +480,7 @@ index cc8b23d..b8c6c58 100644
      fn external_paths_from_system_clipboard(&self, cx: &App) -> Option<ExternalPaths> {
          let clipboard_item = cx.read_from_clipboard()?;
          for entry in clipboard_item.entries() {
-@@ -4529,6 +4611,8 @@ impl ProjectPanel {
+@@ -4552,6 +4631,8 @@ impl ProjectPanel {
          None
      }
  
@@ -485,7 +489,7 @@ index cc8b23d..b8c6c58 100644
      fn has_pasteable_content(&self, cx: &App) -> bool {
          if self
              .clipboard
-@@ -4635,6 +4719,7 @@ impl ProjectPanel {
+@@ -4661,6 +4742,7 @@ impl ProjectPanel {
              .collect();
          let hide_root = settings.hide_root && visible_worktrees.len() == 1;
          let hide_hidden = settings.hide_hidden;
@@ -493,7 +497,7 @@ index cc8b23d..b8c6c58 100644
  
          let visible_entries_task = cx.spawn_in(window, async move |this, cx| {
              let new_state = cx
-@@ -4674,6 +4759,16 @@ impl ProjectPanel {
+@@ -4700,6 +4782,16 @@ impl ProjectPanel {
                                  entry_iter.advance();
                                  continue;
                              }
@@ -510,7 +514,7 @@ index cc8b23d..b8c6c58 100644
                              if auto_collapse_dirs && entry.kind.is_dir() {
                                  auto_folded_ancestors.push(entry.id);
                                  if !new_state.is_unfolded(&entry.id)
-@@ -5034,129 +5129,9 @@ impl ProjectPanel {
+@@ -5070,129 +5162,9 @@ impl ProjectPanel {
          });
      }
  
@@ -643,7 +647,7 @@ index cc8b23d..b8c6c58 100644
      }
  
      fn refresh_drag_cursor_style(
-@@ -5242,289 +5217,9 @@ impl ProjectPanel {
+@@ -5278,289 +5250,9 @@ impl ProjectPanel {
          Self::file_drag_paths_for_selections(&self.project, entries, cx)
      }
  
@@ -936,7 +940,7 @@ index cc8b23d..b8c6c58 100644
      }
  
      fn index_for_entry(
-@@ -7959,6 +7654,8 @@ impl Render for ProjectPanel {
+@@ -8011,6 +7703,8 @@ impl Render for ProjectPanel {
                          .child(
                              div()
                                  .id("project-panel-blank-area")
@@ -945,7 +949,7 @@ index cc8b23d..b8c6c58 100644
                                  .block_mouse_except_scroll()
                                  // `block_mouse_except_scroll` prevents the dock's own
                                  // focus-follows-mouse hover handler from seeing this area,
-@@ -8076,6 +7773,18 @@ impl Render for ProjectPanel {
+@@ -8128,6 +7822,18 @@ impl Render for ProjectPanel {
                                  .on_mouse_down(
                                      MouseButton::Right,
                                      cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -964,7 +968,7 @@ index cc8b23d..b8c6c58 100644
                                          // When deploying the context menu anywhere below the last project entry,
                                          // act as if the user clicked the root of the last worktree.
                                          if let Some(entry_id) = this.state.last_worktree_root_id {
-@@ -8365,6 +8074,8 @@ impl ClipboardEntry {
+@@ -8417,6 +8123,8 @@ impl ClipboardEntry {
          }
      }
  
@@ -973,7 +977,7 @@ index cc8b23d..b8c6c58 100644
      fn into_copy_entry(self) -> Self {
          match self {
              ClipboardEntry::Copied(_) => self,
-@@ -8426,6 +8137,8 @@ fn git_status_indicator(git_status: GitSummary) -> Option<(&'static str, Color)>
+@@ -8478,6 +8186,8 @@ fn git_status_indicator(git_status: GitSummary) -> Option<(&'static str, Color)>
      None
  }
  
