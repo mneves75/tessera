@@ -336,7 +336,8 @@ fn a_failed_npm_run_names_npms_error_code() {
         "x".repeat(700)
     );
     fs::write(&npm.npm, script).expect("npm");
-    let run = npm.run(&root.join("installs/a/1.2.3"), &["install"]);
+    let folder = root.join("installs/a/1.2.3");
+    let run = npm.run(&folder, &["install"]);
     let error = futures::executor::block_on(run).expect_err("npm fails");
     assert!(format!("{error:#}").contains("ETARGET"), "{error:#}");
 }

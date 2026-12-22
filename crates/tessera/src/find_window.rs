@@ -184,6 +184,8 @@ pub(crate) struct FindDialog {
     /// The workspace window the dialog acts on.
     owner: Option<AnyWindowHandle>,
     pub(crate) window: Option<WindowHandle<FindWindow>>,
+    /// The window on its way: GPUI opens it in a task, and a second command must not open another.
+    opening: Option<gpui::Task<()>>,
     /// Active Find in Files / Replace in Files session state.
     pub(crate) session: FilesSession,
     next_search_gen: u64,
@@ -245,6 +247,7 @@ fn dialog_or_create(cx: &mut App) -> Entity<FindDialog> {
         status: None,
         owner: None,
         window: None,
+        opening: None,
         session: FilesSession::Idle,
         next_search_gen: 0,
     });
@@ -472,7 +475,11 @@ fn opening_frame(state: &FindDialog, cx: &App) -> Bounds<gpui::Pixels> {
 
 /// Shows the window, opening it when it is not, with Find what's text selected and focused.
 fn show(state: &Entity<FindDialog>, cx: &mut App) {
-    if !state.read(cx).is_open(cx) {
+    if let Some(window) = state.read(cx).window
+        && state.read(cx).is_open(cx)
+    {
+        fill_and_focus(window, cx);
+    } else if state.read(cx).opening.is_none() {
         let options = WindowOptions {
             kind: WindowKind::Floating,
             titlebar: Some(TitlebarOptions {
@@ -482,20 +489,30 @@ fn show(state: &Entity<FindDialog>, cx: &mut App) {
             window_bounds: Some(WindowBounds::Windowed(opening_frame(state.read(cx), cx))),
             ..Default::default()
         };
-        let state = state.clone();
-        let window = cx
-            .open_window(options, |window, cx| {
-                cx.new(|cx| FindWindow::new(state.clone(), window, cx))
-            })
-            .log_err();
-        state.update(cx, |state, _| {
-            state.window = window;
-            state.status = None;
+        let shown = state.clone();
+        let window = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| FindWindow::new(shown, window, cx))
         });
+        let shown = state.clone();
+        let opening = cx.spawn(async move |cx| {
+            let window = window.await.log_err();
+            cx.update(|cx| {
+                shown.update(cx, |state, _| {
+                    state.window = window;
+                    state.status = None;
+                    state.opening = None;
+                });
+                if let Some(window) = window {
+                    fill_and_focus(window, cx);
+                }
+            });
+        });
+        state.update(cx, |state, _| state.opening = Some(opening));
     }
-    let Some(window) = state.read(cx).window else {
-        return;
-    };
+}
+
+/// Fills the window's fields from the dialog's state, selects Find what and brings it to the front.
+fn fill_and_focus(window: WindowHandle<FindWindow>, cx: &mut App) {
     window
         .update(cx, |find, window, cx| {
             let text = find.state.read(cx).text.clone();
@@ -2635,6 +2652,24 @@ pub(crate) mod tests {
         send(window, command("IDM_SEARCH_FINDNEXT"), cx);
         assert_eq!(selection(&editor, cx), 4..5);
         assert_eq!(status(cx), None, "not shown while the dialog is closed");
+    }
+
+    /// Find pressed again before its window is there opens one window, not two.
+    #[gpui::test]
+    async fn two_finds_at_once_open_one_window(cx: &mut TestAppContext) {
+        let (window, _editor, _folder) = setup(b"bar\n", cx).await;
+        window
+            .update(cx, |_, window, cx| {
+                super::open(None, Tab::Find, window, cx);
+                super::open(None, Tab::Replace, window, cx);
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let find = find_window(cx);
+        let open = cx.update(|cx| cx.windows());
+        assert_eq!(open.len(), 2, "the workspace and one Find window");
+        assert!(open.contains(&find.into()));
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(find.into()));
     }
 
     /// MAC-04: the shortcut and searches publish the user's raw query. Pasting into the
