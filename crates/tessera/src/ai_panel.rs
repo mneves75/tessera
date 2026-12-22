@@ -129,7 +129,7 @@ enum Request {
         stopping: Option<Task<()>>,
     },
     /// An ACP agent has it.
-    Acp(AcpSession),
+    Acp(Box<AcpSession>),
 }
 
 /// One prompt's run. Dropping it kills the agent and frees its home for the next run.
@@ -907,13 +907,13 @@ impl AiPanel {
                 });
             }
         });
-        self.request = Request::Acp(AcpSession {
+        self.request = Request::Acp(Box::new(AcpSession {
             run,
             permission,
             files,
             _events: events,
             _prompt: prompt,
-        });
+        }));
         self.status = Some(format!("{} running…", self.backend.label()));
         cx.notify();
     }

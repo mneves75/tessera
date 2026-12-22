@@ -2660,8 +2660,8 @@ pub(crate) mod tests {
         let (window, _editor, _folder) = setup(b"bar\n", cx).await;
         window
             .update(cx, |_, window, cx| {
-                super::open(None, Tab::Find, window, cx);
-                super::open(None, Tab::Replace, window, cx);
+                super::open(None, super::Tab::Find, window, cx);
+                super::open(None, super::Tab::Replace, window, cx);
             })
             .expect("window");
         cx.run_until_parked();
