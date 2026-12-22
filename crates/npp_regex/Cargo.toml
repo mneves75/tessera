@@ -15,4 +15,6 @@ workspace = true
 cc = "1.4.3"
 
 [dev-dependencies]
+hex.workspace = true
+sha2.workspace = true
 proptest.workspace = true

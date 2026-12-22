@@ -5738,7 +5738,9 @@ name = "lexilla"
 version = "1.0.0-beta.11"
 dependencies = [
  "cc",
+ "hex",
  "libc",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -7139,7 +7141,9 @@ name = "npp_regex"
 version = "1.0.0-beta.11"
 dependencies = [
  "cc",
+ "hex",
  "proptest",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -12367,6 +12371,8 @@ name = "uchardet"
 version = "1.0.0-beta.11"
 dependencies = [
  "cc",
+ "hex",
+ "sha2 0.11.3",
 ]
 
 [[package]]

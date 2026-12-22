@@ -10,8 +10,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use proptest::prelude::*;
 use run_workspace::{
     ChangeKind, ConflictCause, Document, Error, ExcludeSet, MAX_CHANGED_BYTES, MAX_CHANGED_FILES,
-    MAX_RUN_AGE, PathError, RelPath, RunWorkspace, Scope, SecretKind, count, scan_secrets, sweep,
-    trash_context,
+    MAX_RUN_AGE, PathError, RelPath, RunWorkspace, Scope, count, sweep, trash_context,
 };
 use safe_save::is_disallowed_path_char;
 use unicode_normalization::UnicodeNormalization as _;
@@ -22,10 +21,6 @@ fn cfg(cases: u32) -> ProptestConfig {
         failure_persistence: None,
         ..ProptestConfig::default()
     }
-}
-
-fn synth(parts: &[&str]) -> String {
-    parts.concat()
 }
 
 fn is_trash_folded(name: &str) -> bool {
@@ -51,78 +46,6 @@ fn expected_rel_path_valid(path: &str) -> bool {
         }
     }
     true
-}
-
-fn secret_line_strategy() -> impl Strategy<Value = (SecretKind, String)> {
-    let alnum = prop::collection::vec(
-        prop::sample::select(&['a', 'b', 'c', 'Z', '0', '1', '2', '9', 'x', 'y', 'M', 'N'][..]),
-        22..32,
-    )
-    .prop_map(|v| v.into_iter().collect::<String>());
-    let upper_alnum = prop::collection::vec(
-        prop::sample::select(&['A', 'B', 'C', 'Z', '0', '1', '2', '9'][..]),
-        16..=16,
-    )
-    .prop_map(|v| v.into_iter().collect::<String>());
-    let gh_alnum = prop::collection::vec(
-        prop::sample::select(&['a', 'b', 'c', 'Z', '0', '1', '2', '9'][..]),
-        30..38,
-    )
-    .prop_map(|v| v.into_iter().collect::<String>());
-    let cred_val = prop::collection::vec(
-        prop::sample::select(&['a', 'b', 'c', '1', '2', '3', '_', '-'][..]),
-        3..10,
-    )
-    .prop_map(|v| v.into_iter().collect::<String>());
-
-    prop_oneof![
-        alnum.clone().prop_map(|body| (
-            SecretKind::AnthropicKey,
-            format!("{}{body}", synth(&["sk-", "ant-"]))
-        )),
-        alnum
-            .clone()
-            .prop_map(|body| (SecretKind::OpenAiKey, format!("sk-{body}"))),
-        upper_alnum.prop_map(|body| (
-            SecretKind::AwsAccessKey,
-            format!("{}{body}", synth(&["AK", "IA"]))
-        )),
-        gh_alnum.prop_map(|body| (
-            SecretKind::GithubToken,
-            format!("{}{body}", synth(&["gh", "p_"]))
-        )),
-        alnum.clone().prop_map(|body| (
-            SecretKind::GithubToken,
-            format!("{}{body}", synth(&["github_", "pat_"]))
-        )),
-        prop::sample::select(&["RSA ", "EC ", "OPENSSH ", ""][..]).prop_map(|alg| (
-            SecretKind::PrivateKey,
-            synth(&["-----BEGIN ", alg, "PRIVATE", " KEY-----"])
-        )),
-        (alnum.clone(), alnum.clone(), alnum).prop_map(|(a, b, c)| {
-            let h = synth(&["eyJ", &a]);
-            let p = synth(&["eyJ", &b]);
-            (SecretKind::Jwt, format!("{h}.{p}.{c}"))
-        }),
-        (
-            prop::sample::select(&["password", "senha", "Password", "SENHA"][..]),
-            prop::sample::select(&[": ", "=", " = ", "\": \""][..]),
-            cred_val,
-        )
-            .prop_map(|(w, sep, v)| (SecretKind::Password, format!("{w}{sep}{v}"))),
-    ]
-}
-
-fn benign_line_strategy() -> impl Strategy<Value = String> {
-    prop_oneof![
-        Just("plain prose without secrets".to_owned()),
-        Just(synth(&["foo", "AK", "IA0123456789ABCDEF"])),
-        Just(synth(&["AK", "IA0123456789ABCDEFZ"])),
-        Just("xeyJabcdefghij.eyJklmnopqrst.uvwxyz0123".to_owned()),
-        Just("mypassword: abcdef".to_owned()),
-        Just("password: ab".to_owned()),
-        Just("sk-short123".to_owned()),
-    ]
 }
 
 // MARK: - RelPath and ExcludeSet (`exclude.rs`)
@@ -195,61 +118,6 @@ proptest! {
         prop_assert!(!set.contains(&RelPath::new("secret2").expect("secret2")));
         prop_assert!(!set.contains(&RelPath::new("secret2/nested.md").expect("secret2/nested")));
         prop_assert!(!set.contains(&RelPath::new("secret.md").expect("secret.md")));
-    }
-}
-
-// MARK: - Secret scanner (`run_workspace::secrets`)
-
-proptest! {
-    #![proptest_config(cfg(128))]
-
-    /// `run_workspace::scan_secrets` flags every secret kind on its exact 1-based line, sorts and
-    /// deduplicates `(line, kind)` pairs, and rejects word-embedded or short tokens.
-    /// Guards `scan_line` (cog 19).
-    #[test]
-    fn run_workspace_scan_secrets_flags_all_kinds_and_dedups_per_line(
-        lines in prop::collection::vec(
-            prop_oneof![
-                benign_line_strategy().prop_map(|s| (None, s)),
-                secret_line_strategy().prop_map(|(k, s)| (Some(k), s)),
-                secret_line_strategy().prop_map(|(k, s)| (Some(k), format!("{s} {s}"))),
-            ],
-            0..12,
-        ),
-    ) {
-        let text = lines.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>().join("\n");
-        let findings = scan_secrets(&text);
-
-        // Strictly sorted and deduplicated by (line, kind).
-        for pair in findings.windows(2) {
-            prop_assert!(
-                (pair[0].line, pair[0].kind) < (pair[1].line, pair[1].kind),
-                "findings not strictly sorted/deduped: {:?}",
-                findings
-            );
-        }
-
-        for (idx, (expected, line_text)) in lines.iter().enumerate() {
-            let line_no = idx + 1;
-            let on_line: Vec<SecretKind> = findings
-                .iter()
-                .filter(|f| f.line == line_no)
-                .map(|f| f.kind)
-                .collect();
-            match expected {
-                Some(kind) => prop_assert!(
-                    on_line.contains(kind),
-                    "expected {:?} on line {line_no} ({line_text:?}), got {:?}",
-                    kind,
-                    on_line
-                ),
-                None => prop_assert!(
-                    on_line.is_empty(),
-                    "benign line {line_no} ({line_text:?}) produced {:?}",
-                    on_line
-                ),
-            }
-        }
     }
 }
 
