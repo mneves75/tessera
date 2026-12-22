@@ -35,7 +35,7 @@ in this file's history. `libsqlite3-sys` stays at 0.30.1 because Zed's root mani
 
 | Advisory | Crate | Why it is here | Verdict | Evidence |
 |---|---|---|---|---|
-| RUSTSEC-2026-0459 (SQLite returns uninitialized page-cache memory for a crafted database and `-wal` pair) | libsqlite3-sys 0.30.1 | `sqlez` → `db`, `workspace` → `tessera`: Zed's state database | out of scope (O1) | The only database Tessera opens is Zed's own, in `paths::database_dir()` = `<data>/db` (`.scratch/upstream/zed/crates/paths/src/paths.rs:258-261`). `<data>` is `~/Library/Application Support/Tessera/zed` (`crates/tessera/src/main.rs`, `folders`), inside the user's 0700 `~/Library`. Planting a crafted database and `-wal` there takes a process of the same user (O1); another local user (T3) cannot write there, and no file the user opens (T1) is opened as a database. |
+| RUSTSEC-2026-0459 (SQLite returns uninitialized page-cache memory for a crafted database and `-wal` pair) | libsqlite3-sys 0.30.1 | `sqlez` → `db`, `workspace` → `tessera`: Zed's state database | out of scope (O1) | The only database Tessera opens is Zed's own, in `paths::database_dir()` = `<data>/db` (`.scratch/upstream/zed/crates/paths/src/paths.rs:258-261`). `<data>` is `~/Library/Application Support/Tessera/zed` (`crates/tessera/src/main.rs`, `folders`), inside the user's 0700 `~/Library`. Planting a crafted database and `-wal` there takes a process of the same user (O1); another local user (T3) cannot write there, and no file the user opens (T1) is opened as a database. Agents Notes opens the same database in its own data folder (`crates/agentnotes/src/main.rs`), under the same conditions. |
 
 ## Unsound
 

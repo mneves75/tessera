@@ -246,6 +246,10 @@ struct MarkdownPreviewView: View {
         }
         .contentMargins(.top, topOverlayInset, for: .scrollContent)
         .background(AgentNotesTheme.canvas)
+        // A note can come from anyone: its links open only web addresses, as on the Mac.
+        .environment(\.openURL, OpenURLAction { url in
+            ["http", "https"].contains(url.scheme?.lowercased()) ? .systemAction : .discarded
+        })
         .task(id: text) {
             if hasStarted {
                 // Beside the editor the text changes on every keystroke: parse after a pause.

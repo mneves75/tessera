@@ -14,7 +14,7 @@ Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versionin
   under your finger. Touch targets are at least 44 points, and the notes inspector shows its title
   and close button on iPhone. The Markdown preview keeps paragraphs, headings and lists apart.
 - **Agents Notes for iOS:** saving keeps a byte order mark, and a new title that would break the
-  links to a note is refused.
+  links to a note is refused. A link in the Markdown preview opens only if it is a web address.
 - A `TRASH` folder in any letter case is the Trash, not a folder of notes.
 - A `]]` after many unclosed `[[` no longer makes a note slow to scan: 64 KiB took 288 ms and now takes
   0.27 ms.
