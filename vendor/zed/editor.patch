@@ -11,10 +11,10 @@ index 90604ae..09e9469 100644
              visible_rows: self.visible_line_count(),
              vertical_scroll_margin: self.scroll_manager.vertical_scroll_margin,
 diff --git a/src/display_map.rs b/src/display_map.rs
-index fd54ba0..667311d 100644
+index fd54ba0..44f2626 100644
 --- a/src/display_map.rs
 +++ b/src/display_map.rs
-@@ -88,15 +88,18 @@ pub use crease_map::*;
+@@ -88,14 +88,18 @@ pub use crease_map::*;
  pub use fold_map::{
      ChunkRenderer, ChunkRendererContext, ChunkRendererId, Fold, FoldId, FoldPlaceholder, FoldPoint,
  };
@@ -31,13 +31,12 @@ index fd54ba0..667311d 100644
  use collections::{HashMap, HashSet, IndexSet};
  use gpui::{
 -    App, Context, Entity, EntityId, Font, HighlightStyle, Hsla, LineLayout, Pixels, UnderlineStyle,
--    WeakEntity,
 +    App, CaretEdge, Context, DirectionalLineLayout, Entity, EntityId, FixedAdvance, Font,
-+    HighlightStyle, Hsla, LineLayout, Pixels, TextRun, TextStyle, UnderlineStyle, WeakEntity,
++    HighlightStyle, Hsla, LineLayout, Pixels, ShapedGlyph, TextRun, TextStyle, UnderlineStyle,
+     WeakEntity,
  };
  use language::{
-     LanguageAwareStyling, Point, Subscription as BufferSubscription,
-@@ -185,11 +188,42 @@ pub enum HighlightKey {
+@@ -185,11 +189,42 @@ pub enum HighlightKey {
      VimExchange,
  }
  
@@ -80,7 +79,7 @@ index fd54ba0..667311d 100644
  type SemanticTokensHighlights =
      Arc<HashMap<BufferId, (Arc<[SemanticTokenHighlight]>, Arc<HighlightStyleInterner>)>>;
  type InlayHighlights = TreeMap<HighlightKey, TreeMap<InlayId, (HighlightStyle, InlayHighlight)>>;
-@@ -223,6 +257,7 @@ pub struct DisplayMap {
+@@ -223,6 +258,7 @@ pub struct DisplayMap {
      block_map: BlockMap,
      /// Regions of text that should be highlighted.
      text_highlights: TextHighlights,
@@ -88,7 +87,7 @@ index fd54ba0..667311d 100644
      /// Regions of inlays that should be highlighted.
      inlay_highlights: InlayHighlights,
      /// The semantic tokens from the language server.
-@@ -232,6 +267,7 @@ pub struct DisplayMap {
+@@ -232,6 +268,7 @@ pub struct DisplayMap {
      pub(crate) fold_placeholder: FoldPlaceholder,
      pub clip_at_line_ends: bool,
      pub(crate) masked: bool,
@@ -96,7 +95,7 @@ index fd54ba0..667311d 100644
      pub(crate) diagnostics_max_severity: DiagnosticSeverity,
      pub(crate) companion: Option<(WeakEntity<DisplayMap>, Entity<Companion>)>,
      lsp_folding_crease_ids: HashMap<BufferId, Vec<CreaseId>>,
-@@ -400,10 +436,12 @@ impl DisplayMap {
+@@ -400,10 +437,12 @@ impl DisplayMap {
              fold_placeholder,
              diagnostics_max_severity,
              text_highlights: Default::default(),
@@ -109,7 +108,7 @@ index fd54ba0..667311d 100644
              companion: None,
              lsp_folding_crease_ids: HashMap::default(),
          }
-@@ -596,6 +634,7 @@ impl DisplayMap {
+@@ -596,6 +635,7 @@ impl DisplayMap {
      #[instrument(skip_all)]
      pub fn snapshot(&mut self, cx: &mut Context<Self>) -> DisplaySnapshot {
          let (self_wrap_snapshot, self_wrap_edits) = self.sync_through_wrap(cx);
@@ -117,7 +116,7 @@ index fd54ba0..667311d 100644
          let companion_wrap_data = self.companion.as_ref().and_then(|(companion_dm, _)| {
              companion_dm
                  .update(cx, |dm, cx| dm.sync_through_wrap(cx))
-@@ -649,11 +688,13 @@ impl DisplayMap {
+@@ -649,11 +689,13 @@ impl DisplayMap {
              block_snapshot,
              diagnostics_max_severity: self.diagnostics_max_severity,
              crease_snapshot: self.crease_map.snapshot(),
@@ -132,7 +131,7 @@ index fd54ba0..667311d 100644
              use_lsp_folding_ranges: !self.lsp_folding_crease_ids.is_empty(),
              fold_placeholder: self.fold_placeholder.clone(),
          }
-@@ -661,6 +702,7 @@ impl DisplayMap {
+@@ -661,6 +703,7 @@ impl DisplayMap {
  
      fn snapshot_simple(&mut self, cx: &mut Context<Self>) -> DisplaySnapshot {
          let (wrap_snapshot, wrap_edits) = self.sync_through_wrap(cx);
@@ -140,7 +139,7 @@ index fd54ba0..667311d 100644
  
          let block_snapshot = self
              .block_map
-@@ -673,16 +715,37 @@ impl DisplayMap {
+@@ -673,16 +716,37 @@ impl DisplayMap {
              block_snapshot,
              diagnostics_max_severity: self.diagnostics_max_severity,
              crease_snapshot: self.crease_map.snapshot(),
@@ -179,7 +178,7 @@ index fd54ba0..667311d 100644
      pub fn crease_snapshot(&self) -> CreaseSnapshot {
          self.crease_map.snapshot()
      }
-@@ -1132,6 +1195,9 @@ impl DisplayMap {
+@@ -1132,6 +1196,9 @@ impl DisplayMap {
          merge: bool,
          cx: &App,
      ) {
@@ -189,7 +188,7 @@ index fd54ba0..667311d 100644
          let multi_buffer_snapshot = self.buffer.read(cx).snapshot(cx);
          match Arc::make_mut(&mut self.text_highlights).entry(key) {
              Entry::Occupied(mut slot) => match Arc::get_mut(slot.get_mut()) {
-@@ -1161,6 +1227,59 @@ impl DisplayMap {
+@@ -1161,6 +1228,59 @@ impl DisplayMap {
          }
      }
  
@@ -249,7 +248,7 @@ index fd54ba0..667311d 100644
      #[instrument(skip_all)]
      pub(crate) fn highlight_inlays(
          &mut self,
-@@ -1182,15 +1301,40 @@ impl DisplayMap {
+@@ -1182,15 +1302,40 @@ impl DisplayMap {
      }
  
      #[instrument(skip_all)]
@@ -296,7 +295,7 @@ index fd54ba0..667311d 100644
      }
  
      pub fn all_semantic_token_highlights(
-@@ -1205,6 +1349,9 @@ impl DisplayMap {
+@@ -1205,6 +1350,9 @@ impl DisplayMap {
      }
  
      pub fn clear_highlights(&mut self, key: HighlightKey) -> bool {
@@ -306,7 +305,7 @@ index fd54ba0..667311d 100644
          let mut cleared = Arc::make_mut(&mut self.text_highlights)
              .remove(&key)
              .is_some();
-@@ -1219,6 +1366,10 @@ impl DisplayMap {
+@@ -1219,6 +1367,10 @@ impl DisplayMap {
              cleared |= b;
              b
          });
@@ -317,7 +316,7 @@ index fd54ba0..667311d 100644
          self.inlay_highlights.retain(|k, _| {
              let b = !f(k);
              cleared |= b;
-@@ -1377,6 +1528,7 @@ impl DisplayMap {
+@@ -1377,6 +1529,7 @@ impl DisplayMap {
  #[derive(Debug, Default)]
  pub(crate) struct Highlights<'a> {
      pub text_highlights: Option<&'a TextHighlights>,
@@ -325,7 +324,7 @@ index fd54ba0..667311d 100644
      pub inlay_highlights: Option<&'a InlayHighlights>,
      pub semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
      pub styles: HighlightStyles,
-@@ -1403,13 +1555,86 @@ pub enum ChunkReplacement {
+@@ -1403,13 +1556,86 @@ pub enum ChunkReplacement {
  pub struct HighlightedChunk<'a> {
      pub text: &'a str,
      pub style: Option<HighlightStyle>,
@@ -412,7 +411,7 @@ index fd54ba0..667311d 100644
      #[instrument(skip_all)]
      fn highlight_invisibles(
          self,
-@@ -1417,8 +1642,11 @@ impl<'a> HighlightedChunk<'a> {
+@@ -1417,8 +1643,11 @@ impl<'a> HighlightedChunk<'a> {
      ) -> impl Iterator<Item = Self> + 'a {
          let mut text = self.text;
          let style = self.style;
@@ -424,7 +423,7 @@ index fd54ba0..667311d 100644
          let renderer = self.replacement;
          let is_inlay = self.is_inlay;
          iter::from_fn(move || {
-@@ -1430,7 +1658,9 @@ impl<'a> HighlightedChunk<'a> {
+@@ -1430,7 +1659,9 @@ impl<'a> HighlightedChunk<'a> {
                      continue;
                  }
                  let ch_end = offset + ch.len_utf8();
@@ -435,7 +434,7 @@ index fd54ba0..667311d 100644
                      continue;
                  }
                  if offset > 0 {
-@@ -1439,18 +1669,22 @@ impl<'a> HighlightedChunk<'a> {
+@@ -1439,18 +1670,22 @@ impl<'a> HighlightedChunk<'a> {
                      return Some(HighlightedChunk {
                          text: prefix,
                          style,
@@ -460,7 +459,7 @@ index fd54ba0..667311d 100644
                          thickness: px(1.),
                          wavy: false,
                      }),
-@@ -1464,8 +1698,11 @@ impl<'a> HighlightedChunk<'a> {
+@@ -1464,8 +1699,11 @@ impl<'a> HighlightedChunk<'a> {
                  return Some(HighlightedChunk {
                      text: invisible_text,
                      style: Some(invisible_style),
@@ -472,7 +471,7 @@ index fd54ba0..667311d 100644
                      is_inlay,
                      replacement: match replacement(ch) {
                          Some(replacement) => {
-@@ -1480,8 +1717,11 @@ impl<'a> HighlightedChunk<'a> {
+@@ -1480,8 +1718,11 @@ impl<'a> HighlightedChunk<'a> {
              Some(HighlightedChunk {
                  text: remainder,
                  style,
@@ -484,7 +483,7 @@ index fd54ba0..667311d 100644
                  is_inlay,
                  replacement: renderer.clone(),
              })
-@@ -1496,10 +1736,12 @@ pub struct DisplaySnapshot {
+@@ -1496,10 +1737,12 @@ pub struct DisplaySnapshot {
      pub crease_snapshot: CreaseSnapshot,
      block_snapshot: BlockSnapshot,
      text_highlights: TextHighlights,
@@ -497,7 +496,7 @@ index fd54ba0..667311d 100644
      diagnostics_max_severity: DiagnosticSeverity,
      pub(crate) fold_placeholder: FoldPlaceholder,
      /// When true, LSP folding ranges are used via the crease map and the
-@@ -1508,6 +1750,10 @@ pub struct DisplaySnapshot {
+@@ -1508,6 +1751,10 @@ pub struct DisplaySnapshot {
  }
  
  impl DisplaySnapshot {
@@ -508,7 +507,7 @@ index fd54ba0..667311d 100644
      pub fn companion_snapshot(&self) -> Option<&DisplaySnapshot> {
          self.companion_display_snapshot.as_deref()
      }
-@@ -1867,6 +2113,7 @@ impl DisplaySnapshot {
+@@ -1867,6 +2114,7 @@ impl DisplaySnapshot {
              self.masked,
              Highlights {
                  text_highlights: Some(&self.text_highlights),
@@ -516,7 +515,7 @@ index fd54ba0..667311d 100644
                  inlay_highlights: Some(&self.inlay_highlights),
                  semantic_token_highlights: Some(&self.semantic_token_highlights),
                  styles: highlight_styles,
-@@ -1881,6 +2128,7 @@ impl DisplaySnapshot {
+@@ -1881,6 +2129,7 @@ impl DisplaySnapshot {
          language_aware: LanguageAwareStyling,
          editor_style: &'a EditorStyle,
      ) -> impl Iterator<Item = HighlightedChunk<'a>> {
@@ -524,7 +523,7 @@ index fd54ba0..667311d 100644
          self.chunks(
              display_rows,
              language_aware,
-@@ -1961,8 +2209,11 @@ impl DisplaySnapshot {
+@@ -1961,8 +2210,11 @@ impl DisplaySnapshot {
                  HighlightedChunk {
                      text: chunk.text,
                      style,
@@ -536,7 +535,7 @@ index fd54ba0..667311d 100644
                      is_inlay: chunk.is_inlay,
                      replacement: chunk.renderer.map(ChunkReplacement::Renderer),
                  }
-@@ -1988,13 +2239,14 @@ impl DisplaySnapshot {
+@@ -1988,13 +2240,14 @@ impl DisplaySnapshot {
                  diagnostics: true,
              },
              None,
@@ -552,7 +551,7 @@ index fd54ba0..667311d 100644
              let chunk_len = chunk.text.len();
              if chunk_len == 0 {
                  continue;
-@@ -2022,19 +2274,132 @@ impl DisplaySnapshot {
+@@ -2022,19 +2275,132 @@ impl DisplaySnapshot {
  
      #[instrument(skip_all)]
      pub fn layout_row(
@@ -686,7 +685,7 @@ index fd54ba0..667311d 100644
  
          let range = display_row..display_row.next_row();
          for chunk in self.highlighted_chunks(
-@@ -2045,15 +2410,53 @@ impl DisplaySnapshot {
+@@ -2045,15 +2411,56 @@ impl DisplaySnapshot {
              },
              editor_style,
          ) {
@@ -729,8 +728,11 @@ index fd54ba0..667311d 100644
 +                    let mut label = visual.with_len(chunk.text.len());
 +                    // The label replaces one source character. Its individual
 +                    // glyph offsets are not positions in the editor's text.
-+                    for glyph in label.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
-+                        glyph.index = 0;
++                    for run in &mut label.runs {
++                        run.glyphs = std::mem::take(&mut run.glyphs)
++                            .into_iter()
++                            .map(|glyph| ShapedGlyph { index: 0, ..glyph })
++                            .collect();
 +                    }
 +                    label
 +                };
@@ -743,7 +745,7 @@ index fd54ba0..667311d 100644
          }
  
          if line.ends_with('\n') {
-@@ -2062,12 +2465,18 @@ impl DisplaySnapshot {
+@@ -2062,12 +2469,18 @@ impl DisplaySnapshot {
                  last_run.len -= 1;
                  if last_run.len == 0 {
                      runs.pop();
@@ -764,7 +766,7 @@ index fd54ba0..667311d 100644
      }
  
      pub fn x_for_display_point(
-@@ -2075,7 +2484,27 @@ impl DisplaySnapshot {
+@@ -2075,7 +2488,27 @@ impl DisplaySnapshot {
          display_point: DisplayPoint,
          text_layout_details: &TextLayoutDetails,
      ) -> Pixels {
@@ -793,7 +795,7 @@ index fd54ba0..667311d 100644
          line.x_for_index(display_point.column() as usize)
      }
  
-@@ -2085,8 +2514,32 @@ impl DisplaySnapshot {
+@@ -2085,8 +2518,32 @@ impl DisplaySnapshot {
          x: Pixels,
          details: &TextLayoutDetails,
      ) -> u32 {
@@ -828,7 +830,7 @@ index fd54ba0..667311d 100644
      }
  
      #[instrument(skip_all)]
-@@ -4829,8 +5282,11 @@ pub mod tests {
+@@ -4829,8 +5286,11 @@ pub mod tests {
          let chunk = HighlightedChunk {
              text: pilot_emoji,
              style: None,
