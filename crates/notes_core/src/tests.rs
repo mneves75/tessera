@@ -385,9 +385,12 @@ fn links_resolve_from_names_as_they_do_from_the_index() {
         ("a/alvo.txt", ""),
         ("Trash/Fora.md", ""),
         ("Ação.md", ""),
+        ("d/Dupla.md", ""),
     ]);
+    std::fs::create_dir_all(vault.root().join("c")).expect("folder");
+    std::fs::write(vault.root().join("c/Dupla.md"), [0xff]).expect("not a note");
     let index = Index::build(&vault).expect("the index builds");
-    let links = parse_wikilinks("[[ALVO]] [[ação#x|y]] [[Fora]] [[Nada]]");
+    let links = parse_wikilinks("[[ALVO]] [[ação#x|y]] [[Fora]] [[Nada]] [[Dupla]]");
     let from_index: Vec<_> = links
         .iter()
         .map(|link| index.resolve(&link.target).map(|note| note.path.clone()))
@@ -398,7 +401,8 @@ fn links_resolve_from_names_as_they_do_from_the_index() {
             Some("a/alvo.txt".to_owned()),
             Some("Ação.md".to_owned()),
             None,
-            None
+            None,
+            Some("d/Dupla.md".to_owned())
         ]
     );
     assert_eq!(vault.resolve_links(&links).expect("resolves"), from_index);

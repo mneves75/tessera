@@ -211,6 +211,7 @@ impl Vault {
                 };
                 let path = join(&folder, name);
                 if kind.is_dir() {
+                    // `Files/` is refused for new folders, but one that is there may hold notes.
                     let reserved = (folder.is_empty() && is_trash_folder(name))
                         || ASSET_FOLDERS.contains(&name);
                     if !reserved && name.len() <= MAX_NAME_BYTES {
@@ -256,27 +257,39 @@ impl Vault {
     }
 
     /// For each link, the note [`Index::resolve`](crate::Index::resolve) finds, from the names on
-    /// disk alone: no note is read, so a file that looks like a note and is not UTF-8 resolves
-    /// here too.
+    /// disk. Only notes that share a linked title are read, to pass over those the index skips; the
+    /// one file with its title resolves unread, so also when it is not UTF-8.
     pub fn resolve_links(&self, links: &[WikiLink]) -> Result<Vec<Option<String>>, VaultError> {
         if links.is_empty() {
             return Ok(Vec::new());
         }
-        let mut by_title: HashMap<String, String> = HashMap::new();
-        for task in self.walk()?.0 {
-            let title = title_of(&task.name).to_lowercase();
-            by_title
-                .entry(title)
-                .and_modify(|first| {
-                    if task.path < *first {
-                        first.clone_from(&task.path);
-                    }
-                })
-                .or_insert(task.path);
-        }
-        Ok(links
+        let targets: Vec<String> = links
             .iter()
-            .map(|link| by_title.get(&link.target.trim().to_lowercase()).cloned())
+            .map(|link| link.target.trim().to_lowercase())
+            .collect();
+        let mut by_title: HashMap<&str, Vec<ScanTask>> = targets
+            .iter()
+            .map(|title| (title.as_str(), Vec::new()))
+            .collect();
+        for task in self.walk()?.0 {
+            if let Some(named) = by_title.get_mut(title_of(&task.name).to_lowercase().as_str()) {
+                named.push(task);
+            }
+        }
+        let found: HashMap<&str, String> = by_title
+            .into_iter()
+            .filter_map(|(title, mut named)| {
+                named.sort_by(|a, b| a.path.cmp(&b.path));
+                let ambiguous = named.len() > 1;
+                named
+                    .into_iter()
+                    .find(|task| !ambiguous || self.load_task(task).is_ok())
+                    .map(|task| (title, task.path))
+            })
+            .collect();
+        Ok(targets
+            .iter()
+            .map(|title| found.get(title.as_str()).cloned())
             .collect())
     }
 
@@ -289,13 +302,7 @@ impl Vault {
         let mut results = Vec::with_capacity(tasks.len());
         if tasks.len() < 32 {
             for task in &tasks {
-                match self.load(
-                    &task.path,
-                    &task.folder,
-                    &task.name,
-                    &task.found,
-                    task.created,
-                ) {
+                match self.load_task(task) {
                     Ok((note, body)) => results.push(map(note, body)),
                     Err(reason) => skipped.push(Skipped {
                         path: task.path.clone(),
@@ -319,13 +326,7 @@ impl Vault {
                             let Some(task) = tasks.get(idx) else {
                                 break;
                             };
-                            match self.load(
-                                &task.path,
-                                &task.folder,
-                                &task.name,
-                                &task.found,
-                                task.created,
-                            ) {
+                            match self.load_task(task) {
                                 Ok((note, body)) => local_ok.push(map(note, body)),
                                 Err(reason) => local_skipped.push(Skipped {
                                     path: task.path.clone(),
@@ -392,6 +393,16 @@ impl Vault {
                 path: path.to_owned(),
                 reason,
             })
+    }
+
+    fn load_task(&self, task: &ScanTask) -> Result<(Note, String), SkipReason> {
+        self.load(
+            &task.path,
+            &task.folder,
+            &task.name,
+            &task.found,
+            task.created,
+        )
     }
 
     fn load(

@@ -927,9 +927,6 @@ pub unsafe extern "C" fn agentnotes_ios_save_note_json(
         if let Err(err) = validate_rel_path(&rel) {
             return error_json(err);
         }
-        if body.len() as u64 > NOTE_READ_LIMIT {
-            return error_json("A nota excede o limite de 16 MiB.");
-        }
 
         let root_path = match validate_root_dir(&root_str, "Caminho do cofre") {
             Ok(path) => path,
@@ -956,6 +953,10 @@ pub unsafe extern "C" fn agentnotes_ios_save_note_json(
         let bom = existing_binding.is_some_and(|bound| bound.bom);
         let marked = bom.then(|| format!("{BOM}{body}"));
         let bytes = marked.as_deref().unwrap_or(&body).as_bytes();
+        // With its mark: a larger file could not be opened again.
+        if bytes.len() as u64 > NOTE_READ_LIMIT {
+            return error_json("A nota excede o limite de 16 MiB.");
+        }
 
         let saved = match existing_binding {
             Some(bound) => match folder.write_checking_revision(
@@ -1799,6 +1800,11 @@ mod tests {
                 format!("\u{feff}{text}")
             );
         }
+        let full = "x".repeat(usize::try_from(NOTE_READ_LIMIT).expect("fit") - BOM.len_utf8());
+        let refused = save_note(root, "Marca.md", &mut binding, &format!("{full}x"));
+        assert_eq!(refused["ok"], false, "the file could not be read again");
+        let saved = save_note(root, "Marca.md", &mut binding, &full);
+        assert_eq!(saved["ok"], true, "{saved}");
         // SAFETY: The binding came from the calls above and is freed once.
         unsafe { agentnotes_ios_binding_free(binding) };
     }

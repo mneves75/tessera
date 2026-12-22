@@ -139,6 +139,9 @@ struct AcpSession {
     permission: Entity<PermissionView>,
     files: RunFiles,
     _events: Subscription,
+    /// Reports a prompt that fails. It ends with the session and does not hold the run, so
+    /// ending the request ends the agent.
+    _prompt: gpui::Task<()>,
 }
 
 pub struct AiPanel {
@@ -882,20 +885,14 @@ impl AiPanel {
             RunEvent::Decided(..) => {}
         });
         let permission = cx.new(|cx| PermissionView::new(run.clone(), cx));
-        self.request = Request::Acp(AcpSession {
-            run: run.clone(),
-            permission,
-            files,
-            _events: events,
-        });
-        self.status = Some(format!("{} running…", self.backend.label()));
-        let prompt_task = run.update(cx, |r, cx| r.send(instruction, cx));
-        cx.spawn(async move |panel, cx| {
-            if let Err(error) = prompt_task.await {
+        let sending = run.update(cx, |r, cx| r.send(instruction, cx));
+        let id = run.entity_id();
+        let prompt = cx.spawn(async move |panel, cx| {
+            if let Err(error) = sending.await {
                 let _ = panel.update(cx, |panel, cx| {
                     if panel
                         .acp_session()
-                        .is_some_and(|session| session.run == run)
+                        .is_some_and(|session| session.run.entity_id() == id)
                     {
                         panel.request = Request::Idle;
                         panel.status = Some(format!("ACP prompt failed: {error}"));
@@ -903,8 +900,15 @@ impl AiPanel {
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        });
+        self.request = Request::Acp(AcpSession {
+            run,
+            permission,
+            files,
+            _events: events,
+            _prompt: prompt,
+        });
+        self.status = Some(format!("{} running…", self.backend.label()));
         cx.notify();
     }
 
@@ -2213,6 +2217,29 @@ exec sleep 600
             assert_eq!(panel.proposals.len(), 1, "{:?}", panel.status);
             assert_eq!(panel.proposals[0].proposal.edit.new_text, "TEXT");
         });
+    }
+
+    /// Stop ends an agent that never answers its prompt: the run goes, and its home is free.
+    #[gpui::test]
+    async fn stop_ends_an_agent_that_never_answers(cx: &mut gpui::TestAppContext) {
+        let stub = stub_run(cx, |_, log| {
+            format!(": > '{}/asked'\nread -r _\n", log.display())
+        })
+        .await;
+        until(cx, "the agent has its prompt", |_| {
+            stub.log.join("asked").exists()
+        })
+        .await;
+        let run = stub.panel.update(cx, |panel, cx| {
+            let run = panel.acp_session().expect("session").run.downgrade();
+            panel.stop(cx);
+            run
+        });
+        cx.run_until_parked();
+        assert!(run.upgrade().is_none(), "something still holds the run");
+        assert!(!stub.tmp.exists(), "the run's temp folder went with it");
+        let next = stub.home.prepare();
+        assert!(next.is_ok(), "the next run may lock the home: {next:?}");
     }
 
     /// A run started in Agent mode reports what it changed even when the toggle goes off before
