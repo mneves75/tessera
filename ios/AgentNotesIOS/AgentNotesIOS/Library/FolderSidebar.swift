@@ -87,15 +87,16 @@ struct FolderSidebar: View {
             HStack(spacing: 10) {
                 Label(title, systemImage: systemImage)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                 Spacer(minLength: 6)
                 Text("\(count)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             .padding(.vertical, 2)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NotesRowButtonStyle())
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .listRowBackground(
             isSelected ? AgentNotesTheme.accent.opacity(0.16) : Color.clear
         )

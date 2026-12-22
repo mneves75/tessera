@@ -20,12 +20,15 @@ struct EditorScreen: View {
     @State private var showLineNumbers = true
     @State private var fontScaleStep = 0
     @State private var statusBanner: String?
+    @State private var statusBannerSequence = 0
+    @State private var persistentBannerHeight: CGFloat = 0
     @State private var stats = TextStats(lines: 1, words: 0, chars: 0, bytes: 0)
     @State private var cursorLine = 1
     @State private var cursorColumn = 1
     @State private var canUndo = false
     @State private var canRedo = false
     @State private var saveFeedbackTrigger = 0
+    @State private var saveFailureTrigger = 0
 
     // Inline Boost Find & Replace state
     @State private var findPattern = ""
@@ -75,27 +78,6 @@ struct EditorScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if isLossyLocked {
-                LosslessWarningBanner(
-                    encoding: model.encoding,
-                    onRequestUnlock: {
-                        lossyConsentGeneration = model.syncedLoadGeneration
-                        showLossyUnlockDialog = true
-                    }
-                )
-                .disabled(model.isClosing || model.isDocumentEditingDisabled)
-            }
-
-            if let issue = model.issue {
-                ErrorBanner(message: issue.message) {
-                    model.issue = nil
-                }
-            } else if let statusBanner {
-                StatusFeedbackBanner(message: statusBanner) {
-                    self.statusBanner = nil
-                }
-            }
-
             if showFindBar {
                 InlineFindBar(
                     pattern: $findPattern,
@@ -108,7 +90,6 @@ struct EditorScreen: View {
                     truncated: findTruncated,
                     isRunning: activeFindTask != nil || model.isBackgroundOperationRunning,
                     isReadOnly: isEditingDisabled,
-                    errorMessage: findError,
                     onFindMatches: { runInlineSearch() },
                     onPreviousMatch: { stepMatch(delta: -1) },
                     onNextMatch: { stepMatch(delta: 1) },
@@ -171,6 +152,7 @@ struct EditorScreen: View {
                 matchHighlights: matchHighlightRanges,
                 activeMatchRange: activeMatchRange,
                 scrollToRangeRequest: scrollRequest,
+                topOverlayInset: persistentBannerHeight,
                 onCursorChange: { line, column in
                     cursorLine = line
                     cursorColumn = column
@@ -184,6 +166,9 @@ struct EditorScreen: View {
                 }
             )
             .background(TesseraTheme.canvas)
+            .overlay(alignment: .top) {
+                editorBanners
+            }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             EditorTelemetryBar(
@@ -241,7 +226,21 @@ struct EditorScreen: View {
             activeFindTask?.cancel()
             activeFindTask = nil
         }
+        .task(id: statusBannerSequence) {
+            guard let message = statusBanner else { return }
+            AccessibilityNotification.Announcement(message).post()
+            // About three seconds, longer for the few multi-clause messages.
+            try? await Task.sleep(for: .seconds(max(3, Double(message.count) / 15)))
+            guard !Task.isCancelled else { return }
+            statusBanner = nil
+        }
+        .onChange(of: findError) { _, message in
+            if let message {
+                AccessibilityNotification.Announcement(message).post()
+            }
+        }
         .sensoryFeedback(.success, trigger: saveFeedbackTrigger)
+        .sensoryFeedback(.error, trigger: saveFailureTrigger)
         .navigationTitle(documentTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -265,6 +264,7 @@ struct EditorScreen: View {
                     Text(documentTitle)
                         .font(.headline)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                     HStack(spacing: 4) {
                         Text(model.encoding)
                         Text("•")
@@ -282,9 +282,7 @@ struct EditorScreen: View {
                     if showFindBar {
                         closeFindBar()
                     } else {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            showFindBar = true
-                        }
+                        showFindBar = true
                     }
                 }
                 .labelStyle(.iconOnly)
@@ -330,8 +328,19 @@ struct EditorScreen: View {
             }
 
             ToolbarItem(placement: .confirmationAction) {
-                Button("Done", action: onSaveAndClose)
-                    .disabled(model.isClosing)
+                Button(action: onSaveAndClose) {
+                    // The spinner takes the label's place, so the toolbar keeps its layout.
+                    Text("Done")
+                        .opacity(model.isClosing ? 0 : 1)
+                        .overlay {
+                            if model.isClosing {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                        }
+                }
+                .disabled(model.isClosing)
+                .accessibilityLabel(model.isClosing ? "Saving and closing" : "Done")
             }
         }
         .sheet(isPresented: $showAllMatchesSheet) {
@@ -370,7 +379,7 @@ struct EditorScreen: View {
                 let capturedGen = lossyConsentGeneration
                 lossyConsentGeneration = nil
                 if document.confirmLossyDecodeOverwriteToUtf8(expectedLoadGeneration: capturedGen) {
-                    statusBanner = "Unlocked for UTF-8 editing; saving will replace the original file."
+                    showStatus("Unlocked for UTF-8 editing; saving will replace the original file.")
                 }
             }
             Button("Cancel", role: .cancel) {
@@ -379,6 +388,50 @@ struct EditorScreen: View {
         } message: {
             Text("Saving a lossy-decoded \(model.encoding) file in place can permanently replace undecodable bytes.")
         }
+    }
+
+    // Floats over the top of the text view, so a banner arriving mid-edit never reflows the text.
+    // Banners that stay until dismissed reserve their height as top content inset; the find error
+    // and the status message clear themselves and only overlay.
+    private var editorBanners: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                if isLossyLocked {
+                    LosslessWarningBanner(
+                        encoding: model.encoding,
+                        onRequestUnlock: {
+                            lossyConsentGeneration = model.syncedLoadGeneration
+                            showLossyUnlockDialog = true
+                        }
+                    )
+                    .disabled(model.isClosing || model.isDocumentEditingDisabled)
+                }
+                if let issue = model.issue {
+                    ErrorBanner(message: issue.message) {
+                        model.issue = nil
+                    }
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.height
+            } action: { height in
+                persistentBannerHeight = height
+            }
+
+            if showFindBar, let findError {
+                FindErrorBanner(message: findError)
+            }
+            if model.issue == nil, let statusBanner {
+                StatusFeedbackBanner(message: statusBanner) {
+                    self.statusBanner = nil
+                }
+            }
+        }
+    }
+
+    private func showStatus(_ message: String) {
+        statusBanner = message
+        statusBannerSequence &+= 1
     }
 
     private var inspectorContent: some View {
@@ -409,7 +462,7 @@ struct EditorScreen: View {
                 guard document.normalizeLineEndings() else {
                     return false
                 }
-                statusBanner = "Normalized all line breaks to \(model.eol)."
+                showStatus("Normalized all line breaks to \(model.eol).")
                 return true
             },
             onSaveUtf8Copy: {
@@ -419,7 +472,7 @@ struct EditorScreen: View {
                 guard document.confirmLossyDecodeOverwriteToUtf8(expectedLoadGeneration: consentedGen) else {
                     return false
                 }
-                statusBanner = "Unlocked for UTF-8 editing; saving will replace the original file."
+                showStatus("Unlocked for UTF-8 editing; saving will replace the original file.")
                 return true
             },
             runTransform: { source, operation, currentEncoding, currentEol, currentExceptions in
@@ -441,7 +494,7 @@ struct EditorScreen: View {
                 )
             },
             onComplete: { message in
-                statusBanner = message
+                showStatus(message)
             },
             onDismiss: {
                 showInspector = false
@@ -513,7 +566,9 @@ struct EditorScreen: View {
             doc.syncFromState()
             if ok {
                 saveFeedbackTrigger += 1
-                statusBanner = "Saved atomically via safe_save."
+                showStatus("Saved.")
+            } else {
+                saveFailureTrigger += 1
             }
         }
     }
@@ -672,7 +727,7 @@ struct EditorScreen: View {
                     return
                 }
                 guard result.count > 0 || result.truncated else {
-                    statusBanner = "Replaced 0 matches."
+                    showStatus("Replaced 0 matches.")
                     return
                 }
                 switch document.applyReplaceAll(
@@ -683,13 +738,15 @@ struct EditorScreen: View {
                 case .applied:
                     findMatches = []
                     findError = nil
-                    statusBanner = result.truncated
-                        ? "Replaced \(result.count) match(es); stopped at limit."
-                        : "Replaced \(result.count) match(es)."
+                    showStatus(
+                        result.truncated
+                            ? "Replaced \(result.count) match(es); stopped at limit."
+                            : "Replaced \(result.count) match(es)."
+                    )
                 case .unchanged:
                     findMatches = []
                     findError = nil
-                    statusBanner = "Replaced \(result.count) match(es); document unchanged."
+                    showStatus("Replaced \(result.count) match(es); document unchanged.")
                 case .staleRevision:
                     findError = "Document changed while Replace All was running; results discarded."
                 }

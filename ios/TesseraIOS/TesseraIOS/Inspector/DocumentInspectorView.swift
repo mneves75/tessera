@@ -106,20 +106,7 @@ struct DocumentInspectorView: View {
                     }
                 }
 
-                Section("Line Operations") {
-                    if isBackgroundBusy {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                            Text("Finishing previous operation…")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    if let transformError {
-                        Text(transformError)
-                            .foregroundStyle(TesseraTheme.crimsonDanger)
-                            .font(.footnote)
-                    }
+                Section {
                     Group {
                         Button("Sort Lines Ascending") { apply("sort_asc", label: "Sorted lines ascending.") }
                         Button("Sort Lines Descending") { apply("sort_desc", label: "Sorted lines descending.") }
@@ -129,6 +116,22 @@ struct DocumentInspectorView: View {
                         Button("Remove Blank Lines") { apply("remove_empty", label: "Removed blank lines.") }
                     }
                     .disabled(isReadOnly || isRunning)
+                } header: {
+                    // The spinner keeps its place in the header, so the operations never shift
+                    // under a finger when background work starts or ends.
+                    HStack(spacing: 8) {
+                        Text("Line Operations")
+                        ProgressView()
+                            .controlSize(.small)
+                            .opacity(isRunning ? 1 : 0)
+                            .accessibilityLabel("Operation in progress")
+                            .accessibilityHidden(!isRunning)
+                    }
+                } footer: {
+                    if let transformError {
+                        Text(transformError)
+                            .foregroundStyle(TesseraTheme.crimsonDanger)
+                    }
                 }
 
                 Section("Character Encoding") {
