@@ -39,7 +39,9 @@ One layer at a time. Each leaves a working app and is verified before the next s
 - **No agent receives a project's MCP servers.** v1.33.0 moved that code into a method; the refusal
   moved with it, ahead of all three session paths.
 - **Quick Look stays out of the folder panel's menu,** which is Notepad++'s (FAW-MENU-1).
-- **Zed's new npm permissions change nothing here.** Tessera passes `NodeRuntime::unavailable()`.
+- **Node and npm stay refused.** v1.33.0 replaced `NodeRuntime` with a store whose default refuses npm
+  but may download Node. Both apps pass a store that refuses both (`agent_panel::no_node`), and tell
+  Zed to ignore a system Node.
 
 ## Testing
 

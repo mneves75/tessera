@@ -70,3 +70,20 @@ The iOS fixed examples live in the
 - **Properties (`npp_core`)**: `backward_simd_matches_reference` in [plain search](../../crates/npp_core/src/search/plain.rs), `backward_plain_search_keeps_bounds_and_parity_across_unicode_and_split` and `finder_block_handles_newlines_and_utf16_offsets` in [bug ledger properties](../../crates/npp_core/tests/bug_ledger_properties.rs).
 - **Properties (`agentnotes_ios_core`)**: `inspect_headings_and_stats_match_reference`, `scan_vault_keeps_snippet_bounds_and_parity`, `path_and_stem_confinement_rejects_escapes_and_reserved`, and `bound_save_round_trip_and_conflict_detection` in [Agents Notes iOS properties](../../crates/agentnotes_ios_core/tests/properties.rs).
 - **Models (`TLA+ / everystate`)**: [RegistryCache](registry-cache/README.md) (conditional HTTP `If-None-Match` / `304`), [AgentNotesIosEditor](agentnotes-ios-editor/README.md) (queued drain flush & generation-fenced inspect/reload), and [AgentNotesIosLibrary](agentnotes-ios-library/README.md) (vault/scan generation & selection flush before mutations).
+
+## Beta 12 fixes
+
+A row says how its test was seen to fail, where that was tried.
+
+| Fault | Evidence |
+| --- | --- |
+| Stop ended an idle pi instead of the agent that was starting, and hid itself while the agent worked | **Model** [AiPanel](ai-panel/README.md), with the shipped version as three violating configurations. **Regression** `stop_ends_an_agents_start_beside_an_idle_pi` and `an_idle_pi_does_not_end_an_agents_request`. |
+| Text typed while a note moved to the Trash was closed unsaved | **Regression** `text_typed_while_a_note_moves_is_kept` in [library](../../crates/agentnotes/src/library.rs). |
+| Saving on iOS removed a byte order mark | **Regression** `saving_keeps_the_notes_byte_order_mark`. |
+| A new title could hold characters that end a link, which broke the links to the note | **Regression** `a_title_that_would_break_the_links_to_it_is_refused`. |
+| `TRASH/` and `Files/` counted as note folders | **Property** `scan_vault_keeps_snippet_bounds_and_parity`. **Regression** `a_trash_folder_in_any_case_holds_no_notes`. |
+| Unclosed `[[` took quadratic time | **Property** `links_are_the_ones_a_rescan_finds`, against beta 11's scan. **Regression** `unclosed_links_take_linear_time`. |
+| npm's error code was cut from long messages, so the fallback to an older version did not run | **Regression** `a_failed_npm_run_names_npms_error_code`. |
+| Zed 1.33's default store downloads Node | **Regression** `npm_is_refused_and_node_is_never_installed`. |
+| Two first signings stored two keys | **Regression** `two_first_uses_share_one_key`. |
+| The backup's ACL was tested only on code that nothing called | **Regression** `a_copy_carries_its_sources_acl`, now on the live path. It fails when the source's ACL is not passed. |
