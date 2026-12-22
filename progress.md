@@ -5,9 +5,8 @@ What is being worked on now. Finished releases are in [CHANGELOG.md](CHANGELOG.m
 
 ## Beta 12
 
-Plan: [the overhaul spec](docs/specs/overhaul-beta-12/spec.md). Pull request:
-[#22](https://github.com/mneves75/tessera/pull/22). Check results: `tests.json`, written by
-`./init.sh --json tests.json`.
+Released as `v1.0.0-beta.12`. Plan: [the overhaul spec](docs/specs/overhaul-beta-12/spec.md). Check
+results: [pull request #22](https://github.com/mneves75/tessera/pull/22).
 
 | Slice | State |
 | --- | --- |
@@ -17,4 +16,6 @@ Plan: [the overhaul spec](docs/specs/overhaul-beta-12/spec.md). Pull request:
 | Hillclimb | Done. [Measurements](docs/specs/perf-hillclimb/beta-12.md) |
 | iOS polish | Done. Both simulator suites pass |
 | Prune | Done. A dead copy path, an unused secret scanner and three test-only SHA-256 copies removed |
-| Release | In review |
+
+Still to do, with the display unlocked: run the menu sweep (`tools/sweep/`) and the typing-lag probe
+(`tools/perf/lag.py`) on beta 12.
