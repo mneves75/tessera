@@ -1,6 +1,6 @@
 # Formal models
 
-Run `docs/formal/check.sh` with the pinned native [Everystate 0.4.12](https://github.com/mattzcarey/everystate/releases/tag/v0.4.12) executable, or
+Run `docs/formal/check.sh` with the pinned native [Everystate 0.4.13](https://github.com/mattzcarey/everystate/releases/tag/v0.4.13) executable, or
 `./init.sh --formal` with the release gate's tool installation. A folder's
 `EXPECT` lists its positive configurations, negative controls, and any trace
 checks. The runner checks each expected exit status. Positive results apply to
@@ -23,6 +23,7 @@ allowed by the configuration and need to be checked against the source.
 | [app-position](app-position/README.md) | Move, zoom, close, defer settings flush | Saved geometry and zoom state belong to the expected window and pending flushes complete. |
 | [text-filter](text-filter/README.md) | Run, collect output, terminate, apply or refuse | Filter success applies to the original buffer version. Terminal paths clean up processes within the configured policy. |
 | [pi-rpc](pi-rpc/README.md) | Start process, dispatch, receive events, stop, reap | Current process owns its events. Request completion, overlap and child cleanup are bounded by the modeled policy. |
+| [ai-panel](ai-panel/README.md) | Send, start, run, stop and switch backends, with a pi child that outlives its requests | Work in progress shows Stop, a stopped agent stays stopped, and only pi's request has a deadline. |
 | [plugin-rpc](plugin-rpc/README.md) | Launch, handshake, request and reply, stop and reap | Handshake and request progress, session identity and process group cleanup are checked in separate configurations. |
 | [install-proxy](install-proxy/InstallProxy.tla) | Accept or tunnel, stop, join and release listener | A stopped proxy admits no new tunnel and completes listener teardown. |
 | [agent-permission](agent-permission/README.md) | Accept and queue proxy connections, parse, time out and close | Bounded admission and completion under the modeled connection policy. |

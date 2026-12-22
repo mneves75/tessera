@@ -14,7 +14,7 @@ uses [AiPanel](../../../crates/tessera/src/ai_panel.rs) and
 
 | State | Transitions and owners |
 | --- | --- |
-| `client`, `evTask`, `running`, `starting` | `send` starts pi or dispatches to an existing client. `start_pi` and `spawn_pi` bind a generation to its event task. A dispatch failure calls `shutdown_client`, which drops the task before taking the client. |
+| `client`, `evTask`, `running`, `starting` (the last two are `AiPanel::request` in the code) | `send` starts pi or dispatches to an existing client. `start_pi` and `spawn_pi` bind a generation to its event task. A dispatch failure calls `shutdown_client`, which drops the task before taking the client. |
 | `cur`, `sent`, `ends`, `stale`, `overlap` | The model counts request endings and records stale delivery and overlap. `on_event` handles settlement, failure, handled prompts and process exit. |
 | `piRun`, `piReq`, `piDeltas`, `chan`, `uiBusy` | The model simulates the external peer. `read_stdout` parses events, bounds lines and reports exit. The panel drains the bounded `event_channel`. |
 | `child`, `stdinOpen`, `reader`, `dropped` | The first Stop sends abort and sets a timer. Another Stop cannot extend it. Timeout triggers background shutdown. A new request or completed request cancels escalation. |
@@ -45,7 +45,7 @@ Wrappers: `OnUI(A)` runs an action only while the events loop is not holding the
 ## Commands and results
 
 ```
-everystate -workers auto -json -config <cfg> PiPanel.tla      # everystate 0.4.12
+everystate -workers auto -json -config <cfg> PiPanel.tla      # everystate 0.4.13
 ```
 
 | cfg | Checks | Expected | Exit | generated / distinct | depth / trace |

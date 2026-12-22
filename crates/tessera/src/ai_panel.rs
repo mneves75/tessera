@@ -114,6 +114,24 @@ impl Drop for RunFiles {
     }
 }
 
+/// What the panel is doing for the user, whichever backend does it. The pi child outlives its
+/// requests, so [`AiPanel::client`] says nothing about this (docs/formal/ai-panel).
+enum Request {
+    Idle,
+    /// Waiting for the login shell, the agent's launch or its handshake; dropping the task ends
+    /// the request, the agent and its files.
+    Starting {
+        _start: Task<()>,
+    },
+    /// pi has the prompt.
+    Pi {
+        /// Stop's deadline (FINDINGS-rpc 6).
+        stopping: Option<Task<()>>,
+    },
+    /// An ACP agent has it.
+    Acp(AcpSession),
+}
+
 /// One prompt's run. Dropping it kills the agent and frees its home for the next run.
 struct AcpSession {
     run: Entity<AgentRun>,
@@ -127,13 +145,12 @@ pub struct AiPanel {
     workspace: WeakEntity<Workspace>,
     instruction: Entity<Editor>,
     backend: BackendChoice,
-    acp_session: Option<AcpSession>,
+    request: Request,
     answer: String,
     /// The running request's answer passed [`ANSWER_MAX`]: it was dropped, and its later deltas
     /// are too.
     answer_dropped: bool,
     status: Option<String>,
-    running: bool,
     asked_once: bool,
     target: Option<Target>,
     client: Option<pi_rpc::Client>,
@@ -146,10 +163,6 @@ pub struct AiPanel {
     proposals: Vec<PendingProposal>,
     next_proposal_id: usize,
     position: DockPosition,
-    /// The first request's wait for the login shell; dropping it cancels that request.
-    starting: Option<Task<()>>,
-    /// Stop's deadline for the running request (FINDINGS-rpc 6).
-    stopping: Option<Task<()>>,
     _events: Option<Task<()>>,
     _quit: Subscription,
 }
@@ -205,11 +218,10 @@ impl AiPanel {
             workspace,
             instruction,
             backend: BackendChoice::PiRpc,
-            acp_session: None,
+            request: Request::Idle,
             answer: String::new(),
             answer_dropped: false,
             status: None,
-            running: false,
             asked_once: false,
             target: None,
             client: None,
@@ -219,15 +231,27 @@ impl AiPanel {
             proposals: Vec::new(),
             next_proposal_id: 0,
             position: DockPosition::Right,
-            starting: None,
-            stopping: None,
             _events: None,
             _quit: quit,
         }
     }
 
+    /// Whether a request is under way: the panel shows Stop, and Send does nothing.
+    fn running(&self) -> bool {
+        !matches!(self.request, Request::Idle)
+    }
+
+    /// Ends pi's request, whose Stop deadline goes with it; any other request is not pi's to end.
+    fn end_pi_request(&mut self) -> bool {
+        let ends = matches!(self.request, Request::Pi { .. });
+        if ends {
+            self.request = Request::Idle;
+        }
+        ends
+    }
+
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.running {
+        if self.running() {
             return;
         }
         let instruction = self.instruction.read(cx).text(cx).trim().to_string();
@@ -323,12 +347,11 @@ impl AiPanel {
         // The first request starts pi once the login shell's PATH is read (`login_path`); until
         // then the panel counts as running, so Stop cancels it and a second request waits. The
         // capture blocks its thread while the shell runs, so the time limit races it from here.
-        self.running = true;
         self.status = Some("Starting pi…".into());
         cx.notify();
         let login = cx.background_spawn(login_path());
         let limit = cx.background_executor().timer(LOGIN_SHELL_LIMIT);
-        self.starting = Some(cx.spawn_in(window, async move |panel, cx| {
+        let start = cx.spawn_in(window, async move |panel, cx| {
             let login = smol::future::or(login, async {
                 limit.await;
                 log::warn!("the login shell gave no PATH within {LOGIN_SHELL_LIMIT:?}");
@@ -342,7 +365,7 @@ impl AiPanel {
             );
             panel
                 .update_in(cx, |panel, window, cx| {
-                    panel.running = false;
+                    panel.request = Request::Idle;
                     match panel.start_pi(dirs, agent, cx) {
                         Ok(client) => {
                             panel.client = Some(client);
@@ -356,7 +379,8 @@ impl AiPanel {
                     }
                 })
                 .ok();
-        }));
+        });
+        self.request = Request::Starting { _start: start };
     }
 
     fn dispatch(
@@ -375,8 +399,7 @@ impl AiPanel {
                 self.answer_dropped = false;
                 self.request_agent = self.client_agent;
                 self.target = (!self.client_agent).then_some(target);
-                self.running = true;
-                self.stopping = None;
+                self.request = Request::Pi { stopping: None };
                 self.asked_once = true;
                 self.status = None;
                 self.instruction
@@ -428,7 +451,7 @@ impl AiPanel {
             Event::TextDelta(_) if self.answer_dropped => {}
             Event::TextDelta(text) if self.answer.len() + text.len() > ANSWER_MAX => {
                 // Never a truncated answer: none of it is kept, and the request stops.
-                self.stop(cx);
+                self.stop_pi(cx);
                 self.answer = String::new();
                 self.answer_dropped = true;
                 self.target = None;
@@ -449,13 +472,13 @@ impl AiPanel {
             Event::ToolStarted { name } => {
                 // Only Tessera's tools may run, and only in agent mode (ADR 0012, 0021); if
                 // another starts anyway, stop the run.
-                self.stop(cx);
+                self.stop_pi(cx);
                 self.status = Some(format!(
                     "pi started the tool {name}; the request was stopped."
                 ));
             }
             Event::PromptHandled => {
-                self.running = false;
+                self.end_pi_request();
                 self.status =
                     Some("A pi extension handled the request; there is no answer.".into());
             }
@@ -463,7 +486,9 @@ impl AiPanel {
                 self.status = Some(format!("The model failed: {error}"))
             }
             Event::AgentEnd => {}
-            Event::Settled => self.running = false,
+            Event::Settled => {
+                self.end_pi_request();
+            }
             Event::Status(text) => {
                 if !text.is_empty() {
                     self.status = Some(text);
@@ -471,7 +496,7 @@ impl AiPanel {
             }
             Event::CommandFailed { command, error } => {
                 if command == "prompt" {
-                    self.running = false;
+                    self.end_pi_request();
                 }
                 self.status = Some(format!("pi refused {command}: {error}"));
             }
@@ -479,22 +504,18 @@ impl AiPanel {
             // pi_rpc stopped pi (a record over its cap): the session is over, and says why.
             Event::Failed(why) => {
                 self.client = None;
-                self.running = false;
+                self.end_pi_request();
                 self.status = Some(format!("pi was stopped: {why}."));
             }
             Event::Exited(code) => {
                 self.client = None;
-                if self.running {
-                    self.running = false;
+                if self.end_pi_request() {
                     self.status = Some(match code {
                         Some(code) => format!("pi stopped (exit code {code})."),
                         None => "pi stopped.".to_string(),
                     });
                 }
             }
-        }
-        if !self.running {
-            self.stopping = None;
         }
         cx.notify();
     }
@@ -573,48 +594,50 @@ impl AiPanel {
         }
     }
 
-    /// Asks pi to abort the run; a pi still running [`STOP_GRACE`] after the request's first
-    /// Stop is shut down, so the request ends and Send shows again. A later Stop keeps that
-    /// deadline; the request's end or a new request cancels it. An ACP run just ends.
+    /// Ends the request, whichever backend has it. pi gets [`STOP_GRACE`] to end its own.
     fn stop(&mut self, cx: &mut Context<Self>) {
-        if self.acp_session.take().is_some() {
-            self.starting = None;
-            self.running = false;
-            self.status = Some("ACP run stopped.".into());
-            return;
-        }
-        match &self.client {
-            Some(client) => {
-                if let Err(error) = client.abort() {
-                    log::debug!("pi abort: {error}");
-                }
-                if self.stopping.is_some() {
-                    return;
-                }
-                let grace = cx.background_executor().timer(STOP_GRACE);
-                self.stopping = Some(cx.spawn(async move |panel, cx| {
-                    grace.await;
-                    panel
-                        .update(cx, |panel, cx| {
-                            if panel.running {
-                                panel.shutdown_client(cx);
-                                panel.running = false;
-                                panel.status = Some(format!(
-                                    "pi did not stop within {} s; Tessera ended it.",
-                                    STOP_GRACE.as_secs()
-                                ));
-                                cx.notify();
-                            }
-                        })
-                        .ok();
-                }));
-            }
-            // Still waiting for the login shell: pi has not started, so the request just ends.
-            None => {
-                self.starting = None;
-                self.running = false;
+        match self.request {
+            Request::Idle => {}
+            Request::Starting { .. } => {
+                self.request = Request::Idle;
                 self.status = None;
             }
+            Request::Pi { .. } => self.stop_pi(cx),
+            Request::Acp(_) => {
+                self.request = Request::Idle;
+                self.status = Some("ACP run stopped.".into());
+            }
+        }
+    }
+
+    /// Asks pi to abort the run; a pi still running [`STOP_GRACE`] after the request's first
+    /// Stop is shut down, so the request ends and Send shows again. A later Stop keeps that
+    /// deadline; the request's end cancels it.
+    fn stop_pi(&mut self, cx: &mut Context<Self>) {
+        if let Some(client) = &self.client
+            && let Err(error) = client.abort()
+        {
+            log::debug!("pi abort: {error}");
+        }
+        if let Request::Pi { stopping } = &mut self.request
+            && stopping.is_none()
+        {
+            let grace = cx.background_executor().timer(STOP_GRACE);
+            *stopping = Some(cx.spawn(async move |panel, cx| {
+                grace.await;
+                panel
+                    .update(cx, |panel, cx| {
+                        if panel.end_pi_request() {
+                            panel.shutdown_client(cx);
+                            panel.status = Some(format!(
+                                "pi did not stop within {} s; Tessera ended it.",
+                                STOP_GRACE.as_secs()
+                            ));
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            }));
         }
     }
 
@@ -670,14 +693,20 @@ impl AiPanel {
             cx.notify();
             return;
         }
+        let snapshot = run_ws.snapshot_dir();
+        // Held from here, so however the start ends its temp folder goes with it.
+        let files = RunFiles {
+            workspace: run_ws,
+            docs: snapshot_docs,
+            _lock: lock,
+            tmp,
+        };
         let mode = if self.agent_mode {
             AcpMode::Editar
         } else {
             AcpMode::Perguntar
         };
-        let snapshot = run_ws.snapshot_dir();
         let app_state = workspace.read(cx).app_state().clone();
-        self.running = true;
         self.asked_once = true;
         self.answer.clear();
         self.target = None;
@@ -689,7 +718,7 @@ impl AiPanel {
         let login = cx.background_spawn(login_path());
         let limit = cx.background_executor().timer(LOGIN_SHELL_LIMIT);
         let config_dir = agent_home.config_dir();
-        self.starting = Some(cx.spawn_in(window, async move |panel, cx| {
+        let start = cx.spawn_in(window, async move |panel, cx| {
             let login = smol::future::or(login, async {
                 limit.await;
                 None
@@ -706,7 +735,7 @@ impl AiPanel {
             let node_bin = dirs.iter().map(|d| d.join("node")).find(|p| p.is_file());
             let Some(agent_bin) = agent_bin else {
                 let _ = panel.update(cx, |panel, cx| {
-                    panel.running = false;
+                    panel.request = Request::Idle;
                     panel.status = Some(format!(
                         "{bin_name} was not found on PATH; install it from Agents Notes or npm."
                     ));
@@ -718,7 +747,7 @@ impl AiPanel {
                 Ok(dir) => dir,
                 Err(error) => {
                     let _ = panel.update(cx, |panel, cx| {
-                        panel.running = false;
+                        panel.request = Request::Idle;
                         panel.status = Some(format!("{}: {error}", agent_bin.display()));
                         cx.notify();
                     });
@@ -733,7 +762,10 @@ impl AiPanel {
                 home: home.canonicalize().unwrap_or(home),
                 snapshot: snapshot.canonicalize().unwrap_or_else(|_| snapshot.clone()),
                 snapshot_writable: mode == AcpMode::Editar,
-                run_tmp: tmp.canonicalize().unwrap_or_else(|_| tmp.clone()),
+                run_tmp: files
+                    .tmp
+                    .canonicalize()
+                    .unwrap_or_else(|_| files.tmp.clone()),
                 agent_dir,
                 node_dir,
                 agent: agent_id,
@@ -756,7 +788,7 @@ impl AiPanel {
                 Ok(cmd) => cmd,
                 Err(error) => {
                     let _ = panel.update(cx, |panel, cx| {
-                        panel.running = false;
+                        panel.request = Request::Idle;
                         panel.status = Some(error.to_string());
                         cx.notify();
                     });
@@ -787,7 +819,7 @@ impl AiPanel {
                 .await
             {
                 let _ = panel.update(cx, |panel, cx| {
-                    panel.running = false;
+                    panel.request = Request::Idle;
                     panel.status = Some(format!("Snapshot worktree failed: {error}"));
                     cx.notify();
                 });
@@ -814,25 +846,20 @@ impl AiPanel {
             let Some(started) = started else { return };
             match started.await {
                 Ok(run) => {
-                    let files = RunFiles {
-                        workspace: run_ws,
-                        docs: snapshot_docs,
-                        _lock: lock,
-                        tmp,
-                    };
                     let _ = panel.update(cx, |panel, cx| {
                         panel.begin_acp_turn(run, files, &instruction, cx);
                     });
                 }
                 Err(error) => {
                     let _ = panel.update(cx, |panel, cx| {
-                        panel.running = false;
+                        panel.request = Request::Idle;
                         panel.status = Some(error.to_string());
                         cx.notify();
                     });
                 }
             }
-        }));
+        });
+        self.request = Request::Starting { _start: start };
     }
 
     /// Hands a started run its prompt; the turn's end, or the prompt failing, ends the run.
@@ -855,7 +882,7 @@ impl AiPanel {
             RunEvent::Decided(..) => {}
         });
         let permission = cx.new(|cx| PermissionView::new(run.clone(), cx));
-        self.acp_session = Some(AcpSession {
+        self.request = Request::Acp(AcpSession {
             run: run.clone(),
             permission,
             files,
@@ -866,9 +893,11 @@ impl AiPanel {
         cx.spawn(async move |panel, cx| {
             if let Err(error) = prompt_task.await {
                 let _ = panel.update(cx, |panel, cx| {
-                    if panel.acp_session.as_ref().is_some_and(|s| s.run == run) {
-                        panel.acp_session = None;
-                        panel.running = false;
+                    if panel
+                        .acp_session()
+                        .is_some_and(|session| session.run == run)
+                    {
+                        panel.request = Request::Idle;
                         panel.status = Some(format!("ACP prompt failed: {error}"));
                     }
                     cx.notify();
@@ -879,21 +908,29 @@ impl AiPanel {
         cx.notify();
     }
 
+    fn acp_session(&self) -> Option<&AcpSession> {
+        match &self.request {
+            Request::Acp(session) => Some(session),
+            _ => None,
+        }
+    }
+
     /// The permission prompt the panel shows for the running ACP session.
     #[cfg(test)]
     fn acp_permission(&self) -> Option<Entity<PermissionView>> {
-        self.acp_session
-            .as_ref()
-            .map(|session| session.permission.clone())
+        self.acp_session().map(|session| session.permission.clone())
     }
 
     /// A turn's end ends its run: the answer and, in Editar, the proposals stay; the agent, its
     /// home's lock and its temp folder go, so the next prompt to the same agent can start.
     fn finish_acp_turn(&mut self, run: Entity<AgentRun>, cx: &mut Context<Self>) {
-        let Some(session) = self.acp_session.take_if(|session| session.run == run) else {
-            return;
+        let session = match std::mem::replace(&mut self.request, Request::Idle) {
+            Request::Acp(session) if session.run == run => session,
+            other => {
+                self.request = other;
+                return;
+            }
         };
-        self.running = false;
         let text = run.read(cx).assistant_text(cx);
         if !text.is_empty() {
             self.answer = text;
@@ -1090,7 +1127,7 @@ impl Focusable for AiPanel {
 
 impl Render for AiPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_answer = !self.answer.is_empty() && !self.running && self.target.is_some();
+        let has_answer = !self.answer.is_empty() && !self.running() && self.target.is_some();
         let replace_label = match &self.target {
             Some(target) if target.whole_document => "Replace Document",
             _ => "Replace Selection",
@@ -1121,7 +1158,7 @@ impl Render for AiPanel {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(if self.running {
+                    .child(if self.running() {
                         Button::new("ai-stop", "Stop")
                             .style(ButtonStyle::Filled)
                             .on_click(cx.listener(|panel, _, _, cx| {
@@ -1258,11 +1295,7 @@ impl Render for AiPanel {
                             ),
                     )
             }))
-            .children(
-                self.acp_session
-                    .as_ref()
-                    .map(|session| session.permission.clone()),
-            )
+            .children(self.acp_session().map(|session| session.permission.clone()))
             .map(|this| {
                 let (shown_answer, answer_hidden) = proposal_snippet(&self.answer, usize::MAX);
                 this.child(
@@ -1516,7 +1549,7 @@ mod tests {
             .expect("window");
         let half = "a".repeat(ANSWER_MAX / 2 + 1);
         panel.update(cx, |panel, cx| {
-            panel.running = true;
+            panel.request = Request::Pi { stopping: None };
             panel.on_event(pi_rpc::Event::TextDelta(half.clone()), cx);
             assert_eq!(panel.answer.len(), half.len(), "under the cap it is kept");
             panel.on_event(pi_rpc::Event::TextDelta(half.clone()), cx);
@@ -1602,7 +1635,9 @@ mod tests {
         panel.update(cx, |panel, _| {
             assert!(panel.client.is_none(), "the failed pi is let go");
             // The next request is waiting for the login shell to start a new pi.
-            panel.running = true;
+            panel.request = Request::Starting {
+                _start: Task::ready(()),
+            };
             panel.status = Some("Starting pi…".into());
         });
         std::fs::write(&release, "").expect("release");
@@ -1616,14 +1651,15 @@ mod tests {
         }
         // The old pi's Exited follows the grandchild within moments; give it 3 s to arrive.
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        while std::time::Instant::now() < deadline && panel.read_with(cx, |panel, _| panel.running)
+        while std::time::Instant::now() < deadline
+            && panel.read_with(cx, |panel, _| panel.running())
         {
             cx.run_until_parked();
             std::thread::sleep(Duration::from_millis(20));
         }
         panel.read_with(cx, |panel, _| {
             assert!(
-                panel.running,
+                panel.running(),
                 "the old pi ended the new start: {:?}",
                 panel.status
             );
@@ -1648,23 +1684,88 @@ mod tests {
         let config = stand_in_pi(&rig, "exec sleep 30\n");
         panel.update(cx, |panel, cx| {
             panel.client = Some(panel.spawn_pi(config, cx).expect("spawn"));
-            panel.running = true;
+            panel.request = Request::Pi { stopping: None };
             panel.stop(cx);
         });
         cx.executor().advance_clock(STOP_GRACE / 2);
         cx.run_until_parked();
         assert!(
-            panel.read_with(cx, |panel, _| panel.running),
+            panel.read_with(cx, |panel, _| panel.running()),
             "Stop gives pi time to end the run"
         );
         cx.executor().advance_clock(STOP_GRACE);
         cx.run_until_parked();
         panel.read_with(cx, |panel, _| {
-            assert!(!panel.running, "Stop never ended the run");
+            assert!(!panel.running(), "Stop never ended the run");
             assert!(panel.client.is_none(), "pi is shut down");
             let status = panel.status.clone().unwrap_or_default();
             assert!(status.contains("did not stop"), "{status:?}");
         });
+    }
+
+    /// The panel with an idle pi from an earlier request, and Codex starting for this one.
+    /// Returns what the start holds, too: it is dropped when the start is.
+    fn codex_starting_beside_an_idle_pi(
+        window: gpui::WindowHandle<workspace::MultiWorkspace>,
+        rig: &Path,
+        before_send: impl FnOnce(&mut AiPanel, &mut Context<AiPanel>),
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<AiPanel>, std::rc::Weak<()>) {
+        let panel = window
+            .update(cx, |multi, window, cx| {
+                let workspace = multi.workspace().downgrade();
+                cx.new(|cx| AiPanel::new(workspace, window, cx))
+            })
+            .expect("window");
+        let config = stand_in_pi(rig, "exec sleep 30\n");
+        let held = std::rc::Rc::new(());
+        let start = std::rc::Rc::downgrade(&held);
+        panel.update(cx, |panel, cx| {
+            panel.client = Some(panel.spawn_pi(config, cx).expect("spawn"));
+            before_send(panel, cx);
+            panel.backend = BackendChoice::CodexAcp;
+            panel.request = Request::Starting {
+                _start: cx.spawn(async move |_, _| {
+                    let _held = held;
+                    std::future::pending::<()>().await;
+                }),
+            };
+        });
+        (panel, start)
+    }
+
+    /// Model `ai-panel`, StopIsFinal: beta 11's Stop went to the idle pi and left the agent's
+    /// start running, so the agent worked on after the user had stopped it.
+    #[gpui::test]
+    async fn stop_ends_an_agents_start_beside_an_idle_pi(cx: &mut gpui::TestAppContext) {
+        let (_folder, _, window, _) = crate::tests::one_document("doc.txt", b"text\n", cx).await;
+        let rig = tempfile::tempdir().expect("temporary folder");
+        let rig = rig.path().canonicalize().expect("real");
+        let (panel, start) = codex_starting_beside_an_idle_pi(window, &rig, |_, _| {}, cx);
+        panel.update(cx, |panel, cx| panel.stop(cx));
+        cx.run_until_parked();
+        assert_eq!(start.strong_count(), 0, "the start went on after Stop");
+        assert!(!panel.read_with(cx, |panel, _| panel.running()));
+    }
+
+    /// Model `ai-panel`, WorkShowsStop and DeadlineIsPis: neither the idle pi's exit nor a stop
+    /// sent before the request (the backend switch sends one) ends the agent's request.
+    #[gpui::test]
+    async fn an_idle_pi_does_not_end_an_agents_request(cx: &mut gpui::TestAppContext) {
+        let (_folder, _, window, _) = crate::tests::one_document("doc.txt", b"text\n", cx).await;
+        let rig = tempfile::tempdir().expect("temporary folder");
+        let rig = rig.path().canonicalize().expect("real");
+        let (panel, start) =
+            codex_starting_beside_an_idle_pi(window, &rig, |panel, cx| panel.stop(cx), cx);
+        cx.executor().advance_clock(STOP_GRACE * 2);
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| {
+            assert!(panel.running(), "the switch's stop ended the request");
+            panel.on_event(pi_rpc::Event::Exited(Some(0)), cx);
+            assert!(panel.running(), "the idle pi's exit ended the request");
+            assert!(panel.client.is_none());
+        });
+        assert_eq!(start.strong_count(), 1, "the start is still under way");
     }
 
     /// Audit 0.6.0 review: a second Stop (the button again, or a refused tool) keeps the first
@@ -1683,7 +1784,7 @@ mod tests {
         let config = stand_in_pi(&rig, "exec sleep 30\n");
         panel.update(cx, |panel, cx| {
             panel.client = Some(panel.spawn_pi(config, cx).expect("spawn"));
-            panel.running = true;
+            panel.request = Request::Pi { stopping: None };
             panel.stop(cx);
         });
         cx.executor().advance_clock(STOP_GRACE * 2 / 3);
@@ -1693,7 +1794,7 @@ mod tests {
             .advance_clock(STOP_GRACE / 3 + std::time::Duration::from_millis(100));
         cx.run_until_parked();
         panel.read_with(cx, |panel, _| {
-            assert!(!panel.running, "the second Stop put the deadline off");
+            assert!(!panel.running(), "the second Stop put the deadline off");
             assert!(panel.client.is_none(), "pi is shut down");
         });
     }
@@ -2043,7 +2144,7 @@ exec sleep 600
         panel.update(cx, |panel, cx| {
             panel.backend = BackendChoice::CodexAcp;
             panel.agent_mode = true;
-            panel.running = true;
+            panel.request = Request::Pi { stopping: None };
             let files = RunFiles {
                 workspace: run_ws,
                 docs,
@@ -2099,13 +2200,16 @@ exec sleep 600
             format!("printf 'TEXT\\n' > '{}'", file.display())
         })
         .await;
-        until(cx, "the turn ends", |cx| !stub.panel.read(cx).running).await;
+        until(cx, "the turn ends", |cx| !stub.panel.read(cx).running()).await;
 
         let next = stub.home.prepare();
         assert!(next.is_ok(), "the next run may lock the home: {next:?}");
         assert!(!stub.tmp.exists(), "the run's temp folder went with it");
         stub.panel.read_with(cx, |panel, _| {
-            assert!(panel.acp_session.is_none(), "the finished session is gone");
+            assert!(
+                panel.acp_session().is_none(),
+                "the finished session is gone"
+            );
             assert_eq!(panel.proposals.len(), 1, "{:?}", panel.status);
             assert_eq!(panel.proposals[0].proposal.edit.new_text, "TEXT");
         });
@@ -2122,7 +2226,7 @@ exec sleep 600
         })
         .await;
         stub.panel.update(cx, |panel, _| panel.agent_mode = false);
-        until(cx, "the turn ends", |cx| !stub.panel.read(cx).running).await;
+        until(cx, "the turn ends", |cx| !stub.panel.read(cx).running()).await;
 
         stub.panel.read_with(cx, |panel, _| {
             assert_eq!(panel.proposals.len(), 1, "{:?}", panel.status);
@@ -2158,7 +2262,7 @@ printf '%s\n' "$reply" > '{}/reply'"#,
             .read_with(cx, |panel, _| panel.acp_permission())
             .expect("prompt");
         view.update(cx, |view, cx| view.deny(cx));
-        until(cx, "the turn ends", |cx| !stub.panel.read(cx).running).await;
+        until(cx, "the turn ends", |cx| !stub.panel.read(cx).running()).await;
 
         let reply = std::fs::read_to_string(stub.log.join("reply")).expect("the agent's reply");
         assert!(reply.contains(r#""optionId":"no""#), "{reply}");
