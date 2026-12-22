@@ -45,7 +45,7 @@ Only the latest release gets security fixes.
   and the ACP agents' and Agents Notes' boundaries and residuals in
   [docs/SECURITY.md](docs/SECURITY.md).
 - Data at rest and in transit: [docs/security/data-at-rest.md](docs/security/data-at-rest.md).
-- Only the latest release (`1.0.0-beta.11`) receives security fixes.
+- Only the latest release (`1.0.0-beta.12`) receives security fixes.
 
 ## Disclosure
 
