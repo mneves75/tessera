@@ -16,6 +16,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # No job reads debug info: without it the crates build faster and the caches fit GitHub's 10 GB.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: "0"
   GIT_NO_LAZY_FETCH: "1"
 
 # Restore on every run. Only main publishes caches that later PRs and tags can use.
@@ -23,6 +26,7 @@ jobs:
   fmt:
     name: Format check (Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,6 +39,7 @@ jobs:
   pure-crates:
     name: Shared crates (Linux)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,7 +50,10 @@ jobs:
           python3 -I tools/perf/perf_test.py
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain
+      # A stalled restore once held a job for 47 minutes. Without the cache the job only builds more.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        timeout-minutes: 8
+        continue-on-error: true
         with:
           key: shared-ubuntu-2404
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -67,6 +75,7 @@ jobs:
   formal-and-apple:
     name: Formal checks & native crates (macOS)
     runs-on: macos-15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,14 +106,17 @@ jobs:
         run: |
           bin="$RUNNER_TEMP/everystate"
           curl --fail --silent --show-error --location --retry 3 \
-            https://github.com/mattzcarey/everystate/releases/download/v0.4.12/everystate-darwin-arm64.tar.gz \
+            https://github.com/mattzcarey/everystate/releases/download/v0.4.13/everystate-darwin-arm64.tar.gz \
             | tar -xzO everystate > "$bin"
           chmod +x "$bin"
           EVERYSTATE="$bin" docs/formal/check.sh
       # pi_rpc uses the macOS settings writer. plugin_rpc needs sandbox-exec and O_NOFOLLOW_ANY.
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain
+      # A stalled restore once held a job for 47 minutes. Without the cache the job only builds more.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        timeout-minutes: 8
+        continue-on-error: true
         with:
           key: macos-native
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -115,17 +127,25 @@ jobs:
           cargo test --locked -p pi_rpc -- --test-threads=1
           cargo test --locked -p plugin_rpc
           cargo test --locked -p lexilla
+      - name: Verify iOS core crates iOS simulator cross-compile
+        run: |
+          rustup target add aarch64-apple-ios-sim
+          IPHONEOS_DEPLOYMENT_TARGET=26.0 cargo build --locked --target aarch64-apple-ios-sim -p tessera_ios_core -p agentnotes_ios_core
 
   vendor-and-formal:
     name: Vendored Zed & ACP refusals (macOS)
     runs-on: macos-15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain
+      # A stalled restore once held a job for 47 minutes. Without the cache the job only builds more.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        timeout-minutes: 8
+        continue-on-error: true
         with:
           key: macos-tessera
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -138,7 +158,3 @@ jobs:
         run: |
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked -p agent_panel --test refusals --test install --test idle_worker
-      - name: Verify iOS core crates iOS simulator cross-compile
-        run: |
-          rustup target add aarch64-apple-ios-sim
-          IPHONEOS_DEPLOYMENT_TARGET=26.0 cargo build --locked --target aarch64-apple-ios-sim -p tessera_ios_core -p agentnotes_ios_core
