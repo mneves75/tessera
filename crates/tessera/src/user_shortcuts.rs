@@ -39,10 +39,12 @@ struct TrustKey(Vec<u8>);
 
 impl Global for TrustKey {}
 
+type KeyResult = Result<Vec<u8>, Arc<anyhow::Error>>;
+
 /// The key's first read while it runs. All who ask meanwhile share it: two reads that both find
 /// no key would each store a new one, and the last stored need not be the one that signed.
 #[derive(Default)]
-struct KeyRead(Option<Shared<Task<Result<Vec<u8>, Arc<anyhow::Error>>>>>);
+struct KeyRead(Option<Shared<Task<KeyResult>>>);
 
 impl Global for KeyRead {}
 
@@ -271,7 +273,7 @@ fn key(cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
 }
 
 /// The Keychain item, else a new one stored there. A failed read is not kept: the next asks again.
-fn read_key(cx: &App) -> Task<Result<Vec<u8>, Arc<anyhow::Error>>> {
+fn read_key(cx: &App) -> Task<KeyResult> {
     let url = credential_url(cx);
     let read = cx.read_credentials(&url);
     cx.spawn(async move |cx| {
@@ -339,7 +341,7 @@ async fn prepare(cx: &AsyncApp) -> Option<anyhow::Result<Vec<u8>>> {
             && !stored_hmac(cx).is_empty()
     });
     if needs_key {
-        Some(cx.update(|cx| key(cx)).await)
+        Some(cx.update(key).await)
     } else {
         None
     }
@@ -547,10 +549,7 @@ mod tests {
         let (first, second) = cx.update(|cx| (key(cx), key(cx)));
         let first = first.await.expect("a key");
         assert_eq!(first, second.await.expect("a key"));
-        assert_eq!(
-            first,
-            cx.update(|cx| key(cx)).await.expect("the cached key")
-        );
+        assert_eq!(first, cx.update(key).await.expect("the cached key"));
     }
 
     #[gpui::test]
