@@ -380,6 +380,8 @@ struct TesseraTextView: UIViewRepresentable {
     var matchHighlights: [NSRange] = []
     var activeMatchRange: NSRange? = nil
     var scrollToRangeRequest: TextRangeScrollRequest? = nil
+    /// Height of the banners floating over the top edge; reserved as top content inset.
+    var topOverlayInset: CGFloat = 0
     var onCursorChange: ((Int, Int) -> Void)? = nil
     var onUndoStateChange: ((Bool, Bool) -> Void)? = nil
     var onTextViewReady: ((UITextView) -> Void)? = nil
@@ -398,6 +400,7 @@ struct TesseraTextView: UIViewRepresentable {
         view.smartQuotesType = .no
         view.smartInsertDeleteType = .no
         view.alwaysBounceVertical = true
+        view.keyboardDismissMode = .interactive
         view.backgroundColor = .tesseraCanvas
         view.isEditable = isEditable
         view.isSelectable = true
@@ -414,6 +417,7 @@ struct TesseraTextView: UIViewRepresentable {
         context.coordinator.syncedEolEpoch = eolEpoch
         context.coordinator.lastWrapLines = wrapLines
         context.coordinator.lastFontScaleStep = fontScaleStep
+        context.coordinator.applyTopOverlayInset(topOverlayInset, to: view)
         onTextViewReady?(view)
         context.coordinator.emitTelemetry(from: view)
         return view
@@ -458,22 +462,14 @@ struct TesseraTextView: UIViewRepresentable {
             context.coordinator.syncedLoadGeneration = loadGeneration
             context.coordinator.syncedEolEpoch = eolEpoch
             context.coordinator.syncedRevision = revision
-            context.coordinator.lastAppliedBulkEditId = 0
+            context.coordinator.needsTextReconcile = false
             context.coordinator.pendingDelegateSync = false
             textChangedInUI = true
         } else if metadataReset {
             uiView.undoManager?.removeAllActions()
             context.coordinator.syncedEolEpoch = eolEpoch
-            if uiView.markedTextRange == nil && !(uiView.text ?? "").utf8.elementsEqual(text.utf8) {
-                let previousSelection = uiView.selectedRange
-                uiView.text = text
-                let maxLoc = (text as NSString).length
-                let safeLoc = min(previousSelection.location, maxLoc)
-                let safeLen = min(previousSelection.length, maxLoc - safeLoc)
-                uiView.selectedRange = NSRange(location: safeLoc, length: safeLen)
-                textChangedInUI = true
-            }
-            context.coordinator.syncedRevision = revision
+            context.coordinator.needsTextReconcile = true
+            textChangedInUI = context.coordinator.reconcileTextIfNeeded(on: uiView, text: text, revision: revision)
         } else if context.coordinator.applyPendingBulkEditIfNeeded(on: uiView, bulkEdit: latestBulkEdit) {
             let appliedId = latestBulkEdit?.id
             textChangedInUI = true
@@ -482,16 +478,11 @@ struct TesseraTextView: UIViewRepresentable {
                     onConsumeBulkEdit(appliedId)
                 }
             }
-        } else if uiView.markedTextRange == nil && !(uiView.text ?? "").utf8.elementsEqual(text.utf8) {
-            let previousSelection = uiView.selectedRange
-            uiView.text = text
-            let maxLoc = (text as NSString).length
-            let safeLoc = min(previousSelection.location, maxLoc)
-            let safeLen = min(previousSelection.length, maxLoc - safeLoc)
-            uiView.selectedRange = NSRange(location: safeLoc, length: safeLen)
-            context.coordinator.syncedRevision = revision
+        } else if context.coordinator.reconcileTextIfNeeded(on: uiView, text: text, revision: revision) {
             textChangedInUI = true
         }
+
+        context.coordinator.applyTopOverlayInset(topOverlayInset, to: uiView)
 
         if let scrollReq = scrollToRangeRequest,
            scrollReq.id != context.coordinator.lastHandledScrollRequestId {
@@ -533,15 +524,67 @@ struct TesseraTextView: UIViewRepresentable {
         var syncedRevision: UInt64 = 0
         var syncedLoadGeneration: UInt64 = 0
         var syncedEolEpoch: UInt64 = 0
-        var lastAppliedBulkEditId: UInt64 = 0
         var undoInvalidationToken: UInt64 = 0
         var lastWrapLines: Bool = true
         var lastFontScaleStep: Int = 0
         var lastHandledScrollRequestId: UInt64 = 0
         var pendingDelegateSync = false
+        /// Set when the view may hold text the model never accepted, so the next update compares
+        /// even though the revision did not move.
+        var needsTextReconcile = false
+        private var topOverlayInset: CGFloat = 0
 
         init(parent: TesseraTextView) {
             self.parent = parent
+        }
+
+        /// Mirrors the model text into the view. Comparing a large document is linear, so it runs
+        /// only when the model revision moved or an edit bypassed the delta path, not on every
+        /// cursor move. Returns whether the view text was replaced.
+        func reconcileTextIfNeeded(on uiView: UITextView, text: String, revision: UInt64) -> Bool {
+            guard syncedRevision != revision || needsTextReconcile,
+                  uiView.markedTextRange == nil else {
+                return false
+            }
+            syncedRevision = revision
+            needsTextReconcile = false
+            guard !(uiView.text ?? "").utf8.elementsEqual(text.utf8) else {
+                return false
+            }
+            let previousSelection = uiView.selectedRange
+            uiView.text = text
+            let maxLoc = (text as NSString).length
+            let safeLoc = min(previousSelection.location, maxLoc)
+            let safeLen = min(previousSelection.length, maxLoc - safeLoc)
+            uiView.selectedRange = NSRange(location: safeLoc, length: safeLen)
+            return true
+        }
+
+        /// Reserves room for the banners floating over the top edge. While the text is being edited
+        /// the room only grows, and the text moves only when the caret would be covered; it shrinks
+        /// once editing ends. A view resting at the top follows the inset, so its first line stays
+        /// visible.
+        func applyTopOverlayInset(_ inset: CGFloat, to view: UITextView) {
+            topOverlayInset = inset
+            let editing = view.isFirstResponder
+            guard abs(view.contentInset.top - inset) > 0.5,
+                  !editing || inset > view.contentInset.top else { return }
+            let wasAtTop = view.contentOffset.y <= -view.adjustedContentInset.top + 0.5
+            view.contentInset.top = inset
+            view.verticalScrollIndicatorInsets.top = inset
+            let top = -view.adjustedContentInset.top
+            if editing, let caret = view.selectedTextRange?.start {
+                let caretTop = view.caretRect(for: caret).minY
+                if caretTop.isFinite {
+                    view.contentOffset.y = max(top, min(view.contentOffset.y, caretTop + top))
+                }
+            } else if wasAtTop {
+                view.contentOffset.y = top
+            }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            applyTopOverlayInset(topOverlayInset, to: textView)
         }
 
         func emitTelemetry(from view: UITextView) {
@@ -576,19 +619,23 @@ struct TesseraTextView: UIViewRepresentable {
             emitTelemetry(from: textView)
         }
 
+        /// Applies a bulk edit to the text it was made on. Its id is the revision it produced, so a
+        /// view that already shows it, or that is further behind, is left to
+        /// `reconcileTextIfNeeded`.
         @discardableResult
         func applyPendingBulkEditIfNeeded(
             on uiView: UITextView,
             bulkEdit: PendingBulkEdit?
         ) -> Bool {
             guard let bulkEdit,
-                  bulkEdit.id != lastAppliedBulkEditId,
+                  bulkEdit.id == parent.revision,
+                  bulkEdit.id == syncedRevision &+ 1,
+                  !needsTextReconcile,
                   bulkEdit.loadGeneration == syncedLoadGeneration,
                   bulkEdit.eolEpoch == syncedEolEpoch,
                   uiView.markedTextRange == nil else {
                 return false
             }
-            lastAppliedBulkEditId = bulkEdit.id
             let previousSelection = uiView.selectedRange
             let oldLength = (bulkEdit.oldFragment as NSString).length
             if bulkEdit.location >= 0 && bulkEdit.location + oldLength <= uiView.textStorage.length {
@@ -720,6 +767,8 @@ struct TesseraTextView: UIViewRepresentable {
                         toSelection: updatedSelection,
                         delta: editOutcome.exceptionDelta.inverted
                     )
+                } else {
+                    needsTextReconcile = true
                 }
                 syncedRevision = editOutcome.updatedRevision
                 pendingDelegateSync = false
@@ -943,6 +992,7 @@ struct TesseraTextView: UIViewRepresentable {
                 return
             }
             parent.onFallbackTextChange(textView.text ?? "", syncedLoadGeneration)
+            needsTextReconcile = true
             emitTelemetry(from: textView)
         }
 

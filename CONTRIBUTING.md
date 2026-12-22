@@ -35,7 +35,7 @@ rustup run 1.100.0 cargo test --locked \
 ## Architecture & Rules
 
 1. **Pure crates stay decoupled:** `npp_core`, `safe_save`, `pi_rpc`, `plugin_rpc`, `run_workspace`, `notes_core`, and `shortcuts_text` never depend on Zed or GPUI.
-2. **Zed is pinned, never edited ad hoc:** all Zed git dependencies pin one tag (`v1.31.0` in `Cargo.toml`). Any patch to a Zed crate lives in `vendor/zed/<crate>.patch`, is recorded in [`docs/spec/portability-ledger.csv`](docs/spec/portability-ledger.csv), and is regenerated and verified via:
+2. **Zed is pinned, never edited ad hoc:** all Zed git dependencies pin one tag (`v1.33.0` in `Cargo.toml`). Any patch to a Zed crate lives in `vendor/zed/<crate>.patch`, is recorded in [`docs/spec/portability-ledger.csv`](docs/spec/portability-ledger.csv), and is regenerated and verified via:
    ```bash
    python3 -I tools/vendor_zed.py --check
    ```

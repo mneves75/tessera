@@ -2658,6 +2658,198 @@ final class TesseraIOSTests: XCTestCase {
         XCTAssertTrue(lossyReadOnly.showsByteProtectionSection)
     }
 
+    func testMatchSnippetWindowsAroundTheMatchWithoutSplittingCharacters() {
+        // A match in the middle of a long line keeps about sixty units on each side.
+        let filler = String(repeating: "x", count: 500)
+        let line = filler + "NEEDLE" + filler
+        let mid = MatchSnippet.make(in: line, utf16Start: 500, utf16End: 506)
+        XCTAssertEqual(mid, "…" + String(repeating: "x", count: 60) + "NEEDLE" + String(repeating: "x", count: 60) + "…")
+
+        // At either end of the text there is nothing to elide.
+        XCTAssertEqual(MatchSnippet.make(in: "NEEDLE tail", utf16Start: 0, utf16End: 6), "NEEDLE tail")
+        XCTAssertEqual(MatchSnippet.make(in: "head NEEDLE", utf16Start: 5, utf16End: 11), "head NEEDLE")
+        XCTAssertEqual(MatchSnippet.make(in: "", utf16Start: 0, utf16End: 0), "")
+        XCTAssertEqual(MatchSnippet.make(in: "abc", utf16Start: 3, utf16End: 3), "abc")
+        XCTAssertEqual(MatchSnippet.make(in: "abc", utf16Start: 9, utf16End: 12), "")
+
+        // Context stays on the match's own line.
+        let lines = "first line\nsecond NEEDLE here\nthird line"
+        let start = (lines as NSString).range(of: "NEEDLE").location
+        XCTAssertEqual(MatchSnippet.make(in: lines, utf16Start: start, utf16End: start + 6), "second NEEDLE here")
+
+        // A window edge that lands inside a surrogate pair moves off it.
+        let astral = String(repeating: "😀", count: 100) + "NEEDLE" + String(repeating: "😀", count: 100)
+        let astralSnippet = MatchSnippet.make(in: astral, utf16Start: 200, utf16End: 206, context: 61)
+        XCTAssertEqual(astralSnippet, "…" + String(repeating: "😀", count: 30) + "NEEDLE" + String(repeating: "😀", count: 30) + "…")
+        XCTAssertFalse(astralSnippet.unicodeScalars.contains("\u{FFFD}"))
+
+        // A grapheme built from several scalars (family emoji, flag, combining mark) is kept whole or dropped whole.
+        for cluster in ["👨‍👩‍👧‍👦", "🇧🇷", "e\u{0301}"] {
+            let width = cluster.utf16.count
+            let text = String(repeating: cluster, count: 40) + "NEEDLE" + String(repeating: cluster, count: 40)
+            let needle = 40 * width
+            for context in 1...(width * 3) {
+                let snippet = MatchSnippet.make(in: text, utf16Start: needle, utf16End: needle + 6, context: context)
+                let whole = context / width
+                let expected = "…" + String(repeating: cluster, count: whole) + "NEEDLE"
+                    + String(repeating: cluster, count: whole) + "…"
+                XCTAssertEqual(snippet, expected, "cluster \(cluster) context \(context)")
+            }
+        }
+
+        // A match that begins inside a grapheme shows the whole grapheme rather than half of it.
+        let combining = "abce\u{0301}def"
+        XCTAssertEqual(MatchSnippet.make(in: combining, utf16Start: 4, utf16End: 5, context: 0), "…e\u{0301}…")
+
+        // A very long match is cut, and so is a line of several megabytes.
+        let huge = String(repeating: "ab", count: 2_000_000) + "NEEDLE" + String(repeating: "cd", count: 2_000_000)
+        let hugeSnippet = MatchSnippet.make(in: huge, utf16Start: 4_000_000, utf16End: 4_000_006)
+        XCTAssertEqual(hugeSnippet.utf16.count, 60 + 6 + 60 + 2)
+        XCTAssertTrue(hugeSnippet.contains("NEEDLE"))
+        let wholeLine = MatchSnippet.make(in: huge, utf16Start: 0, utf16End: (huge as NSString).length)
+        XCTAssertEqual(wholeLine, String(repeating: "ab", count: 60) + "…")
+    }
+
+    @MainActor
+    func testTextViewComparesTextOnlyWhenRevisionMovesOrAnEditBypassedTheModel() throws {
+        let doc = TesseraBoundDocument(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("revision-guard.txt")
+        )
+        doc.applyDecoded(try TesseraCoreBridge.decode(data: Data("alpha\nbeta\n".utf8)))
+        let gen = doc.model.syncedLoadGeneration
+        func makeRepresentable() -> TesseraTextView { TesseraTextView(
+            text: doc.model.text,
+            revision: doc.model.revision,
+            loadGeneration: gen,
+            eolEpoch: doc.model.eolEpoch,
+            latestBulkEdit: doc.model.latestBulkEdit,
+            wrapLines: true,
+            isEditable: true,
+            onApplyMultiRangeEdit: { ranges, rep, preserveBreaks, expectedGen in
+                doc.applyMultiRangeCanvasEdit(
+                    ranges: ranges,
+                    replacement: rep,
+                    preserveBreaks: preserveBreaks,
+                    expectedLoadGeneration: expectedGen
+                )
+            },
+            onApplyCanvasEdit: { loc, len, rep, preserveBreaks, expectedGen in
+                doc.applyCanvasEdit(location: loc, length: len, replacement: rep, preserveBreaks: preserveBreaks, expectedLoadGeneration: expectedGen)
+            },
+            onApplyUndoDelta: { loc, repLen, fragment, delta, expectedGen, expectedEpoch in
+                doc.applyUndoDelta(location: loc, replaceLength: repLen, fragment: fragment, exceptionDelta: delta, expectedLoadGeneration: expectedGen, expectedEolEpoch: expectedEpoch)
+            },
+            onApplyBatchUndoDelta: { segments, expectedGen, expectedEpoch in
+                doc.applyBatchUndoDelta(segments: segments, expectedLoadGeneration: expectedGen, expectedEolEpoch: expectedEpoch)
+            },
+            onConsumeBulkEdit: { doc.clearBulkEditIfMatching($0) },
+            onFallbackTextChange: { updated, expectedGen in
+                _ = doc.updateText(updated, expectedLoadGeneration: expectedGen)
+            }
+        ) }
+        let coordinator = makeRepresentable().makeCoordinator()
+        let textView = UITextView()
+        textView.text = doc.model.text
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        coordinator.syncedLoadGeneration = gen
+        coordinator.syncedEolEpoch = doc.model.eolEpoch
+        coordinator.syncedRevision = doc.model.revision
+
+        // Cursor moves re-run the update with the same revision: the text is neither walked nor rewritten.
+        textView.text = "left alone"
+        XCTAssertFalse(coordinator.reconcileTextIfNeeded(on: textView, text: doc.model.text, revision: doc.model.revision))
+        XCTAssertEqual(textView.text, "left alone")
+
+        // A model edit made outside the view moves the revision and is mirrored, selection clamped.
+        textView.selectedRange = NSRange(location: 10, length: 0)
+        XCTAssertTrue(doc.updateText("alpha\n", expectedLoadGeneration: gen))
+        XCTAssertTrue(coordinator.reconcileTextIfNeeded(on: textView, text: doc.model.text, revision: doc.model.revision))
+        XCTAssertEqual(textView.text, "alpha\n")
+        XCTAssertEqual(textView.selectedRange, NSRange(location: 6, length: 0))
+        XCTAssertFalse(coordinator.reconcileTextIfNeeded(on: textView, text: doc.model.text, revision: doc.model.revision))
+
+        // An edit the model refuses leaves the revision where it was; the view must still be put back.
+        let revisionBeforeRefusal = doc.model.revision
+        doc.model.isClosing = true
+        textView.text = "alpha\ntyped while closing"
+        coordinator.textViewDidChange(textView)
+        XCTAssertEqual(doc.model.revision, revisionBeforeRefusal)
+        XCTAssertEqual(doc.model.text, "alpha\n")
+        XCTAssertTrue(coordinator.reconcileTextIfNeeded(on: textView, text: doc.model.text, revision: doc.model.revision))
+        XCTAssertEqual(textView.text, "alpha\n")
+        doc.model.isClosing = false
+
+        // A bulk edit is applied once: a view that already shows it leaves it alone.
+        XCTAssertTrue(doc.model.applyTextAndExceptions(text: "Xalpha\n", exceptions: [], recordBulkActionName: "Sort"))
+        let edit = try XCTUnwrap(doc.model.latestBulkEdit)
+        coordinator.parent = makeRepresentable()
+        textView.text = doc.model.text
+        coordinator.syncedRevision = doc.model.revision
+        XCTAssertFalse(coordinator.applyPendingBulkEditIfNeeded(on: textView, bulkEdit: edit))
+        XCTAssertEqual(textView.text, "Xalpha\n")
+
+        // A view more than one revision behind takes the whole text, not an edit made on another one.
+        textView.text = "older"
+        coordinator.syncedRevision = doc.model.revision - 2
+        XCTAssertFalse(coordinator.applyPendingBulkEditIfNeeded(on: textView, bulkEdit: edit))
+        XCTAssertTrue(coordinator.reconcileTextIfNeeded(on: textView, text: doc.model.text, revision: doc.model.revision))
+        XCTAssertEqual(textView.text, "Xalpha\n")
+    }
+
+    @MainActor
+    private func makeEmptyRepresentable() -> TesseraTextView {
+        TesseraTextView(
+            text: "",
+            revision: 0,
+            loadGeneration: 0,
+            eolEpoch: 0,
+            latestBulkEdit: nil,
+            wrapLines: true,
+            isEditable: true,
+            onApplyMultiRangeEdit: { _, _, _, _ in .rejected },
+            onApplyCanvasEdit: { _, _, _, _, _ in .rejected },
+            onApplyUndoDelta: { _, _, _, _, _, _ in nil },
+            onApplyBatchUndoDelta: { _, _, _ in nil },
+            onConsumeBulkEdit: { _ in },
+            onFallbackTextChange: { _, _ in }
+        )
+    }
+
+    @MainActor
+    func testABannerNeverCoversTheCaretAndLeavesOtherTextStill() throws {
+        final class EditingTextView: UITextView {
+            var editing = true
+            override var isFirstResponder: Bool { editing }
+        }
+        let coordinator = TesseraTextView.Coordinator(parent: makeEmptyRepresentable())
+        let view = EditingTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        view.text = String(repeating: "line\n", count: 200)
+        view.layoutIfNeeded()
+
+        // The caret is on the first line, where the banner lands: the text moves clear of it.
+        view.selectedRange = NSRange(location: 0, length: 0)
+        view.contentOffset = .zero
+        coordinator.applyTopOverlayInset(60, to: view)
+        let caret = view.caretRect(for: try XCTUnwrap(view.selectedTextRange).start)
+        XCTAssertGreaterThanOrEqual(caret.minY - view.contentOffset.y, 60)
+
+        // Once the banner goes, the space stays until editing ends, so nothing jumps.
+        let resting = view.contentOffset
+        coordinator.applyTopOverlayInset(0, to: view)
+        XCTAssertEqual(view.contentOffset, resting)
+        view.editing = false
+        coordinator.textViewDidEndEditing(view)
+        XCTAssertEqual(view.contentInset.top, 0)
+
+        // The caret is well below the banner: the text does not move.
+        view.editing = true
+        view.selectedRange = NSRange(location: 60, length: 0)
+        view.contentOffset = .zero
+        coordinator.applyTopOverlayInset(60, to: view)
+        XCTAssertEqual(view.contentOffset, .zero)
+    }
+
     @MainActor
     func testExportPresentationFailureCleansUpPendingExportAndTempDir() throws {
         let exportDir = FileManager.default.temporaryDirectory

@@ -632,8 +632,10 @@ impl Conversion {
 }
 
 impl Document {
-    /// The format that writes `snapshot`'s text, with its exceptions where they are now.
-    fn format_at(&self, snapshot: &BufferSnapshot) -> Option<Format> {
+    /// The encoding and EOL mode `snapshot`'s text is written in, and how many of the oldest
+    /// exceptions a conversion replaced. The exceptions are left out: a document can have one per
+    /// line, and the status bar asks after every edit.
+    fn mode_at(&self, snapshot: &BufferSnapshot) -> Option<(Format, usize)> {
         let mut format = self.format.clone()?;
         // Undo is last in, first out, so the newest conversion that applies decides; after it no
         // break differs from its EOL.
@@ -646,6 +648,12 @@ impl Document {
             format.eol = Some(conversion.eol);
         }
         let overridden = conversion.map_or(0, |conversion| conversion.overrides);
+        Some((format, overridden))
+    }
+
+    /// The format that writes `snapshot`'s text, with its exceptions where they are now.
+    fn format_at(&self, snapshot: &BufferSnapshot) -> Option<Format> {
+        let (mut format, overridden) = self.mode_at(snapshot)?;
         let mut exceptions: Vec<(usize, Eol)> = self.exceptions[overridden..]
             .iter()
             .filter(|(anchor, _)| anchor.is_valid(snapshot))
@@ -2720,7 +2728,8 @@ impl Documents {
         let format = document
             .snapshots
             .back()
-            .and_then(|snapshot| document.format_at(snapshot));
+            .and_then(|snapshot| document.mode_at(snapshot))
+            .map(|(format, _)| format);
         Some(Status {
             read_only: document.read_only.clone(),
             encoding: format.as_ref().map(encoding_name),

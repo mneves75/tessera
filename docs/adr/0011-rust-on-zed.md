@@ -9,10 +9,10 @@ ADR 0010 (no sandbox, hardened runtime) stay. The Swift build was archived in `a
 ## Decision
 
 - **Language and build.** One Cargo workspace at the repository root, edition 2024, toolchain
-  pinned to Zed's own (`rust-toolchain.toml`: 1.100.0 at Zed v1.31.0). Cargo runs through rustup
+  pinned to Zed's own (`rust-toolchain.toml`: 1.100.0 at Zed v1.33.0). Cargo runs through rustup
   (`rustup run 1.100.0 cargo …` or the rustup proxy); Homebrew's `cargo` ignores the pin.
-- **Zed as a pinned library.** Zed's crates are git dependencies at one tag (`v1.31.0`, commit
-  `d62d34e`), locked by `Cargo.lock`. The workspace copies what a git dependency does not inherit:
+- **Zed as a pinned library.** Zed's crates are git dependencies at one tag (`v1.33.0`, commit
+  `3b41dc2`), and GPUI at the revision that tag names, locked by `Cargo.lock`. The workspace copies what a git dependency does not inherit:
   Zed's `[patch.crates-io]` entries that are in our graph, its `rustflags`
   (`-C symbol-mangling-version=v0 --cfg tokio_unstable`) and its dev profile. `util` is built with
   `debug-embed`, because Zed's debug builds otherwise read assets from the nearest `.git` at run

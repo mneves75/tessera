@@ -2,6 +2,40 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.0.0-beta.12 — 2026-12-22
+
+### Fixed
+
+- **AI panel:** Stop now ends the request you see. It could end an idle pi while an agent was
+  starting, and it hid itself while the agent worked. A stopped agent also ends when it never
+  answered.
+- **Agents Notes:** text typed while a note moves to the Trash is kept.
+- **iOS apps:** banners, search results, progress and counters no longer push the text or the list
+  under your finger. Touch targets are at least 44 points, and the notes inspector shows its title
+  and close button on iPhone. The Markdown preview keeps paragraphs, headings and lists apart.
+- **Agents Notes for iOS:** saving keeps a byte order mark, and a new title that would break the
+  links to a note is refused. A link in the Markdown preview opens only if it is a web address.
+- A `TRASH` folder in any letter case is the Trash, not a folder of notes.
+- A `]]` after many unclosed `[[` no longer makes a note slow to scan: 64 KiB took 288 ms and now takes
+  0.27 ms.
+- When npm fails while an agent installs, its error code is kept, so the fallback to an older
+  version runs.
+- Two shortcut files signed for the first time at once now share one signing key.
+
+### Changed
+
+- Zed moves to 1.33.0 and GPUI to the revision it names. Every other dependency is at the newest
+  release that Zed's versions allow. 55 of the 57 accepted security advisories are resolved.
+- Zed 1.33 may download Node by default. Both apps refuse that, and never run a Node they find.
+- Matching a brace 1 MiB away is 12 times faster, and a tag 1.7 times
+  ([measurements](docs/specs/perf-hillclimb/beta-12.md)).
+- CI runs both apps' own tests, and every job has a time limit.
+
+### Removed
+
+- A file copy path, a second secret scanner and three test-only SHA-256 implementations that
+  nothing else used.
+
 ## 1.0.0-beta.11 — 2026-12-16
 
 - Add persistent conditional `ETag` / `If-None-Match` HTTP registry caching across

@@ -296,7 +296,15 @@ pub(crate) fn tint(
     focused: bool,
     cx: &App,
 ) -> (Option<Hsla>, Option<Hsla>) {
-    let look = look(cx);
+    // Asked for each tab on every draw: the look is the one applied, not read again from config.
+    let read;
+    let look = match cx.try_global::<Applied>() {
+        Some(Applied(look, ..)) => look,
+        None => {
+            read = look(cx);
+            &read
+        }
+    };
     let dark = matches!(cx.theme().appearance, theme::Appearance::Dark);
     let individual = individual(item, active && focused, cx);
     let widget = |name: &str, background: bool, default: [u8; 3]| {

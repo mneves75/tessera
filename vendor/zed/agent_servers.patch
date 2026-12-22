@@ -17,10 +17,10 @@ index 20fbafc..6403ba1 100644
              agent_id.clone(),
              project.clone(),
 diff --git a/src/acp/v1.rs b/src/acp/v1.rs
-index ca2b95c..a3452d2 100644
+index ac3c7d4..e1a049e 100644
 --- a/src/acp/v1.rs
 +++ b/src/acp/v1.rs
-@@ -520,7 +520,10 @@ fn client_builder(
+@@ -521,7 +521,10 @@ fn client_builder(
  fn client_capabilities_for_agent(agent_id: &AgentId) -> acp::ClientCapabilities {
      let mut meta = acp::Meta::from_iter([
          ("terminal_output".into(), true.into()),
@@ -32,7 +32,7 @@ index ca2b95c..a3452d2 100644
      ]);
  
      if agent_id.as_ref() == CURSOR_ID {
-@@ -536,11 +539,14 @@ fn client_capabilities_for_agent(agent_id: &AgentId) -> acp::ClientCapabilities
+@@ -537,11 +540,14 @@ fn client_capabilities_for_agent(agent_id: &AgentId) -> acp::ClientCapabilities
          .notices(acp::NoticeCapabilities::new());
  
      acp::ClientCapabilities::new()
@@ -51,7 +51,17 @@ index ca2b95c..a3452d2 100644
          .session(session_capabilities)
          .elicitation(
              acp::ElicitationCapabilities::new()
-@@ -1285,11 +1291,24 @@ struct SessionDirectories {
+@@ -848,6 +854,9 @@ impl AcpConnection {
+     }
+ 
+     fn mcp_servers_for_project(&self, project: &Entity<Project>, cx: &App) -> Vec<acp::McpServer> {
++        if NO_PROJECT_MCP_SERVERS {
++            return Vec::new();
++        }
+         let capabilities = &self.agent_capabilities.mcp_capabilities;
+         mcp_configurations_for_project(project, cx)
+             .into_iter()
+@@ -1298,11 +1307,24 @@ struct SessionDirectories {
      additional_directories: Vec<PathBuf>,
  }
  
@@ -76,7 +86,7 @@ index ca2b95c..a3452d2 100644
      }
  
      fn into_load_session_request(
-@@ -1300,6 +1319,7 @@ impl SessionDirectories {
+@@ -1313,6 +1335,7 @@ impl SessionDirectories {
          acp::LoadSessionRequest::new(acp::SessionId::new(session_id.0), self.cwd)
              .additional_directories(self.additional_directories)
              .mcp_servers(mcp_servers)
@@ -84,7 +94,7 @@ index ca2b95c..a3452d2 100644
      }
  
      fn into_resume_session_request(
-@@ -1310,6 +1330,7 @@ impl SessionDirectories {
+@@ -1323,6 +1346,7 @@ impl SessionDirectories {
          acp::ResumeSessionRequest::new(acp::SessionId::new(session_id.0), self.cwd)
              .additional_directories(self.additional_directories)
              .mcp_servers(mcp_servers)
@@ -92,7 +102,7 @@ index ca2b95c..a3452d2 100644
      }
  }
  
-@@ -5858,7 +5879,7 @@ mod tests {
+@@ -5915,7 +5939,7 @@ mod tests {
              Some(&serde_json::json!(true))
          );
          assert_eq!(meta.get("terminal_output"), Some(&serde_json::json!(true)));
@@ -101,7 +111,7 @@ index ca2b95c..a3452d2 100644
      }
  
      #[test]
-@@ -10187,7 +10208,14 @@ exit 7
+@@ -10333,6 +10357,10 @@ exit 7
      }
  }
  
@@ -109,14 +119,10 @@ index ca2b95c..a3452d2 100644
 +/// sandbox.
 +const NO_PROJECT_MCP_SERVERS: bool = true;
 +
- fn mcp_servers_for_project(project: &Entity<Project>, cx: &App) -> Vec<acp::McpServer> {
-+    if NO_PROJECT_MCP_SERVERS {
-+        return Vec::new();
-+    }
-     mcp_configurations_for_project(project, cx)
-         .into_iter()
-         .map(|(name, configuration)| match &*configuration {
-@@ -10471,12 +10499,19 @@ fn handle_complete_elicitation(
+ fn mcp_server(
+     name: String,
+     configuration: &ContextServerConfiguration,
+@@ -10611,12 +10639,19 @@ fn handle_complete_elicitation(
      );
  }
  
@@ -136,7 +142,7 @@ index ca2b95c..a3452d2 100644
      let thread = match session_thread(ctx, &acp_v2::SessionId::new(args.session_id.0)) {
          Ok(t) => t,
          Err(e) => return respond_err(responder, e),
-@@ -10512,6 +10547,9 @@ fn handle_read_text_file(
+@@ -10652,6 +10687,9 @@ fn handle_read_text_file(
      cx: &mut AsyncApp,
      ctx: &ClientContext,
  ) {
@@ -146,7 +152,7 @@ index ca2b95c..a3452d2 100644
      let thread = match session_thread(ctx, &acp_v2::SessionId::new(args.session_id.0)) {
          Ok(t) => t,
          Err(e) => return respond_err(responder, e),
-@@ -10775,6 +10813,9 @@ fn handle_create_terminal(
+@@ -10915,6 +10953,9 @@ fn handle_create_terminal(
      cx: &mut AsyncApp,
      ctx: &ClientContext,
  ) {
@@ -157,10 +163,10 @@ index ca2b95c..a3452d2 100644
          Ok(t) => t,
          Err(e) => return respond_err(responder, e),
 diff --git a/src/acp/v2.rs b/src/acp/v2.rs
-index 3a86665..60a374b 100644
+index f406d89..8647a05 100644
 --- a/src/acp/v2.rs
 +++ b/src/acp/v2.rs
-@@ -409,19 +409,12 @@ impl AcpV2Connection {
+@@ -407,19 +407,12 @@ impl AcpV2Connection {
                  log::debug!("ACP startup drain observer was released");
              }
          }
@@ -182,7 +188,7 @@ index 3a86665..60a374b 100644
          let initialize_request =
              acp::InitializeRequest::new(ProtocolVersion::V2, info).capabilities(capabilities);
          let initialize_response = match connection
-@@ -8230,14 +8223,8 @@ done
+@@ -8334,14 +8327,8 @@ done
                      async move |request: acp::InitializeRequest,
                                  responder: Responder<acp::InitializeResponse>,
                                  _| {

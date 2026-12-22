@@ -60,6 +60,8 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
     private var inFlightRevealSourceURL: URL?
     private var revealImportSuppressed = false
     private var pendingPostRevealImportSuppression: (source: URL, destination: URL)?
+    private var openingIndicator: UIView?
+    private var openingIndicatorTask: Task<Void, Never>?
     var revealDocumentOverride: ((URL, @escaping (URL?, Error?) -> Void) -> Void)?
     var presentDocumentOverride: (@MainActor (URL) async -> Void)?
 
@@ -240,9 +242,11 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         }
 
         isOpeningDocument = true
+        showOpeningIndicator(named: url.lastPathComponent)
         let document = TesseraBoundDocument(fileURL: url)
         let opened = await document.open()
         document.syncFromState()
+        hideOpeningIndicator()
         isOpeningDocument = false
         guard opened else {
             presentAlert(
@@ -278,6 +282,60 @@ final class TesseraDocumentBrowserController: UIDocumentBrowserViewController,
         nav.modalPresentationStyle = .fullScreen
         nav.view.tintColor = .tesseraAccent
         present(nav, animated: true)
+    }
+
+    /// Floats a spinner over the browser while a document loads. It is an overlay, so nothing in
+    /// the browser moves, and it waits a moment so a fast open does not flash it.
+    @MainActor
+    private func showOpeningIndicator(named name: String) {
+        hideOpeningIndicator()
+        openingIndicatorTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+
+            let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.startAnimating()
+            let label = UILabel()
+            label.text = "Opening…"
+            label.font = .preferredFont(forTextStyle: .subheadline)
+            label.adjustsFontForContentSizeCategory = true
+            label.textColor = .label
+            let stack = UIStackView(arrangedSubviews: [spinner, label])
+            stack.axis = .horizontal
+            stack.alignment = .center
+            stack.spacing = 10
+            stack.translatesAutoresizingMaskIntoConstraints = false
+
+            let card = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+            card.layer.cornerRadius = 12
+            card.layer.cornerCurve = .continuous
+            card.clipsToBounds = true
+            card.isUserInteractionEnabled = false
+            card.isAccessibilityElement = true
+            card.accessibilityLabel = "Opening \(name)"
+            card.translatesAutoresizingMaskIntoConstraints = false
+            card.contentView.addSubview(stack)
+            self.view.addSubview(card)
+            NSLayoutConstraint.activate([
+                stack.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 14),
+                stack.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -14),
+                stack.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 18),
+                stack.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -18),
+                card.centerXAnchor.constraint(equalTo: self.view.centerXAnchor),
+                card.centerYAnchor.constraint(equalTo: self.view.centerYAnchor),
+                card.leadingAnchor.constraint(greaterThanOrEqualTo: self.view.leadingAnchor, constant: 20),
+            ])
+            self.openingIndicator = card
+            UIAccessibility.post(notification: .announcement, argument: "Opening \(name)")
+        }
+    }
+
+    @MainActor
+    private func hideOpeningIndicator() {
+        openingIndicatorTask?.cancel()
+        openingIndicatorTask = nil
+        openingIndicator?.removeFromSuperview()
+        openingIndicator = nil
     }
 
     @MainActor

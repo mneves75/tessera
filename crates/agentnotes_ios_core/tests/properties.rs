@@ -237,6 +237,7 @@ proptest! {
             Just(".oculta.md".to_owned()),
             Just("sub/.oculta.md".to_owned()),
             Just("Trash/apagada.md".to_owned()),
+            Just("TRASH/apagada.md".to_owned()),
             Just("i/imagem.md".to_owned()),
             Just("files/doc.md".to_owned()),
             Just("nota.html".to_owned()),
@@ -252,6 +253,8 @@ proptest! {
             Just("Trash/sub".to_owned()),
             Just("i".to_owned()),
             Just("files".to_owned()),
+            Just("Files".to_owned()),
+            Just("trash/sub".to_owned()),
             Just("dir\0bad".to_owned()),
         ],
         bad_title in prop_oneof![

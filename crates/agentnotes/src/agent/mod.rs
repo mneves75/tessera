@@ -497,7 +497,7 @@ fn starter(
         let fs = ::fs::RealFs::new(None, cx.background_executor().clone());
         let project = Project::local(
             app_state.client.clone(),
-            node_runtime::NodeRuntime::unavailable(),
+            app_state.managed_resources.clone(),
             app_state.user_store.clone(),
             app_state.languages.clone(),
             fs,

@@ -5,7 +5,7 @@ members = ["crates/*", "examples/plugins/*"]
 exclude = ["vendor"]
 
 [workspace.package]
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 edition = "2024"
 rust-version = "1.100.0"
 license = "GPL-3.0-or-later"
@@ -33,7 +33,7 @@ safe_save = { path = "crates/safe_save" }
 tessera_cli = { path = "crates/tessera_cli" }
 tessera_features = { path = "crates/tessera_features" }
 
-# Third-party crates shared across workspace members (aligned with Zed v1.32.0 where applicable)
+# Third-party crates shared across workspace members (aligned with Zed v1.33.0 where applicable)
 anyhow = "1.0"
 async-tar = "0.7"
 async-trait = "0.1"
@@ -73,56 +73,57 @@ urlencoding = "2"
 raw-window-handle = "0.6"
 uuid = { version = "1", features = ["v4"] }
 
-# Zed v1.32.0 (commit 5304912), the editor and workspace Tessera is built on (ADR 0011).
-# Bump every line together; never point one crate at another tag.
-acp_thread = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-agent-client-protocol = { version = "=5.5.1", features = ["unstable", "unstable_protocol_v2"] }
-agent_servers = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-assets = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-client = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-command_palette = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-db = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-editor = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-fs = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-git = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-go_to_line = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-gpui = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-gpui_platform = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0", features = ["font-kit"] }
-gpui_apple = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-http_client = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-language = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-languages = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-markdown_preview = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-menu = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-node_runtime = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-paths = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-feature_flags = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-project = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-project_panel = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-remote_connection = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-release_channel = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-reqwest_client = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-rope = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-session = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-settings = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-text = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-theme = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-theme_settings = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-ui = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
+# Zed v1.33.0 (commit 3b41dc2), the editor and workspace Tessera is built on (ADR 0011).
+# Bump every line together; never point one crate at another tag. The gpui lines name the revision
+# in Zed's own root Cargo.toml at that tag: GPUI lives in its own repository since v1.33.0.
+acp_thread = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+agent-client-protocol = { version = "=5.7.0", features = ["unstable", "unstable_protocol_v2"] }
+agent_servers = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+assets = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+client = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+command_palette = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+db = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+editor = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+fs = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+git = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+go_to_line = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "72729192efec27c9f1072f5fba3c272dc38ee2fa" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "72729192efec27c9f1072f5fba3c272dc38ee2fa", features = ["font-kit"] }
+gpui_apple = { git = "https://github.com/zed-industries/gpui", rev = "72729192efec27c9f1072f5fba3c272dc38ee2fa" }
+http_client = { git = "https://github.com/zed-industries/gpui", rev = "72729192efec27c9f1072f5fba3c272dc38ee2fa" }
+language = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+languages = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+markdown_preview = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+managed_resources = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+menu = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+node_runtime = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+paths = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+feature_flags = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+project = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+project_panel = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+remote_connection = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+release_channel = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+reqwest_client = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+rope = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+session = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+settings = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+text = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+theme = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+theme_settings = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+ui = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
 # Zed's debug builds read assets from the nearest `.git` ancestor at run time
 # (util::dev_repo_root); `debug-embed` embeds them, as release builds do.
-util = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0", features = ["debug-embed"] }
-watch = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-workspace = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
-zed_actions = { git = "https://github.com/zed-industries/zed", tag = "v1.32.0" }
+util = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0", features = ["debug-embed"] }
+watch = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+workspace = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
+zed_actions = { git = "https://github.com/zed-industries/zed", tag = "v1.33.0" }
 
-# Copied from Zed v1.32.0's root Cargo.toml: a git dependency does not inherit its [patch] table.
+# Copied from Zed v1.33.0's root Cargo.toml: a git dependency does not inherit its [patch] table.
 # Left out: windows-capture, livekit, libwebrtc, webrtc-sys, cpal, crash-context and scratch
 # (none is in this graph). Bump together with the tag above.
 [patch.crates-io]
-tree-sitter-language = { git = "https://github.com/tree-sitter/tree-sitter", rev = "cf5d3a63f9fa069fc32b9a73dc28830e427d5ee0" }
+tree-sitter-language = { git = "https://github.com/tree-sitter/tree-sitter", rev = "80e2aa24464f4388d5436f9f13cd02bb46f0ff9c" }
 async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
-async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
 notify = { git = "https://github.com/zed-industries/notify", rev = "d842f16b2716bd60f09caf3ae3a894237ab38f54" }
 notify-types = { git = "https://github.com/zed-industries/notify", rev = "d842f16b2716bd60f09caf3ae3a894237ab38f54" }
@@ -171,14 +172,16 @@ roxmltree = { opt-level = 3 }
 [patch."https://github.com/zed-industries/zed"]
 agent_servers = { path = "vendor/zed/agent_servers" }
 editor = { path = "vendor/zed/editor" }
-gpui = { path = "vendor/zed/gpui" }
-gpui_apple = { path = "vendor/zed/gpui_apple" }
 language = { path = "vendor/zed/language" }
 paths = { path = "vendor/zed/paths" }
 project = { path = "vendor/zed/project" }
 project_panel = { path = "vendor/zed/project_panel" }
 ui = { path = "vendor/zed/ui" }
 workspace = { path = "vendor/zed/workspace" }
+
+[patch."https://github.com/zed-industries/gpui"]
+gpui = { path = "vendor/zed/gpui" }
+gpui_apple = { path = "vendor/zed/gpui_apple" }
 
 [profile.release]
 debug = "limited"

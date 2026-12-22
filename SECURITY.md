@@ -24,7 +24,7 @@ Only the latest release gets security fixes.
   `crates/tessera_features`), the example plugins in `examples/plugins/`, the scripts in
   `tools/`, and `build.sh`, `init.sh`, `crates/agentnotes/bundle.sh`, and `ios/build_ios.sh`.
 - Third-party code is reported upstream, and Tessera ships a fix by moving the pin or the vendored
-  copy: Zed's crates at tag `v1.32.0` as git dependencies, ten of them vendored with patches
+  copy: Zed's crates at tag `v1.33.0` as git dependencies, ten of them vendored with patches
   under `vendor/zed/` ([docs/spec/portability-ledger.csv](docs/spec/portability-ledger.csv));
   Notepad++'s Lexilla 5.5.5 (`crates/lexilla/upstream`), its Boost regex code
   (`crates/npp_regex/upstream`) and its uchardet (`crates/uchardet/upstream`), with the Scintilla
@@ -45,7 +45,7 @@ Only the latest release gets security fixes.
   and the ACP agents' and Agents Notes' boundaries and residuals in
   [docs/SECURITY.md](docs/SECURITY.md).
 - Data at rest and in transit: [docs/security/data-at-rest.md](docs/security/data-at-rest.md).
-- Only the latest release (`1.0.0-beta.11`) receives security fixes.
+- Only the latest release (`1.0.0-beta.12`) receives security fixes.
 
 ## Disclosure
 

@@ -87,3 +87,53 @@ fn only_a_brace_of_its_own_style_counts() {
         "unstyled bytes all count"
     );
 }
+
+/// The match one byte at a time, as `Document::BraceMatch` reads: what the block scan must give.
+fn match_by_bytes(doc: &Doc, at: usize) -> Option<usize> {
+    let brace = doc.byte(at);
+    let (seek, step) = match brace {
+        b'(' => (b')', 1),
+        b')' => (b'(', -1),
+        b'{' => (b'}', 1),
+        b'}' => (b'{', -1),
+        _ => return None,
+    };
+    let mut depth = 1;
+    let mut position = at;
+    loop {
+        position = position.checked_add_signed(step)?;
+        if position >= doc.len() {
+            return None;
+        }
+        if position > doc.end_styled || doc.styles[position] == doc.styles[at] {
+            match doc.byte(position) {
+                byte if byte == brace => depth += 1,
+                byte if byte == seek => depth -= 1,
+                _ => {}
+            }
+        }
+        if depth == 0 {
+            return Some(position);
+        }
+    }
+}
+
+proptest::proptest! {
+    /// Any text, long enough to cross blocks, in any styles, styled up to any place.
+    #[test]
+    fn blocks_match_the_brace_that_bytes_do(
+        text in proptest::collection::vec(proptest::sample::select(b"(){}aaaaaaaa".as_slice()), 1..300),
+        styles in proptest::collection::vec(0u8..2, 300),
+        end_styled in 0usize..300,
+        at in 0usize..300,
+    ) {
+        let len = text.len();
+        let doc = Doc {
+            text: Box::leak(text.into_boxed_slice()),
+            styles: styles[..len].to_vec(),
+            end_styled: end_styled.min(len),
+        };
+        let at = at % len;
+        proptest::prop_assert_eq!(brace_match(&doc, at), match_by_bytes(&doc, at));
+    }
+}

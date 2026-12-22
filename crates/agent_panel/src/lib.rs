@@ -4,6 +4,7 @@
 
 pub mod composer;
 pub mod install;
+pub mod no_node;
 pub mod panel;
 pub mod permission;
 pub mod policy;

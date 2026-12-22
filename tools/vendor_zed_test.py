@@ -21,8 +21,9 @@ spec = importlib.util.spec_from_file_location("vendor_zed", TOOLS / "vendor_zed.
 vendor_zed = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vendor_zed)
 
-TAG, REV = vendor_zed.pinned_zed()
-CHECKOUT = vendor_zed.checkout(REV)
+PINS = {url: vendor_zed.pinned(url) for url in (vendor_zed.ZED_URL, vendor_zed.GPUI_URL)}
+CHECKOUTS = {url: vendor_zed.checkout(source) for url, source in PINS.items()}
+ZED = PINS[vendor_zed.ZED_URL]
 # One committed source file of each vendored crate, for the tests that change one.
 SOURCES = {
     "agent_servers": "src/acp/v1.rs",
@@ -36,6 +37,14 @@ SOURCES = {
     "ui": "src/components/tab.rs",
     "workspace": "src/pane.rs",
 }
+
+
+def pin(crate):
+    return PINS[vendor_zed.source_url(crate)]
+
+
+def checkout(crate):
+    return CHECKOUTS[vendor_zed.source_url(crate)]
 
 
 def git(*args, cwd):
@@ -61,7 +70,7 @@ class VendorZedTest(unittest.TestCase):
         def build_default(crate):
             built = base / crate
             built.mkdir(parents=True)
-            vendor_zed.build(crate, built, CHECKOUT, TAG, REV)
+            vendor_zed.build(crate, built, checkout(crate), pin(crate))
             return crate, built
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=_WORKERS) as pool:
@@ -76,12 +85,13 @@ class VendorZedTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.scratch = pathlib.Path(scratch.name)
 
-    def expected(self, crate, zed_root=CHECKOUT, rev=REV):
-        if zed_root == CHECKOUT and rev == REV:
+    def expected(self, crate, upstream_root=None, rev=None):
+        if upstream_root is None and rev is None:
             return self._default_expected[crate]
         built = self.scratch / "expected" / crate
         built.mkdir(parents=True, exist_ok=True)
-        vendor_zed.build(crate, built, zed_root, TAG, rev)
+        source = pin(crate)
+        vendor_zed.build(crate, built, upstream_root, source._replace(rev=rev or source.rev))
         return built
 
     def vendored_copy(self, crate):
@@ -89,17 +99,17 @@ class VendorZedTest(unittest.TestCase):
         shutil.copytree(vendor_zed.target(crate), copy, symlinks=True)
         return copy
 
-    def refused(self, crate, zed_root, rev=REV):
+    def refused(self, crate, upstream_root, rev=None):
         with _STDERR_LOCK, self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
-            self.expected(crate, zed_root, rev)
+            self.expected(crate, upstream_root, rev)
         return err.getvalue()
 
     def clone(self, crate):
         """A shared clone of cargo's checkout with only the vendored crate checked out."""
         clone = self.scratch / "zed" / crate
-        git("clone", "--quiet", "--shared", "--no-checkout", str(CHECKOUT), str(clone), cwd=self.scratch)
+        git("clone", "--quiet", "--shared", "--no-checkout", str(checkout(crate)), str(clone), cwd=self.scratch)
         git("sparse-checkout", "set", "--no-cone", f"/crates/{crate}/", cwd=clone)
-        git("checkout", "--quiet", "--detach", REV, cwd=clone)
+        git("checkout", "--quiet", "--detach", pin(crate).rev, cwd=clone)
         return clone
 
     def committed(self, clone, message):
@@ -113,15 +123,24 @@ class VendorZedTest(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=_WORKERS) as pool:
             return list(pool.map(lambda crate: (crate, fn(crate, SOURCES[crate])), vendor_zed.CRATES))
 
-    def test_cargo_toml_mismatched_tag_is_refused(self):
-        bad_toml = self.scratch / "Cargo.toml"
-        bad_toml.write_text(
-            '[dependencies]\neditor = { git = "https://github.com/zed-industries/zed", tag = "v1.0.0" }\n',
-            encoding="utf-8",
+    def test_cargo_toml_mismatched_pins_are_refused(self):
+        for source, stale in ((ZED, 'tag = "v1.0.0"'), (PINS[vendor_zed.GPUI_URL], f'rev = "{"0" * 40}"')):
+            with self.subTest(source=source):
+                bad_toml = self.scratch / "Cargo.toml"
+                bad_toml.write_text(
+                    f'[dependencies]\nstale = {{ git = "{source.url}", {stale} }}\n', encoding="utf-8"
+                )
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+                    vendor_zed.check_cargo_toml_pins(bad_toml, source)
+                self.assertIn("do not match", err.getvalue())
+
+    def test_two_revisions_of_one_repository_are_refused(self):
+        lock = "".join(
+            f'source = "git+{vendor_zed.GPUI_URL}?rev={rev * 40}#{rev * 40}"\n' for rev in "ab"
         )
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
-            vendor_zed.check_cargo_toml_tags(bad_toml, TAG)
-        self.assertIn("do not match tag", err.getvalue())
+            vendor_zed.pinned(vendor_zed.GPUI_URL, lock)
+        self.assertIn("names 2 sources", err.getvalue())
 
     def test_missing_patch_file_in_ledger_is_refused(self):
         ledger = self.scratch / "portability-ledger.csv"
@@ -136,7 +155,7 @@ class VendorZedTest(unittest.TestCase):
     def test_a_crate_named_workspace_keeps_its_name(self):
         zed = '[workspace]\n[workspace.package]\nedition = "2024"\n[workspace.dependencies]\n'
         upstream = '[package]\nname = "workspace"\nedition.workspace = true\n'
-        text = vendor_zed.manifest("workspace", upstream, zed, TAG)
+        text = vendor_zed.manifest("workspace", upstream, zed, ZED)
         self.assertIn('name = "workspace"', text)
         self.assertIn('edition = "2024"', text)
 
@@ -217,7 +236,7 @@ class VendorZedTest(unittest.TestCase):
     def test_a_feature_naming_the_workspace_crate_is_kept(self):
         zed = '[workspace]\n[workspace.package]\nedition = "2024"\n[workspace.dependencies]\n'
         upstream = '[package]\nedition.workspace = true\n[features]\ntest-support = [\n    "workspace/test-support",\n]\n'
-        text = vendor_zed.manifest("editor", upstream, zed, TAG)
+        text = vendor_zed.manifest("editor", upstream, zed, ZED)
         self.assertIn('    "workspace/test-support",\n', text)
         self.assertIn('edition = "2024"\n', text)
 

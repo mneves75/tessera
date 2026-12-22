@@ -10,9 +10,22 @@ struct NoteInspectorView: View {
     @State private var showRestoreConfirmation = false
     @State private var actionError: String?
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var titleLineLimit: Int {
+        dynamicTypeSize.isAccessibilitySize ? 3 : 1
+    }
+
+    private var loadFailureMessage: String? {
+        if case .failed(let message) = model.loadState {
+            return message
+        }
+        return nil
+    }
+
     var body: some View {
-        NavigationStack {
-            List {
+        List {
+            if loadFailureMessage == nil {
                 statsSection
                 if !model.secrets.isEmpty {
                     secretsSection
@@ -23,44 +36,86 @@ struct NoteInspectorView: View {
                 versionsSection
                 vaultSection
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(AgentNotesTheme.surface)
-            .navigationTitle("Inspetor")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Fechar", action: onClose)
-                }
-            }
-            .confirmationDialog(
-                "Restaurar esta versão?",
-                isPresented: $showRestoreConfirmation,
-                titleVisibility: .visible
-            ) {
-                Button("Restaurar") {
-                    restorePendingVersion()
-                }
-                Button("Cancelar", role: .cancel) {
-                    pendingRestore = nil
-                }
-            } message: {
-                Text("O conteúdo atual será substituído pela versão escolhida e uma nova versão será gravada.")
-            }
-            .alert(
-                "Não foi possível concluir",
-                isPresented: Binding(
-                    get: { actionError != nil },
-                    set: { presented in
-                        if !presented { actionError = nil }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(AgentNotesTheme.surface)
+        .overlay {
+            if let loadFailureMessage {
+                // The note never loaded, so there is nothing to inspect; a spinner here would never stop.
+                ContentUnavailableView {
+                    Label("Inspetor indisponível", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(loadFailureMessage)
+                } actions: {
+                    Button("Tentar novamente") {
+                        Task { await model.reloadFromDisk() }
                     }
-                )
-            ) {
-                Button("OK", role: .cancel) { actionError = nil }
-            } message: {
-                Text(actionError ?? "")
+                    .buttonStyle(.borderedProminent)
+                }
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) { header }
+        .confirmationDialog(
+            "Restaurar esta versão?",
+            isPresented: $showRestoreConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Restaurar") {
+                restorePendingVersion()
+            }
+            Button("Cancelar", role: .cancel) {
+                pendingRestore = nil
+            }
+        } message: {
+            Text("O conteúdo atual será substituído pela versão escolhida e uma nova versão será gravada.")
+        }
+        .alert(
+            "Não foi possível concluir",
+            isPresented: Binding(
+                get: { actionError != nil },
+                set: { presented in
+                    if !presented { actionError = nil }
+                }
+            )
+        ) {
+            Button("OK", role: .cancel) { actionError = nil }
+        } message: {
+            Text(actionError ?? "")
+        }
+    }
+
+    /// Drawn here because the sheet an iPhone shows this in, opened from a pushed screen, never
+    /// displays a navigation bar of its own.
+    private var header: some View {
+        // Side by side, or stacked when large text leaves no room for both.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                headerTitle
+                Spacer(minLength: 0)
+                closeButton
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                headerTitle
+                closeButton
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 6)
+        .background(AgentNotesTheme.surface)
+    }
+
+    private var headerTitle: some View {
+        Text("Inspetor")
+            .font(.headline)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var closeButton: some View {
+        Button("Fechar", action: onClose)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
     }
 
     // MARK: - Sections
@@ -73,8 +128,12 @@ struct NoteInspectorView: View {
                 LabeledContent("Caracteres", value: "\(stats.chars)")
                 LabeledContent("Linhas", value: "\(stats.lines)")
                 LabeledContent("Leitura", value: "\(stats.readingMinutes) min")
-            } else {
+            } else if model.loadState == .loading {
                 ProgressView()
+            } else {
+                Text("Estatísticas indisponíveis.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -130,21 +189,23 @@ struct NoteInspectorView: View {
                                 Image(systemName: "link")
                                     .foregroundStyle(AgentNotesTheme.accent)
                                 Text(link.display)
-                                    .lineLimit(1)
+                                    .lineLimit(titleLineLimit)
+                                    .multilineTextAlignment(.leading)
                                 Spacer(minLength: 0)
-                                Image(systemName: "chevron.right")
+                                Image(systemName: "chevron.forward")
                                     .font(.caption2)
                                     .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(NotesRowButtonStyle())
                     } else {
                         HStack(spacing: 8) {
                             Image(systemName: "link.badge.plus")
                                 .foregroundStyle(.secondary)
                             Text(link.display)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                                .lineLimit(titleLineLimit)
                             Spacer(minLength: 0)
                             Text("sem nota")
                                 .font(.caption2)
@@ -173,18 +234,22 @@ struct NoteInspectorView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(backlink.title)
                                     .font(.subheadline)
-                                    .lineLimit(1)
+                                    .lineLimit(titleLineLimit)
+                                    .multilineTextAlignment(.leading)
                                 Text(backlink.folder.isEmpty ? "Raiz do cofre" : backlink.folder)
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
                             }
                             Spacer(minLength: 0)
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.forward")
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NotesRowButtonStyle())
                 }
             }
         }
@@ -205,7 +270,7 @@ struct NoteInspectorView: View {
                             .frame(width: 34, alignment: .leading)
                         Text(heading.text)
                             .font(heading.level == 1 ? .subheadline.weight(.semibold) : .subheadline)
-                            .lineLimit(1)
+                            .lineLimit(titleLineLimit)
                         Spacer(minLength: 0)
                         Text("L\(heading.line)")
                             .font(.caption2.monospacedDigit())
@@ -244,8 +309,7 @@ struct NoteInspectorView: View {
                             showRestoreConfirmation = true
                         }
                         .font(.caption.weight(.semibold))
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(NotesChipButtonStyle())
                     }
                 }
             }
@@ -262,8 +326,16 @@ struct NoteInspectorView: View {
 
     private var vaultSection: some View {
         Section("Cofre") {
-            LabeledContent("Pasta", value: model.displayFolder)
-            LabeledContent("Caminho", value: model.path)
+            LabeledContent("Pasta") {
+                Text(model.displayFolder)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            }
+            LabeledContent("Caminho") {
+                Text(model.path)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            }
             LabeledContent("Fixada", value: model.pinned ? "Sim" : "Não")
             LabeledContent("Agentes", value: model.excluded ? "Excluída" : "Permitida")
             LabeledContent("Salvamento", value: "safe_save atômico")

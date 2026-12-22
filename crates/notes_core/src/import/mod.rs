@@ -810,7 +810,7 @@ fn sanitize_folder_path(raw: &str) -> String {
 
 /// `text` under the same case folding `run_workspace::exclude::is_trash` uses, so `TRASH`,
 /// `TrAsH` and `trash` all name the vault's Trash.
-fn fold_case(text: &str) -> String {
+pub(crate) fn fold_case(text: &str) -> String {
     text.nfc()
         .flat_map(char::to_uppercase)
         .flat_map(char::to_lowercase)

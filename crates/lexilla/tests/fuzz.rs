@@ -4,7 +4,7 @@
 mod common;
 
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::{
     NOTEPAD_PLUS_PLUS_LEXERS, Rng, assert_lines_match_text, example, set_up_udl, token_soup,
@@ -322,6 +322,19 @@ fn random_bytes_never_crash_any_lexer() {
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
+/// The CPU time this thread has used: unlike the wall clock, it does not grow while other
+/// processes hold the cores, so a budget on it measures only the lexer.
+fn thread_cpu_time() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `time` is a valid timespec for the call to fill.
+    let result = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    assert_eq!(result, 0, "CLOCK_THREAD_CPUTIME_ID is supported");
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
 #[test]
 fn fifty_megabytes_lex_in_bounded_time() {
     const SIZE: usize = 50 * 1024 * 1024;
@@ -331,10 +344,10 @@ fn fifty_megabytes_lex_in_bounded_time() {
     for lexer in ["cpp", "hypertext"] {
         let mut doc = Document::new(lexer, &text).expect("lexer");
         doc.set_property("fold", "1").expect("property");
-        let started = Instant::now();
+        let started = thread_cpu_time();
         doc.colourise(0..doc.len()).expect("lex");
-        let elapsed = started.elapsed();
-        println!("{lexer}: 50 MB lexed and folded in {elapsed:?}");
+        let elapsed = thread_cpu_time() - started;
+        println!("{lexer}: 50 MB lexed and folded in {elapsed:?} of CPU time");
         assert!(
             doc.styles(0..doc.len())
                 .expect("styles")

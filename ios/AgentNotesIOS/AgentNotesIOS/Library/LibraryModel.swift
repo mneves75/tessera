@@ -16,7 +16,11 @@ final class LibraryModel {
     private(set) var isLoading = false
     private(set) var hasLoaded = false
     private(set) var errorMessage: String?
+    /// Why the vault has never been listed. Shown in place of the list with a retry, not as an alert.
+    private(set) var loadFailure: String?
     private(set) var lastRefresh: Date?
+    /// Counts notes moved to the trash, for feedback that outlives the editor that asked.
+    private(set) var trashedNoteCount = 0
 
     /// Editor currently on screen, so switching notes or backgrounding the app flushes it.
     @ObservationIgnored var activeEditor: NoteEditorModel?
@@ -81,6 +85,7 @@ final class LibraryModel {
             folders = result.folders
             skipped = result.skipped
             errorMessage = nil
+            loadFailure = nil
             lastRefresh = .now
             if !filtering {
                 unfilteredCount = result.notes.count
@@ -93,7 +98,11 @@ final class LibraryModel {
             }
         } catch {
             guard !Task.isCancelled, gen == refreshGeneration, vGen == vaultGeneration else { return }
-            errorMessage = error.localizedDescription
+            if hasLoaded {
+                errorMessage = error.localizedDescription
+            } else {
+                loadFailure = error.localizedDescription
+            }
         }
         if gen == refreshGeneration, vGen == vaultGeneration {
             isLoading = false
@@ -216,6 +225,7 @@ final class LibraryModel {
         if selectedPath == path {
             selectedPath = nil
         }
+        trashedNoteCount += 1
         await refresh()
     }
 
@@ -275,6 +285,7 @@ final class LibraryModel {
         unfilteredCount = 0
         hasLoaded = false
         isLoading = false
+        loadFailure = nil
     }
 
     func present(error: Error) {

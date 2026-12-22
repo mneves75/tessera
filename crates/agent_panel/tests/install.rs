@@ -324,6 +324,24 @@ printf '{{"version":"1.2.3","bin":"dist/index.js"}}' > node_modules/@s/agent/pac
     )
 }
 
+/// npm names its error on the first line and ends with the path of its log, which is long under
+/// Application Support: the installer looks for `ETARGET` to fall back to an older version.
+#[test]
+fn a_failed_npm_run_names_npms_error_code() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let root = fs::canonicalize(tmp.path()).expect("canonical");
+    let (npm, _) = fake_npm(&root);
+    let script = format!(
+        "#!/bin/sh\necho 'npm error code ETARGET' >&2\necho 'npm error {}' >&2\nexit 1\n",
+        "x".repeat(700)
+    );
+    fs::write(&npm.npm, script).expect("npm");
+    let folder = root.join("installs/a/1.2.3");
+    let run = npm.run(&folder, &["install"]);
+    let error = futures::executor::block_on(run).expect_err("npm fails");
+    assert!(format!("{error:#}").contains("ETARGET"), "{error:#}");
+}
+
 #[test]
 fn npm_runs_with_none_of_the_users_npm_setup() {
     let tmp = tempfile::tempdir().expect("tmp");

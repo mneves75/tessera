@@ -62,7 +62,6 @@ http_client.workspace = true
 language.workspace = true
 languages.workspace = true
 menu.workspace = true
-node_runtime.workspace = true
 paths.workspace = true
 project.workspace = true
 project_panel.workspace = true

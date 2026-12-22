@@ -11,7 +11,7 @@
 set -u
 unset CDPATH
 bin=${EVERYSTATE:-everystate}
-want_version="everystate 0.4.12"
+want_version="everystate 0.4.13"
 resolved=$(command -v "$bin" 2>/dev/null) || {
   echo "needs $want_version: set EVERYSTATE to its macOS executable" >&2
   exit 2
@@ -21,12 +21,12 @@ case "$resolved" in
   *) resolved="$(CDPATH= cd -- "$(dirname "$resolved")" && pwd)/$(basename "$resolved")" ;;
 esac
 # Checked before it first runs. darwin-arm64, then darwin-x64.
-want_sha="ea787e1e6444cbe2869d8991259aadad9e3ac4a703b7fb71d0b3f907b1daa578
-465fff6e2a65d3fa46daa25244126406bc3350f5fb9dbc520ad150418011dc62"
+want_sha="4e5f45eda6ec6f0ef7ba48981ce8acb1082ddbc9c1222b1c4372febdaf5c4d5f
+c5c93f752a206780c0fd92a4ef64c8a71b5848513125ecf6af0c7b66a88b2e63"
 got_sha=$(shasum -a 256 "$resolved" | cut -d' ' -f1)
 if ! printf '%s\n' "$want_sha" | grep -qx "$got_sha"; then
   echo "needs the published macOS build of $want_version; $resolved has sha256 $got_sha" >&2
-  echo "set EVERYSTATE to the native executable from https://github.com/mattzcarey/everystate/releases/tag/v0.4.12" >&2
+  echo "set EVERYSTATE to the native executable from https://github.com/mattzcarey/everystate/releases/tag/v0.4.13" >&2
   exit 2
 fi
 jobs=${FORMAL_JOBS:-}

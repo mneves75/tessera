@@ -958,7 +958,12 @@ impl CompletionProvider for Provider {
         let at = position.to_offset(&snapshot);
         let point = snapshot.offset_to_point(at);
         let line_start = snapshot.point_to_offset(text::Point::new(point.row, 0));
-        let line: String = snapshot.text_for_range(line_start..at).collect();
+        // Only whether the word is long enough matters, so the start of a long line is not read.
+        let from = snapshot.clip_offset(
+            at.saturating_sub(preferences.from_len + 4).max(line_start),
+            text::Bias::Left,
+        );
+        let line: String = snapshot.text_for_range(from..at).collect();
         line.len() - api::word_start(&line, line.len()) >= preferences.from_len
     }
 

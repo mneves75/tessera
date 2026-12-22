@@ -200,26 +200,28 @@ async fn menu_reaches_workspace_from_find_window(cx: &mut TestAppContext) {
     assert!(!buffer.read_with(cx, |buffer, _| buffer.is_dirty()));
 
     let owner: AnyWindowHandle = workspace_window.into();
-    let find = cx.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                kind: WindowKind::Floating,
-                ..Default::default()
-            },
-            |window, cx| {
-                cx.new(|cx| {
-                    let focus = cx.focus_handle();
-                    window.focus(&focus, cx);
-                    FindProbe {
-                        owner,
-                        focus,
-                        menu_actions: menu_actions_by_type(),
-                    }
-                })
-            },
-        )
-        .expect("the Find window")
-    });
+    let find = cx
+        .update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    kind: WindowKind::Floating,
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    cx.new(|cx| {
+                        let focus = cx.focus_handle();
+                        window.focus(&focus, cx);
+                        FindProbe {
+                            owner,
+                            focus,
+                            menu_actions: menu_actions_by_type(),
+                        }
+                    })
+                },
+            )
+        })
+        .await
+        .expect("the Find window");
     find.update(cx, |_, window, _| window.activate_window())
         .expect("window");
     cx.run_until_parked();
@@ -279,6 +281,7 @@ async fn menu_reaches_workspace_from_find_window(cx: &mut TestAppContext) {
 }
 
 /// Runs the app until `done` holds, letting real file system threads finish.
+#[track_caller]
 fn run_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
     for _ in 0..400 {
         cx.run_until_parked();

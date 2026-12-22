@@ -72,6 +72,7 @@ struct NoteEditorView: View {
     @State private var showRename = false
     @State private var showTrashConfirmation = false
     @State private var actionError: String?
+    @State private var secretsBannerHeight: CGFloat = 0
 
     var body: some View {
         Group {
@@ -112,6 +113,12 @@ struct NoteEditorView: View {
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+        }
+        .sensoryFeedback(trigger: model.saveState) { _, state in
+            if case .failed = state {
+                return .error
+            }
+            return nil
         }
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -203,14 +210,23 @@ struct NoteEditorView: View {
     }
 
     private var loadedBody: some View {
-        VStack(spacing: 0) {
-            if model.hasSecrets {
-                secretsBanner
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // The banner arrives a moment after a secret is typed. Floating it over the top edge
+            // keeps the text where it is; its height is reserved as top inset instead.
+            .overlay(alignment: .top) {
+                VStack(spacing: 0) {
+                    if model.hasSecrets {
+                        secretsBanner
+                    }
+                }
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.height
+                } action: { height in
+                    secretsBannerHeight = height
+                }
             }
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .background(AgentNotesTheme.canvas)
+            .background(AgentNotesTheme.canvas)
         .safeAreaInset(edge: .bottom) {
             NoteEditorStatusBar(
                 stats: model.stats,
@@ -224,16 +240,16 @@ struct NoteEditorView: View {
     private var content: some View {
         switch effectiveMode {
         case .edit:
-            MarkdownTextView(text: textBinding)
+            MarkdownTextView(text: textBinding, topOverlayInset: secretsBannerHeight)
         case .preview:
-            MarkdownPreviewView(text: model.text)
+            MarkdownPreviewView(text: model.text, topOverlayInset: secretsBannerHeight)
         case .split:
             HStack(spacing: 0) {
-                MarkdownTextView(text: textBinding)
+                MarkdownTextView(text: textBinding, topOverlayInset: secretsBannerHeight)
                 Rectangle()
                     .fill(AgentNotesTheme.hairline)
                     .frame(width: 0.5)
-                MarkdownPreviewView(text: model.text)
+                MarkdownPreviewView(text: model.text, topOverlayInset: secretsBannerHeight)
             }
         }
     }
@@ -301,37 +317,43 @@ struct NoteEditorView: View {
     }
 
     private var secretsBanner: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "lock.shield")
-                .foregroundStyle(AgentNotesTheme.ochre)
-                .font(.title3)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(
-                    model.secrets.count == 1
-                        ? "Possível segredo nesta nota"
-                        : "\(model.secrets.count) possíveis segredos nesta nota"
-                )
-                .font(.footnote.weight(.semibold))
-                Text(
-                    model.excluded
-                        ? "A nota está excluída dos agentes."
-                        : "Detectado localmente; o valor não é exibido nem enviado a lugar algum."
-                )
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+        // At accessibility sizes the button moves under the text instead of squeezing it.
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
+        return layout {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "lock.shield")
+                    .foregroundStyle(AgentNotesTheme.ochre)
+                    .font(.title3)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(
+                        model.secrets.count == 1
+                            ? "Possível segredo nesta nota"
+                            : "\(model.secrets.count) possíveis segredos nesta nota"
+                    )
+                    .font(.footnote.weight(.semibold))
+                    Text(
+                        model.excluded
+                            ? "A nota está excluída dos agentes."
+                            : "Detectado localmente; o valor não é exibido nem enviado a lugar algum."
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Spacer(minLength: 8)
             Button(model.excluded ? "Reincluir" : "Excluir dos agentes") {
                 toggleExclusion()
             }
             .font(.caption.weight(.semibold))
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(NotesChipButtonStyle())
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 6)
         .background(AgentNotesTheme.ochre.opacity(0.14))
+        .background(AgentNotesTheme.canvas)
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(AgentNotesTheme.hairline)

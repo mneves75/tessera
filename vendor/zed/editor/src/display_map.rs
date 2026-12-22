@@ -99,7 +99,8 @@ pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
 use collections::{HashMap, HashSet, IndexSet};
 use gpui::{
     App, CaretEdge, Context, DirectionalLineLayout, Entity, EntityId, FixedAdvance, Font,
-    HighlightStyle, Hsla, LineLayout, Pixels, TextRun, TextStyle, UnderlineStyle, WeakEntity,
+    HighlightStyle, Hsla, LineLayout, Pixels, ShapedGlyph, TextRun, TextStyle, UnderlineStyle,
+    WeakEntity,
 };
 use language::{
     LanguageAwareStyling, Point, Subscription as BufferSubscription,
@@ -2446,8 +2447,11 @@ impl DisplaySnapshot {
                     let mut label = visual.with_len(chunk.text.len());
                     // The label replaces one source character. Its individual
                     // glyph offsets are not positions in the editor's text.
-                    for glyph in label.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
-                        glyph.index = 0;
+                    for run in &mut label.runs {
+                        run.glyphs = std::mem::take(&mut run.glyphs)
+                            .into_iter()
+                            .map(|glyph| ShapedGlyph { index: 0, ..glyph })
+                            .collect();
                     }
                     label
                 };

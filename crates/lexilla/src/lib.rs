@@ -89,6 +89,7 @@ unsafe extern "C" {
         len: SciPosition,
         styles: *const u8,
     ) -> c_int;
+    fn tl_bytes(handle: *const Handle, start: SciPosition, len: SciPosition, out: *mut u8);
     fn tl_styles(
         handle: *const Handle,
         start: SciPosition,
@@ -516,6 +517,22 @@ impl Document {
                 insertion.len(),
             )
         })
+    }
+
+    /// The bytes in `range`, copied out with the gap left where it is.
+    pub fn bytes(&self, range: Range<usize>) -> Result<Vec<u8>, Error> {
+        self.check_range(&range)?;
+        let mut bytes = vec![0u8; range.len()];
+        // SAFETY: the range is inside the text and `bytes` holds exactly its length.
+        unsafe {
+            tl_bytes(
+                self.raw(),
+                sci(range.start),
+                sci(bytes.len()),
+                bytes.as_mut_ptr(),
+            );
+        }
+        Ok(bytes)
     }
 
     /// The style byte of every text byte in `range`.

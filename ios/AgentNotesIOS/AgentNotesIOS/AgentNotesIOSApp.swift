@@ -34,6 +34,8 @@ struct AgentNotesRootView: View {
         }
         .background(AgentNotesTheme.canvas)
         .tint(AgentNotesTheme.accent)
+        // Here rather than on the editor: the editor leaves the screen as the note is trashed.
+        .sensoryFeedback(.success, trigger: library.trashedNoteCount)
         .task {
             await library.start()
             lastSearchedQuery = library.query

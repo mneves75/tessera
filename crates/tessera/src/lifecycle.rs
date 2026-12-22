@@ -870,7 +870,6 @@ struct Job {
     existing: Option<String>,
     /// The payload it held in another format: retired once the new one is named.
     replaces: Option<String>,
-    bytes: Vec<u8>,
     written: BufferSnapshot,
     format: doc::Format,
 }
@@ -944,7 +943,6 @@ fn take_snapshot(for_quit: bool, cx: &mut App) -> Task<Result<()>> {
     let busy = Busy(lifecycle.clone());
     let mut jobs = Vec::new();
     let mut deleted = false;
-    let mut failed = None;
     let buffers = open_buffers(cx);
     // A payload whose document no tab shows any more was closed, saved or discarded with No
     // (VIEW-CLOSE-1 rule 3): it retires like a clean document's, so the session written below
@@ -1009,20 +1007,16 @@ fn take_snapshot(for_quit: bool, cx: &mut App) -> Task<Result<()>> {
             Some((name, true)) => (None, Some(name)),
             None => (None, None),
         };
-        match payload_bytes(&written.text(), &format) {
-            Ok(bytes) => jobs.push(Job {
-                buffer: id,
-                file_name: Path::new(&name)
-                    .file_name()
-                    .map_or_else(|| name.clone(), |file| file.to_string_lossy().into_owned()),
-                existing,
-                replaces,
-                bytes,
-                written,
-                format,
-            }),
-            Err(error) => failed = Some(anyhow::anyhow!("snapshot of {name}: {error}")),
-        }
+        jobs.push(Job {
+            buffer: id,
+            file_name: Path::new(&name)
+                .file_name()
+                .map_or_else(|| name.clone(), |file| file.to_string_lossy().into_owned()),
+            existing,
+            replaces,
+            written,
+            format,
+        });
     }
     let mut changed = deleted || lifecycle.session_stale.load(Ordering::SeqCst);
     let disk = lifecycle.clone();
@@ -1031,9 +1025,13 @@ fn take_snapshot(for_quit: bool, cx: &mut App) -> Task<Result<()>> {
         jobs.into_iter()
             .map(|job| {
                 let written = match &backup {
-                    Ok(backup) => {
-                        write_payload(backup, job.existing.clone(), &job.file_name, &job.bytes)
-                    }
+                    // Encoded here: a long document's bytes take tens of milliseconds, every few
+                    // seconds while the user types.
+                    Ok(backup) => payload_bytes(&job.written.text(), &job.format)
+                        .map_err(|error| anyhow::anyhow!("snapshot of {}: {error}", job.file_name))
+                        .and_then(|bytes| {
+                            write_payload(backup, job.existing.clone(), &job.file_name, &bytes)
+                        }),
                     Err(error) => Err(anyhow::anyhow!("{error:#}")),
                 };
                 (job, written)
@@ -1043,7 +1041,7 @@ fn take_snapshot(for_quit: bool, cx: &mut App) -> Task<Result<()>> {
     cx.spawn(async move |cx| {
         let busy = busy;
         let done = writing.await;
-        let mut failed = failed;
+        let mut failed = None;
         for (job, written) in done {
             match written {
                 Ok(name) => {

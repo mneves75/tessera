@@ -32,7 +32,7 @@
 - **Backup on save** (Preferences > Backup, Simple or Verbose), as `<name>.bak` beside the file,
   in `nppBackup` under the file's folder, or in the folder the preference names. The copy takes
   the source's ACL, mode and group, never the umask's; a missing folder is made owner-only
-  (`crates/safe_save/src/lib.rs:701-712`, `copy_bound`; FILE-BACKUP-1 in
+  (`safe_save::write_atomically_with_backup`; FILE-BACKUP-1 in
   `docs/spec/03-editing.md`).
 - **Zed's own state**: an SQLite database of open tabs and window bounds, Zed's settings and
   keymap, in `~/Library/Application Support/Tessera/zed/`. The user's own Zed folders are never

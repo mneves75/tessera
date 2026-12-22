@@ -2,6 +2,8 @@
 //! (`Notepad_plus.cpp:3186-3215`) over Scintilla's `Document::BraceMatch`
 //! (`scintilla/src/Document.cxx:3059-3089`), on a document's bytes and the Lexilla style of each.
 
+use std::ops::Range;
+
 /// `findMatchingBracePos`'s braces (`Notepad_plus.cpp:3200`, `:3209`).
 const BRACES: &[u8] = b"[](){}";
 
@@ -15,6 +17,52 @@ pub trait Styled {
     fn byte(&self, at: usize) -> u8;
     fn style(&self, at: usize) -> u8;
     fn end_styled(&self) -> usize;
+    /// The bytes in `range`, which lies in the document, in one read.
+    fn bytes(&self, range: Range<usize>) -> Vec<u8> {
+        range.map(|at| self.byte(at)).collect()
+    }
+}
+
+/// The first and the longest block [`scan`] reads.
+const BLOCK: Range<usize> = 16..64 * 1024;
+
+/// The first byte in `range`, or the last when `backward`, that is `a` or `b` and that `stop`
+/// takes. The document is read in blocks that double, so a near byte costs a short read and a
+/// far one few of them.
+pub(crate) fn scan(
+    doc: &impl Styled,
+    range: Range<usize>,
+    backward: bool,
+    [a, b]: [u8; 2],
+    mut stop: impl FnMut(usize, u8) -> bool,
+) -> Option<usize> {
+    let mut left = range;
+    let mut size = BLOCK.start;
+    while !left.is_empty() {
+        let block = if backward {
+            left.end.saturating_sub(size).max(left.start)..left.end
+        } else {
+            left.start..left.end.min(left.start + size)
+        };
+        let bytes = doc.bytes(block.clone());
+        let mut stop = |&at: &usize| stop(block.start + at, bytes[at]);
+        let mut hits = memchr::memchr2_iter(a, b, &bytes);
+        let found = if backward {
+            hits.rfind(|at| stop(at))
+        } else {
+            hits.find(|at| stop(at))
+        };
+        if let Some(at) = found {
+            return Some(block.start + at);
+        }
+        if backward {
+            left.end = block.start;
+        } else {
+            left.start = block.end;
+        }
+        size = (size * 2).min(BLOCK.end);
+    }
+    None
 }
 
 /// The brace at the caret and its match (`findMatchingBracePos`): the character before the caret
@@ -52,29 +100,18 @@ pub fn brace_match(doc: &impl Styled, at: usize) -> Option<usize> {
     };
     let style = doc.style(at);
     let end_styled = doc.end_styled();
+    let range = if forward { at + 1..doc.len() } else { 0..at };
     let mut depth = 1usize;
-    let mut position = at;
-    loop {
-        position = if forward {
-            position + 1
-        } else {
-            position.checked_sub(1)?
-        };
-        if position >= doc.len() {
-            return None;
-        }
+    scan(doc, range, !forward, [brace, seek], |position, byte| {
         if position > end_styled || doc.style(position) == style {
-            let byte = doc.byte(position);
             if byte == brace {
                 depth += 1;
-            } else if byte == seek {
+            } else {
                 depth -= 1;
-                if depth == 0 {
-                    return Some(position);
-                }
             }
         }
-    }
+        depth == 0
+    })
 }
 
 #[cfg(test)]

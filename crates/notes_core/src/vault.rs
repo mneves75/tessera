@@ -1,7 +1,11 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::import::fold_case;
+use crate::wikilinks::WikiLink;
 
 /// The longest file or folder name the vault accepts, in UTF-8 bytes.
 pub const MAX_NAME_BYTES: usize = 255;
@@ -11,7 +15,8 @@ pub const NOTE_READ_LIMIT: u64 = 16 * 1024 * 1024;
 const NOTE_EXTENSIONS: [&str; 3] = ["md", "markdown", "txt"];
 /// Images (`i/`) and attachments (`files/`) sit beside the notes that use them, at any depth.
 const ASSET_FOLDERS: [&str; 2] = ["i", "files"];
-const TRASH: &str = "Trash";
+/// [`fold_case`] of the vault's Trash.
+const TRASH: &str = "trash";
 
 /// One note, as the vault scan found it. `path` and `folder` are relative to the vault root and
 /// use `/`; `folder` is empty at the root.
@@ -75,6 +80,18 @@ pub fn check_name(name: &str) -> Result<(), VaultError> {
     Ok(())
 }
 
+/// Whether a top-level folder of a vault is its Trash. Case is ignored, as `run_workspace` and the
+/// Mac's default volumes do: `TRASH/` there is the same folder.
+pub fn is_trash_folder(name: &str) -> bool {
+    fold_case(name) == TRASH
+}
+
+/// Whether a folder named `name` would hold images or attachments, not notes, on a volume that
+/// ignores case.
+pub fn is_asset_folder(name: &str) -> bool {
+    ASSET_FOLDERS.contains(&fold_case(name).as_str())
+}
+
 /// Whether `path` is a plain relative path with no `.` or `..` component.
 pub(crate) fn is_relative(path: &str) -> bool {
     !path.is_empty()
@@ -91,7 +108,7 @@ fn is_note_path(path: &str) -> bool {
     let mut first = true;
     while let Some(part) = parts.next() {
         let last = parts.peek().is_none();
-        if part.starts_with('.') || (first && part == TRASH) {
+        if part.starts_with('.') || (first && is_trash_folder(part)) {
             return false;
         }
         if last {
@@ -112,6 +129,11 @@ fn has_note_extension(name: &str) -> bool {
                 .iter()
                 .any(|known| known.eq_ignore_ascii_case(extension))
     })
+}
+
+/// A note's title: its file name without the extension.
+fn title_of(name: &str) -> &str {
+    name.rsplit_once('.').map_or(name, |(stem, _)| stem)
 }
 
 fn join(folder: &str, name: &str) -> String {
@@ -149,11 +171,8 @@ impl Vault {
         &self.root
     }
 
-    /// Every note under the root, mapped by `map`. Links are never followed, so a link loop ends.
-    pub(crate) fn scan_map<T: Send>(
-        &self,
-        map: impl Fn(Note, String) -> T + Sync,
-    ) -> Result<(Vec<T>, Vec<Skipped>), VaultError> {
+    /// The note files under the root, unread. Links are never followed, so a link loop ends.
+    fn walk(&self) -> Result<(Vec<ScanTask>, Vec<Skipped>), VaultError> {
         let mut tasks = Vec::new();
         let mut skipped = Vec::new();
         let mut folders = vec![String::new()];
@@ -192,8 +211,9 @@ impl Vault {
                 };
                 let path = join(&folder, name);
                 if kind.is_dir() {
-                    let reserved =
-                        (folder.is_empty() && name == TRASH) || ASSET_FOLDERS.contains(&name);
+                    // `Files/` is refused for new folders, but one that is there may hold notes.
+                    let reserved = (folder.is_empty() && is_trash_folder(name))
+                        || ASSET_FOLDERS.contains(&name);
                     if !reserved && name.len() <= MAX_NAME_BYTES {
                         folders.push(path);
                     }
@@ -233,16 +253,56 @@ impl Vault {
             }
         }
 
+        Ok((tasks, skipped))
+    }
+
+    /// For each link, the note [`Index::resolve`](crate::Index::resolve) finds, from the names on
+    /// disk. Only notes that share a linked title are read, to pass over those the index skips; the
+    /// one file with its title resolves unread, so also when it is not UTF-8.
+    pub fn resolve_links(&self, links: &[WikiLink]) -> Result<Vec<Option<String>>, VaultError> {
+        if links.is_empty() {
+            return Ok(Vec::new());
+        }
+        let targets: Vec<String> = links
+            .iter()
+            .map(|link| link.target.trim().to_lowercase())
+            .collect();
+        let mut by_title: HashMap<&str, Vec<ScanTask>> = targets
+            .iter()
+            .map(|title| (title.as_str(), Vec::new()))
+            .collect();
+        for task in self.walk()?.0 {
+            if let Some(named) = by_title.get_mut(title_of(&task.name).to_lowercase().as_str()) {
+                named.push(task);
+            }
+        }
+        let found: HashMap<&str, String> = by_title
+            .into_iter()
+            .filter_map(|(title, mut named)| {
+                named.sort_by(|a, b| a.path.cmp(&b.path));
+                let ambiguous = named.len() > 1;
+                named
+                    .into_iter()
+                    .find(|task| !ambiguous || self.load_task(task).is_ok())
+                    .map(|task| (title, task.path))
+            })
+            .collect();
+        Ok(targets
+            .iter()
+            .map(|title| found.get(title.as_str()).cloned())
+            .collect())
+    }
+
+    /// Every note under the root, mapped by `map`.
+    pub(crate) fn scan_map<T: Send>(
+        &self,
+        map: impl Fn(Note, String) -> T + Sync,
+    ) -> Result<(Vec<T>, Vec<Skipped>), VaultError> {
+        let (tasks, mut skipped) = self.walk()?;
         let mut results = Vec::with_capacity(tasks.len());
         if tasks.len() < 32 {
             for task in &tasks {
-                match self.load(
-                    &task.path,
-                    &task.folder,
-                    &task.name,
-                    &task.found,
-                    task.created,
-                ) {
+                match self.load_task(task) {
                     Ok((note, body)) => results.push(map(note, body)),
                     Err(reason) => skipped.push(Skipped {
                         path: task.path.clone(),
@@ -266,13 +326,7 @@ impl Vault {
                             let Some(task) = tasks.get(idx) else {
                                 break;
                             };
-                            match self.load(
-                                &task.path,
-                                &task.folder,
-                                &task.name,
-                                &task.found,
-                                task.created,
-                            ) {
+                            match self.load_task(task) {
                                 Ok((note, body)) => local_ok.push(map(note, body)),
                                 Err(reason) => local_skipped.push(Skipped {
                                     path: task.path.clone(),
@@ -341,6 +395,16 @@ impl Vault {
             })
     }
 
+    fn load_task(&self, task: &ScanTask) -> Result<(Note, String), SkipReason> {
+        self.load(
+            &task.path,
+            &task.folder,
+            &task.name,
+            &task.found,
+            task.created,
+        )
+    }
+
     fn load(
         &self,
         path: &str,
@@ -366,10 +430,9 @@ impl Vault {
             .and_then(|revision| revision.system_time())
             .or_else(|| found.modified().ok())
             .unwrap_or(UNIX_EPOCH);
-        let title = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
         let note = Note {
             path: path.to_owned(),
-            title: title.to_owned(),
+            title: title_of(name).to_owned(),
             folder: folder.to_owned(),
             modified,
             created: imported_created.or_else(|| found.created().ok()),

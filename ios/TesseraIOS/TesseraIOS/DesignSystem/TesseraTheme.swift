@@ -29,6 +29,69 @@ enum TesseraTheme {
     }
 }
 
+/// Compact rounded chip whose tappable area is at least 44 × 44 pt, matching the status bar chips.
+struct TesseraChipButtonStyle: ButtonStyle {
+    enum Emphasis {
+        case standard
+        case selected
+        case prominent
+    }
+
+    var emphasis: Emphasis = .standard
+
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        return configuration.label
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .frame(minWidth: 30, minHeight: 30)
+            .foregroundStyle(emphasis == .prominent ? TesseraTheme.elevated : Color.primary)
+            .background(background, in: shape)
+            .overlay {
+                switch emphasis {
+                case .standard: shape.strokeBorder(TesseraTheme.hairline, lineWidth: 1)
+                case .selected: shape.strokeBorder(TesseraTheme.accent, lineWidth: 1.5)
+                case .prominent: EmptyView()
+                }
+            }
+            .opacity(isEnabled ? (configuration.isPressed ? 0.55 : 1) : 0.4)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+    }
+
+    private var background: Color {
+        switch emphasis {
+        case .standard: TesseraTheme.gutter
+        case .selected: TesseraTheme.accent.opacity(0.16)
+        case .prominent: TesseraTheme.accent
+        }
+    }
+}
+
+/// Borderless icon button with a 44 × 44 pt tappable area.
+struct TesseraIconButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .labelStyle(.iconOnly)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+            .opacity(isEnabled ? (configuration.isPressed ? 0.5 : 1) : 0.35)
+    }
+}
+
+/// List row button that dims while pressed; `.plain` shows no press state once a label sets its own colors.
+struct TesseraRowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.5 : 1)
+    }
+}
+
 private extension Color {
     init(light: Color, dark: Color) {
         self.init(uiColor: UIColor { traits in

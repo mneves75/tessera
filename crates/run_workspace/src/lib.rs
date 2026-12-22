@@ -15,7 +15,6 @@ mod changeset;
 mod dir;
 mod exclude;
 mod link;
-mod secrets;
 mod snapshot;
 pub mod trash_context;
 
@@ -33,7 +32,6 @@ pub use changeset::{ChangeKind, Changeset, FileChange, MAX_CHANGED_BYTES, MAX_CH
 pub use dir::{create_private_dir, private_trash};
 pub use exclude::{ExcludeSet, PathError, RelPath};
 pub use link::{markdown_options, resolve_link};
-pub use secrets::{SecretFinding, SecretKind, scan_secrets};
 pub use snapshot::{
     Document, DocumentSource, Scope, ScopeCount, SnapshotReport, count, link_targets_in_folder,
 };

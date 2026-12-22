@@ -68,6 +68,7 @@ pub const SETTINGS: &str = r#"{
   "git": { "disable_git": true },
   "load_direnv": "disabled",
   "prettier": { "allowed": false },
+  "node": { "ignore_system_version": true },
   "format_on_save": "off",
   "autosave": { "after_delay": { "milliseconds": 1000 } },
   "soft_wrap": "editor_width",
@@ -853,7 +854,7 @@ pub(crate) mod tests {
             languages::init(
                 test.languages.clone(),
                 test.fs.clone(),
-                test.node_runtime.clone(),
+                test.managed_resources.clone(),
                 cx,
             );
             cx.update_global::<settings::SettingsStore, _>(|store, cx| {
@@ -872,7 +873,7 @@ pub(crate) mod tests {
                 user_store: test.user_store.clone(),
                 workspace_store: test.workspace_store.clone(),
                 build_window_options: test.build_window_options,
-                node_runtime: test.node_runtime.clone(),
+                managed_resources: test.managed_resources.clone(),
                 session: test.session.clone(),
             });
             AppState::set_global(app_state.clone(), cx);

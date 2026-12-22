@@ -747,4 +747,119 @@ final class AgentNotesIOSTests: XCTestCase {
         )
         XCTAssertEqual(onDisk, "# A\neditada antes do filtro\n")
     }
+
+    @MainActor
+    func testLibraryModelFirstLoadFailureCanBeRetriedAndLaterFailuresKeepTheList() async throws {
+        let suite = "com.agentnotes.ios.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let versionsDir = scratch.appendingPathComponent("versions", isDirectory: true)
+        try FileManager.default.createDirectory(at: versionsDir, withIntermediateDirectories: true)
+
+        // A regular file where the vault folder belongs makes the first scan fail.
+        let vaultFile = scratch.appendingPathComponent("vault", isDirectory: false)
+        try Data("not a folder".utf8).write(to: vaultFile)
+        let store = VaultStore(defaults: defaults, localVaultURL: vaultURL, versionsURL: versionsDir)
+        let library = LibraryModel(store: store)
+        await library.start()
+        XCTAssertFalse(library.hasLoaded)
+        XCTAssertFalse(library.isLoading)
+        XCTAssertNotNil(library.loadFailure, "the list must be able to say why it is empty")
+        XCTAssertNil(library.errorMessage, "the retry state replaces the alert on a first load")
+
+        // "Tentar novamente" once the cause is gone.
+        try FileManager.default.removeItem(at: vaultFile)
+        await library.refresh()
+        XCTAssertTrue(library.hasLoaded)
+        XCTAssertFalse(library.isLoading)
+        XCTAssertNil(library.loadFailure)
+
+        // With a list on screen, a failing refresh keeps it and reports through the alert.
+        try FileManager.default.removeItem(at: vaultURL)
+        try Data("not a folder".utf8).write(to: vaultFile)
+        await library.refresh()
+        XCTAssertTrue(library.hasLoaded)
+        XCTAssertNil(library.loadFailure)
+        XCTAssertNotNil(library.errorMessage)
+    }
+
+    @MainActor
+    func testTheSecretsBannerNeverCoversTheCaret() throws {
+        final class EditingTextView: UITextView {
+            override var isFirstResponder: Bool { true }
+        }
+        let coordinator = MarkdownTextView(text: .constant("")).makeCoordinator()
+        let view = EditingTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        view.text = String(repeating: "linha\n", count: 200)
+        view.layoutIfNeeded()
+        view.selectedRange = NSRange(location: 0, length: 0)
+        view.contentOffset = .zero
+        coordinator.applyTopOverlayInset(60, to: view)
+        let caret = view.caretRect(for: try XCTUnwrap(view.selectedTextRange).start)
+        XCTAssertGreaterThanOrEqual(caret.minY - view.contentOffset.y, 60)
+    }
+
+    func testMarkdownPreviewKeepsBlocksApart() {
+        let source = """
+        # Título
+
+        Primeiro parágrafo com **negrito**
+        na mesma linha.
+
+        Segundo parágrafo.
+
+        - item a
+        - item b
+          - aninhado
+
+        1. primeiro
+        2. segundo
+
+           continuação
+
+        > citação
+
+        ```
+        let x = 1
+        ```
+
+        | A | B |
+        |---|---|
+        | 1 | 2 |
+        """
+        let blocks = MarkdownBlock.blocks(from: source)
+        XCTAssertEqual(blocks.map(\.kind), [
+            .heading(level: 1),
+            .paragraph,
+            .paragraph,
+            .listItem(marker: "•", depth: 0),
+            .listItem(marker: "•", depth: 0),
+            .listItem(marker: "•", depth: 1),
+            .listItem(marker: "1.", depth: 0),
+            .listItem(marker: "2.", depth: 0),
+            .listItem(marker: "", depth: 0),
+            .quote,
+            .code,
+            .tableRow(isHeader: true),
+            .tableRow(isHeader: false),
+        ])
+        XCTAssertEqual(blocks.map { String($0.content.characters) }, [
+            "Título",
+            "Primeiro parágrafo com negrito na mesma linha.",
+            "Segundo parágrafo.",
+            "item a",
+            "item b",
+            "aninhado",
+            "primeiro",
+            "segundo",
+            "continuação",
+            "citação",
+            "let x = 1",
+            "A  |  B",
+            "1  |  2",
+        ])
+        XCTAssertEqual(blocks.map(\.id), Array(blocks.indices))
+        XCTAssertEqual(blocks[1].content.runs.contains { $0.inlinePresentationIntent == .stronglyEmphasized }, true)
+        XCTAssertTrue(MarkdownBlock.blocks(from: "").isEmpty)
+    }
 }

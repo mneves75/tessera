@@ -1,0 +1,6 @@
+# cfg spec exit
+AiPanel.cfg AiPanel.tla 0
+# Negative controls: beta 11's separate fields.
+ShippedStop.cfg AiPanel.tla 12
+ShippedHidden.cfg AiPanel.tla 12
+ShippedDeadline.cfg AiPanel.tla 12

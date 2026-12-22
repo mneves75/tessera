@@ -31,7 +31,6 @@ use client::{Client, UserStore};
 use gpui::{AppContext as _, BorrowAppContext as _, WindowOptions};
 use http_client::BlockedHttpClient;
 use language::LanguageRegistry;
-use node_runtime::NodeRuntime;
 use session::{AppSession, Session};
 use settings::SettingsStore;
 use workspace::{AppState, WorkspaceStore};
@@ -115,13 +114,9 @@ fn main() -> anyhow::Result<()> {
         }
 
         let languages = Arc::new(LanguageRegistry::new(cx.background_executor().clone()));
+        let no_node = agent_panel::no_node::store(cx);
         // Markdown's grammar for notes and their preview; language servers stay off.
-        languages::init(
-            languages.clone(),
-            fs.clone(),
-            NodeRuntime::unavailable(),
-            cx,
-        );
+        languages::init(languages.clone(), fs.clone(), no_node.clone(), cx);
         let client = Client::production(cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
@@ -143,7 +138,7 @@ fn main() -> anyhow::Result<()> {
             workspace_store,
             fs,
             build_window_options: window_options,
-            node_runtime: NodeRuntime::unavailable(),
+            managed_resources: no_node,
             session,
         });
         AppState::set_global(app_state.clone(), cx);

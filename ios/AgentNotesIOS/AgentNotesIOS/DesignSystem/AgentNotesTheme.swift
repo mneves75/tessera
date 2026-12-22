@@ -38,6 +38,45 @@ enum AgentNotesTheme {
     }
 }
 
+/// Compact rounded chip whose tappable area is at least 44 × 44 pt.
+struct NotesChipButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        return configuration.label
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .frame(minWidth: 30, minHeight: 30)
+            .foregroundStyle(Color.primary)
+            .background(AgentNotesTheme.surface, in: shape)
+            .overlay { shape.strokeBorder(AgentNotesTheme.hairline, lineWidth: 1) }
+            .opacity(isEnabled ? (configuration.isPressed ? 0.55 : 1) : 0.4)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+    }
+}
+
+/// List row button that dims while pressed; `.plain` shows no press state once a label sets its own colors.
+struct NotesRowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.5 : 1)
+    }
+}
+
+extension Date {
+    /// "há 2 horas", "ontem". A fixed label instead of a ticking counter, so anything under a
+    /// minute reads "agora" and stays true until the view is next drawn.
+    func notesRelativeLabel(now: Date = .now) -> String {
+        guard now.timeIntervalSince(self) >= 60 else { return "agora" }
+        return formatted(
+            Date.RelativeFormatStyle(presentation: .named, unitsStyle: .wide, locale: Locale(identifier: "pt_BR"))
+        )
+    }
+}
+
 extension UIColor {
     static let notesCanvas = UIColor(named: "NotesCanvas") ?? .systemBackground
     static let notesSurface = UIColor(named: "NotesSurface") ?? .secondarySystemBackground

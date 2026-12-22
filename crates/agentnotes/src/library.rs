@@ -19,7 +19,7 @@ use project::Project;
 use theme::ActiveTheme as _;
 use ui::{Button, ContextMenu, Icon, IconName, IconSize, Label, ListItem, prelude::*};
 use workspace::{
-    OpenOptions, Pane, SaveIntent, Workspace,
+    OpenOptions, Pane, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
 };
 
@@ -795,16 +795,25 @@ impl Library {
 
     fn take_in(
         &mut self,
-        done: Done,
+        mut done: Done,
         open: Vec<OpenNote>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if done.close {
-            for (pane, item, _) in open {
+            for (pane, item, buffer) in open {
+                // Typed since the save before the operation: only this editor has that text.
+                if buffer.read(cx).has_unsaved_edits() {
+                    done.notice = Some(
+                        "O que você digitou durante a operação não foi salvo e continua na aba \
+                         aberta."
+                            .to_owned(),
+                    );
+                    continue;
+                }
+                // At once: Zed's `SaveIntent::Skip` first waits for a reload, and typing goes on.
                 pane.update(cx, |pane, cx| {
-                    pane.close_item_by_id(item, SaveIntent::Skip, window, cx)
-                        .detach_and_log_err(cx);
+                    pane.remove_item(item, false, true, window, cx);
                 });
             }
         }
@@ -1648,6 +1657,93 @@ mod tests {
         if let Some(then) = then {
             then();
         }
+    }
+
+    /// Text typed while an operation runs is only in the note's editor: the save came before the
+    /// operation. Beta 11 closed that editor without asking, and the text was gone.
+    #[gpui::test]
+    async fn text_typed_while_a_note_moves_is_kept(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().canonicalize().expect("real path");
+        let (data, vault) = (root.join("data"), root.join("vault"));
+        for folder in [&data, &vault] {
+            std::fs::create_dir_all(folder).expect("folder");
+        }
+        let note = vault.join("Uma.md");
+        std::fs::write(&note, "uma\n").expect("note");
+        let (library, mut cx) = library_of(cx, &data, &vault).await;
+        select(&library, &mut cx, "Uma");
+        let workspace = library
+            .read_with(&cx, |library, _| library.workspace.upgrade())
+            .expect("workspace");
+        let editors = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, cx| open_notes(workspace, &note, cx))
+        };
+        assert!(settle(&mut cx, 500, |cx| editors(cx).len() == 1));
+        let buffer = editors(&mut cx).remove(0).2;
+
+        let ended = std::sync::Arc::new(AtomicBool::new(false));
+        let hook = ended.clone();
+        AFTER_OPERATION
+            .lock()
+            .expect("hooks")
+            .insert(vault.clone(), Box::new(move || hook.store(true, SeqCst)));
+        library.update_in(&mut cx, |library, window, cx| {
+            library.trash_selected(window, cx)
+        });
+        while !ended.load(SeqCst) {
+            assert!(cx.executor().tick(), "the operation never ran");
+        }
+        buffer.update(&mut cx, |buffer, cx| {
+            buffer.edit([(0..0, "mais ")], None, cx)
+        });
+        settle(&mut cx, 20, |_| false);
+
+        assert!(!note.exists(), "the note went to the Trash");
+        let kept = workspace.read_with(&cx, |workspace, cx| {
+            workspace
+                .panes()
+                .iter()
+                .flat_map(|pane| pane.read(cx).items())
+                .filter_map(|item| item.downcast::<Editor>())
+                .any(|editor| editor.read(cx).text(cx) == "mais uma\n")
+        });
+        assert!(kept, "the editor closed over what was typed");
+    }
+
+    /// No typing fits between the check for unsaved text and the editor closing.
+    #[gpui::test]
+    async fn a_note_in_the_trash_closes_with_the_check(cx: &mut TestAppContext) {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().canonicalize().expect("real path");
+        let (data, vault) = (root.join("data"), root.join("vault"));
+        for folder in [&data, &vault] {
+            std::fs::create_dir_all(folder).expect("folder");
+        }
+        let note = vault.join("Uma.md");
+        std::fs::write(&note, "uma\n").expect("note");
+        let (library, mut cx) = library_of(cx, &data, &vault).await;
+        select(&library, &mut cx, "Uma");
+        let workspace = library
+            .read_with(&cx, |library, _| library.workspace.upgrade())
+            .expect("workspace");
+        assert!(settle(&mut cx, 500, |cx| {
+            workspace.read_with(cx, |workspace, cx| {
+                open_notes(workspace, &note, cx).len() == 1
+            })
+        }));
+
+        library.update_in(&mut cx, |library, window, cx| {
+            let open = open_notes(workspace.read(cx), &note, cx);
+            let done = Done {
+                close: true,
+                ..Done::default()
+            };
+            library.take_in(done, open, window, cx);
+        });
+        let left = workspace.read_with(&cx, |workspace, cx| open_notes(workspace, &note, cx).len());
+        assert_eq!(left, 0, "the editor still takes text");
     }
 
     /// The list a move saved can be older than the one on disk when the library takes the move

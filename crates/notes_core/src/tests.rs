@@ -326,6 +326,105 @@ fn wikilink_forms_parse() {
     assert_eq!(rewrite_links("[[Outra]]", "Old", "Novo"), None);
 }
 
+/// Beta 11's link scan: the reference for what counts as a link. It searched for the same distant
+/// `]]` again at every `[[`, so a note of unclosed links took quadratic time.
+fn links_by_rescanning(body: &str) -> Vec<String> {
+    let (mut from, mut found) = (0, Vec::new());
+    while let Some(open) = body[from..].find("[[") {
+        let start = from + open + 2;
+        let Some(close) = body[start..].find("]]") else {
+            break;
+        };
+        let inner = &body[start..start + close];
+        if inner.contains(['[', ']', '\n']) {
+            from = start;
+            continue;
+        }
+        from = start + close + 2;
+        let target = inner[..inner.find(['#', '|']).unwrap_or(inner.len())].trim();
+        if !target.is_empty() {
+            found.push(target.to_owned());
+        }
+    }
+    found
+}
+
+proptest::proptest! {
+    #[test]
+    fn links_are_the_ones_a_rescan_finds(body in "[\\[\\]#| \na]{0,40}") {
+        let targets: Vec<_> = parse_wikilinks(&body).into_iter().map(|link| link.target).collect();
+        proptest::prop_assert_eq!(targets, links_by_rescanning(&body));
+    }
+}
+
+#[test]
+fn unclosed_links_take_linear_time() {
+    let body = format!("{}]]", "[[a\n".repeat(400_000));
+    let started = std::time::Instant::now();
+    assert!(parse_wikilinks(&body).is_empty());
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+}
+
+#[test]
+fn a_trash_folder_in_any_case_holds_no_notes() {
+    let (_dir, vault) = vault_with(&[("TRASH/a.md", "fora"), ("pasta/trash/b.md", "dentro")]);
+    let mut index = Index::build(&vault).expect("the index builds");
+    let found: Vec<_> = index.notes().map(|note| note.path.clone()).collect();
+    assert_eq!(found, ["pasta/trash/b.md"]);
+    assert_eq!(
+        index.refresh(&vault, "TRASH/a.md").expect("refresh"),
+        Refresh::Unchanged
+    );
+}
+
+#[test]
+fn links_resolve_from_names_as_they_do_from_the_index() {
+    let (_dir, vault) = vault_with(&[
+        ("b/Alvo.md", ""),
+        ("a/alvo.txt", ""),
+        ("Trash/Fora.md", ""),
+        ("Ação.md", ""),
+        ("d/Dupla.md", ""),
+    ]);
+    std::fs::create_dir_all(vault.root().join("c")).expect("folder");
+    std::fs::write(vault.root().join("c/Dupla.md"), [0xff]).expect("not a note");
+    let index = Index::build(&vault).expect("the index builds");
+    let links = parse_wikilinks("[[ALVO]] [[ação#x|y]] [[Fora]] [[Nada]] [[Dupla]]");
+    let from_index: Vec<_> = links
+        .iter()
+        .map(|link| index.resolve(&link.target).map(|note| note.path.clone()))
+        .collect();
+    assert_eq!(
+        from_index,
+        [
+            Some("a/alvo.txt".to_owned()),
+            Some("Ação.md".to_owned()),
+            None,
+            None,
+            Some("d/Dupla.md".to_owned())
+        ]
+    );
+    assert_eq!(vault.resolve_links(&links).expect("resolves"), from_index);
+}
+
+#[test]
+fn coverage_answers_as_covers_does() {
+    let (dir, _vault) = vault_with(&[("Pasta/a.md", ""), ("b.md", ""), ("Pasta2/c.md", "")]);
+    let mut list = PathList::agent_exclude(dir.path());
+    for path in ["pasta", "b.md", "sumiu.md"] {
+        list.set(path, true);
+    }
+    let coverage = list.coverage(dir.path());
+    for path in ["Pasta/a.md", "b.md", "Pasta2/c.md", "sumiu.md", "outra.md"] {
+        assert_eq!(
+            coverage.covers(path).expect("lookup"),
+            list.covers(dir.path(), path).expect("lookup"),
+            "{path}"
+        );
+    }
+}
+
 #[test]
 fn backlinks_follow_a_rename() {
     let (dir, vault) = vault_with(&[

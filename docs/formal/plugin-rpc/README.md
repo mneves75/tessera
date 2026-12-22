@@ -100,7 +100,7 @@ edited.
 ## Commands and results
 
 ```
-everystate -workers auto -json -config <cfg> PluginGroup.tla      # everystate 0.4.12
+everystate -workers auto -json -config <cfg> PluginGroup.tla      # everystate 0.4.13
 everystate -workers auto -json -config <cfg> PluginSession.tla
 ```
 

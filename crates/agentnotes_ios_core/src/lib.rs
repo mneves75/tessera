@@ -13,7 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use notes_core::{
     DEFAULT_CAP, Index, NOTE_READ_LIMIT, NoteMove, PathList, SecretFinding, SecretKind, Skipped,
-    Vault, Versions, WikiLink, check_name, parse_wikilinks, rewrite_links, scan_secrets,
+    Vault, Versions, WikiLink, check_name, is_asset_folder, is_trash_folder, parse_wikilinks,
+    rewrite_links, scan_secrets,
 };
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use safe_save::{
@@ -22,12 +23,16 @@ use safe_save::{
 use serde::Serialize;
 
 const NOTE_EXTENSIONS: [&str; 3] = ["md", "markdown", "txt"];
-const ASSET_FOLDERS: [&str; 2] = ["i", "files"];
 const TRASH_FOLDER: &str = "Trash";
+const BOM: char = '\u{feff}';
 const MAX_PREVIEW_SNIPPET_CHARS: usize = 160;
 
-/// Opaque `safe_save::FileBinding` captured when opening or saving a note.
-pub struct AgentNotesBoundFile(FileBinding);
+/// The note as it was opened or last saved: its `safe_save::FileBinding`, and whether its text
+/// follows a byte order mark, which the app never sees and a save writes again.
+pub struct AgentNotesBoundFile {
+    file: FileBinding,
+    bom: bool,
+}
 
 #[derive(Serialize)]
 struct ErrorResponse {
@@ -289,10 +294,10 @@ fn validate_rel_path(rel_path: &str) -> Result<(), String> {
             return Err("Arquivos ou pastas ocultas não podem ser editados.".to_owned());
         }
         let is_last = idx + 1 == parts.len();
-        if idx == 0 && *part == TRASH_FOLDER {
+        if idx == 0 && is_trash_folder(part) {
             return Err("Notas na Lixeira são somente leitura.".to_owned());
         }
-        if !is_last && ASSET_FOLDERS.contains(part) {
+        if !is_last && matches!(*part, "i" | "files") {
             return Err("Pastas de anexos não são notas.".to_owned());
         }
         if is_last && !has_note_extension(part) {
@@ -320,10 +325,10 @@ fn validate_rel_folder(rel_folder: &str) -> Result<String, String> {
         if part.starts_with('.') {
             return Err("Pastas ocultas não são permitidas.".to_owned());
         }
-        if idx == 0 && *part == TRASH_FOLDER {
+        if idx == 0 && is_trash_folder(part) {
             return Err("A pasta Trash é reservada para a Lixeira.".to_owned());
         }
-        if ASSET_FOLDERS.contains(part) {
+        if is_asset_folder(part) {
             return Err("Pastas de anexos são reservadas.".to_owned());
         }
     }
@@ -388,7 +393,10 @@ fn open_vault_folder(
     Ok(current)
 }
 
-fn read_note_in_vault(root_path: &Path, rel_path: &str) -> Result<(String, FileBinding), String> {
+fn read_note_in_vault(
+    root_path: &Path,
+    rel_path: &str,
+) -> Result<(String, AgentNotesBoundFile), String> {
     let (parent_rel, file_name) = rel_path.rsplit_once('/').unwrap_or(("", rel_path));
     let folder = open_vault_folder(root_path, parent_rel, false)?;
     let (bytes, binding) = folder
@@ -396,10 +404,11 @@ fn read_note_in_vault(root_path: &Path, rel_path: &str) -> Result<(String, FileB
         .map_err(|e| e.to_string())?;
     let mut text = String::from_utf8(bytes)
         .map_err(|_| "A nota contém bytes inválidos em UTF-8.".to_owned())?;
-    if text.starts_with('\u{feff}') {
-        text.drain(..'\u{feff}'.len_utf8());
+    let bom = text.starts_with(BOM);
+    if bom {
+        text.drain(..BOM.len_utf8());
     }
-    Ok((text, binding))
+    Ok((text, AgentNotesBoundFile { file: binding, bom }))
 }
 
 fn extract_snippet(text: &str) -> String {
@@ -465,16 +474,25 @@ fn map_secrets(findings: &[SecretFinding]) -> Vec<SecretFindingJson> {
         .collect()
 }
 
-fn map_wikilinks(links: &[WikiLink], index: Option<&Index>) -> Vec<WikiLinkJson> {
+/// The links in `body`, each with the note it names in the vault at `root_path`. Runs after every
+/// autosave and while the user types, so it goes by the names on disk and reads no note.
+fn wikilinks_in(body: &str, root_path: &Path) -> Vec<WikiLinkJson> {
+    let links = parse_wikilinks(body);
+    let resolved = Vault::open(root_path)
+        .and_then(|vault| vault.resolve_links(&links))
+        .unwrap_or_default();
+    map_wikilinks(links, resolved)
+}
+
+fn map_wikilinks(links: Vec<WikiLink>, resolved: Vec<Option<String>>) -> Vec<WikiLinkJson> {
     links
-        .iter()
-        .map(|link| WikiLinkJson {
-            target: link.target.clone(),
-            heading: link.heading.clone(),
-            alias: link.alias.clone(),
-            resolved_path: index
-                .and_then(|idx| idx.resolve(&link.target))
-                .map(|n| n.path.clone()),
+        .into_iter()
+        .zip(resolved.into_iter().chain(std::iter::repeat(None)))
+        .map(|(link, resolved_path)| WikiLinkJson {
+            target: link.target,
+            heading: link.heading,
+            alias: link.alias,
+            resolved_path,
         })
         .collect()
 }
@@ -609,8 +627,8 @@ fn collect_folders(vault_root: &Path, notes: &[&notes_core::Note]) -> Vec<Folder
                 continue;
             };
             if name.starts_with('.')
-                || (rel.is_empty() && name == TRASH_FOLDER)
-                || ASSET_FOLDERS.contains(&name)
+                || (rel.is_empty() && is_trash_folder(name))
+                || matches!(name, "i" | "files")
             {
                 continue;
             }
@@ -731,6 +749,7 @@ pub unsafe extern "C" fn agentnotes_ios_scan_vault_json(
 
         let pins = PathList::pins(root_path);
         let excludes = PathList::agent_exclude(root_path);
+        let coverage = excludes.coverage(root_path);
         let all_notes: Vec<&notes_core::Note> = index.notes().collect();
         let folders = collect_folders(root_path, &all_notes);
 
@@ -749,7 +768,7 @@ pub unsafe extern "C" fn agentnotes_ios_scan_vault_json(
                     created_unix_ms: note.created.map(unix_ms),
                     size: note.size,
                     pinned: pins.contains(&note.path),
-                    excluded: excludes.covers(root_path, &note.path).unwrap_or(false),
+                    excluded: coverage.covers(&note.path).unwrap_or(false),
                     has_secrets,
                     snippet,
                 }
@@ -812,8 +831,14 @@ pub unsafe extern "C" fn agentnotes_ios_read_note_json(
         let pins = PathList::pins(root_path);
         let excludes = PathList::agent_exclude(root_path);
 
-        let parsed_links = parse_wikilinks(&text);
-        let wikilinks = map_wikilinks(&parsed_links, index.as_ref());
+        let links = parse_wikilinks(&text);
+        let resolved = index.as_ref().map_or_else(Vec::new, |index| {
+            links
+                .iter()
+                .map(|link| index.resolve(&link.target).map(|note| note.path.clone()))
+                .collect()
+        });
+        let wikilinks = map_wikilinks(links, resolved);
         let backlinks = index
             .as_ref()
             .map(|idx| {
@@ -857,7 +882,7 @@ pub unsafe extern "C" fn agentnotes_ios_read_note_json(
         if !out_binding.is_null() {
             // SAFETY: Caller provided a valid `*mut *mut AgentNotesBoundFile` destination.
             unsafe {
-                *out_binding = Box::into_raw(Box::new(AgentNotesBoundFile(binding)));
+                *out_binding = Box::into_raw(Box::new(binding));
             }
         }
         json_ptr
@@ -902,9 +927,6 @@ pub unsafe extern "C" fn agentnotes_ios_save_note_json(
         if let Err(err) = validate_rel_path(&rel) {
             return error_json(err);
         }
-        if body.len() as u64 > NOTE_READ_LIMIT {
-            return error_json("A nota excede o limite de 16 MiB.");
-        }
 
         let root_path = match validate_root_dir(&root_str, "Caminho do cofre") {
             Ok(path) => path,
@@ -919,7 +941,6 @@ pub unsafe extern "C" fn agentnotes_ios_save_note_json(
             Err(err) => return error_json(err),
         };
 
-        let bytes = body.as_bytes();
         // SAFETY: Caller passes either NULL or a valid `*mut *mut AgentNotesBoundFile`.
         let existing_binding = if !binding_inout.is_null() && unsafe { !(*binding_inout).is_null() }
         {
@@ -929,12 +950,20 @@ pub unsafe extern "C" fn agentnotes_ios_save_note_json(
             None
         };
 
+        let bom = existing_binding.is_some_and(|bound| bound.bom);
+        let marked = bom.then(|| format!("{BOM}{body}"));
+        let bytes = marked.as_deref().unwrap_or(&body).as_bytes();
+        // With its mark: a larger file could not be opened again.
+        if bytes.len() as u64 > NOTE_READ_LIMIT {
+            return error_json("A nota excede o limite de 16 MiB.");
+        }
+
         let saved = match existing_binding {
             Some(bound) => match folder.write_checking_revision(
                 OsStr::new(file_name),
                 bytes,
-                &bound.0,
-                bound.0.revision(),
+                &bound.file,
+                bound.file.revision(),
             ) {
                 Ok(saved) => saved,
                 Err(SaveError::FileChangedOnDisk { .. } | SaveError::FileModifiedOnDisk { .. }) => {
@@ -967,7 +996,10 @@ pub unsafe extern "C" fn agentnotes_ios_save_note_json(
                 if !(*binding_inout).is_null() {
                     let _ = Box::from_raw(*binding_inout);
                 }
-                *binding_inout = Box::into_raw(Box::new(AgentNotesBoundFile(saved.binding)));
+                *binding_inout = Box::into_raw(Box::new(AgentNotesBoundFile {
+                    file: saved.binding,
+                    bom,
+                }));
             }
         }
 
@@ -982,10 +1014,7 @@ pub unsafe extern "C" fn agentnotes_ios_save_note_json(
             false
         };
 
-        let index = Vault::open(root_path)
-            .ok()
-            .and_then(|v| Index::build(&v).ok());
-        let wikilinks = map_wikilinks(&parse_wikilinks(&body), index.as_ref());
+        let wikilinks = wikilinks_in(&body, root_path);
         let secrets = map_secrets(&scan_secrets(&body));
         let headings = extract_headings(&body);
         let stats = compute_stats(&body);
@@ -1228,6 +1257,14 @@ pub unsafe extern "C" fn agentnotes_ios_rename_note_json(
         } else {
             None
         };
+        if let Some((_, index)) = &pre_vault_and_index
+            && stem.contains(['[', ']', '|', '#'])
+            && !index.backlinks(&old_rel).is_empty()
+        {
+            return error_json(
+                "Outras notas têm links para esta, e um link não aceita [, ], | nem # no título.",
+            );
+        }
 
         let old_abs = parent_folder.path().join(old_name);
         let new_abs = parent_folder.path().join(new_name);
@@ -1588,10 +1625,7 @@ pub unsafe extern "C" fn agentnotes_ios_inspect_text_json(
             Ok(path) => path,
             Err(err) => return error_json(err),
         };
-        let index = Vault::open(root_path)
-            .ok()
-            .and_then(|v| Index::build(&v).ok());
-        let wikilinks = map_wikilinks(&parse_wikilinks(&body), index.as_ref());
+        let wikilinks = wikilinks_in(&body, root_path);
         let secrets = map_secrets(&scan_secrets(&body));
         let headings = extract_headings(&body);
         let stats = compute_stats(&body);
@@ -1712,6 +1746,116 @@ mod tests {
         let cstr = unsafe { CString::from_raw(ptr) };
         let raw = cstr.to_str().expect("valid json utf8");
         serde_json::from_str(raw).expect("valid json payload")
+    }
+
+    fn read_note(root: &str, rel: &str, binding: &mut *mut AgentNotesBoundFile) -> Value {
+        // SAFETY: Valid UTF-8 buffers and an out-pointer that outlives the call.
+        unsafe {
+            take_json(agentnotes_ios_read_note_json(
+                root.as_ptr(),
+                root.len(),
+                rel.as_ptr(),
+                rel.len(),
+                binding,
+            ))
+        }
+    }
+
+    fn save_note(
+        root: &str,
+        rel: &str,
+        binding: &mut *mut AgentNotesBoundFile,
+        text: &str,
+    ) -> Value {
+        // SAFETY: Valid UTF-8 buffers, no version store, and the binding `read_note` gave.
+        unsafe {
+            take_json(agentnotes_ios_save_note_json(
+                root.as_ptr(),
+                root.len(),
+                std::ptr::null(),
+                0,
+                rel.as_ptr(),
+                rel.len(),
+                binding,
+                text.as_ptr(),
+                text.len(),
+            ))
+        }
+    }
+
+    #[test]
+    fn saving_keeps_the_notes_byte_order_mark() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_str().expect("utf8 root");
+        let note = dir.path().join("Marca.md");
+        std::fs::write(&note, "\u{feff}um\n").expect("note");
+        let mut binding = std::ptr::null_mut();
+        let read = read_note(root, "Marca.md", &mut binding);
+        assert_eq!(read["text"], "um\n");
+        for text in ["um\n", "dois\n"] {
+            let saved = save_note(root, "Marca.md", &mut binding, text);
+            assert_eq!(saved["ok"], true, "{saved}");
+            assert_eq!(
+                std::fs::read_to_string(&note).expect("disk"),
+                format!("\u{feff}{text}")
+            );
+        }
+        let full = "x".repeat(usize::try_from(NOTE_READ_LIMIT).expect("fit") - BOM.len_utf8());
+        let refused = save_note(root, "Marca.md", &mut binding, &format!("{full}x"));
+        assert_eq!(refused["ok"], false, "the file could not be read again");
+        let saved = save_note(root, "Marca.md", &mut binding, &full);
+        assert_eq!(saved["ok"], true, "{saved}");
+        // SAFETY: The binding came from the calls above and is freed once.
+        unsafe { agentnotes_ios_binding_free(binding) };
+    }
+
+    /// A save runs after every pause in typing: it must not read the rest of the vault. A note
+    /// that cannot be read would leave the index, so a link that still resolves was not read.
+    #[test]
+    fn saving_resolves_links_without_reading_the_linked_notes() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_str().expect("utf8 root");
+        let linked = dir.path().join("Alvo.md");
+        std::fs::write(&linked, "alvo\n").expect("note");
+        std::fs::write(dir.path().join("Nota.md"), "").expect("note");
+        std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(0o000)).expect("mode");
+        let mut binding = std::ptr::null_mut();
+        read_note(root, "Nota.md", &mut binding);
+        let saved = save_note(root, "Nota.md", &mut binding, "[[alvo#x|y]] [[Nada]]");
+        assert_eq!(saved["wikilinks"][0]["resolvedPath"], "Alvo.md", "{saved}");
+        assert!(saved["wikilinks"][1]["resolvedPath"].is_null(), "{saved}");
+        // SAFETY: The binding came from the calls above and is freed once.
+        unsafe { agentnotes_ios_binding_free(binding) };
+    }
+
+    #[test]
+    fn a_title_that_would_break_the_links_to_it_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_str().expect("utf8 root");
+        std::fs::write(dir.path().join("Velha.md"), "").expect("note");
+        std::fs::write(dir.path().join("Leitora.md"), "[[Velha]]").expect("note");
+        let rename = |old: &str, title: &str| {
+            // SAFETY: Valid UTF-8 buffers.
+            unsafe {
+                take_json(agentnotes_ios_rename_note_json(
+                    root.as_ptr(),
+                    root.len(),
+                    old.as_ptr(),
+                    old.len(),
+                    title.as_ptr(),
+                    title.len(),
+                    true,
+                ))
+            }
+        };
+        for title in ["A#B", "A|B", "A[B", "A]B"] {
+            let refused = rename("Velha.md", title);
+            assert_eq!(refused["ok"], false, "{title}: {refused}");
+            assert!(dir.path().join("Velha.md").exists());
+        }
+        // No note links to this one, so its title may hold any of them.
+        assert_eq!(rename("Leitora.md", "C# e F#")["ok"], true);
     }
 
     #[test]

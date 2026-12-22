@@ -278,7 +278,7 @@ fn recorded_app_state(cx: &mut TestAppContext) -> (Arc<AppState>, Arc<Recorder>)
         user_store: real.user_store.clone(),
         workspace_store: real.workspace_store.clone(),
         build_window_options: real.build_window_options,
-        node_runtime: real.node_runtime.clone(),
+        managed_resources: real.managed_resources.clone(),
         session: real.session.clone(),
     });
     cx.update(|cx| {
@@ -864,7 +864,7 @@ async fn hooked_save_matches_write_file(cx: &mut TestAppContext) {
         user_store: real.user_store.clone(),
         workspace_store: real.workspace_store.clone(),
         build_window_options: real.build_window_options,
-        node_runtime: real.node_runtime.clone(),
+        managed_resources: real.managed_resources.clone(),
         session: real.session.clone(),
     });
     let (_hooked_folder, hooked_root) = canonical_folder();

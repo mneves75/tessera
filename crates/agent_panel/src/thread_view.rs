@@ -105,10 +105,6 @@ impl ThreadView {
         text
     }
 
-    pub fn is_thought_open(&self, entry: usize, segment: usize) -> bool {
-        self.open_thoughts.contains(&(entry, segment))
-    }
-
     pub fn toggle_thought(&mut self, entry: usize, segment: usize, cx: &mut Context<Self>) {
         if !self.open_thoughts.remove(&(entry, segment)) {
             self.open_thoughts.insert((entry, segment));

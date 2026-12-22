@@ -9,17 +9,6 @@ struct NoteListView: View {
 
     var body: some View {
         List {
-            if library.isLoading && !library.hasLoaded {
-                Section {
-                    HStack(spacing: 12) {
-                        ProgressView()
-                        Text("Indexando o cofre…")
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 8)
-                }
-            }
-
             if !library.pinnedNotes.isEmpty {
                 Section {
                     ForEach(library.pinnedNotes) { note in
@@ -50,7 +39,24 @@ struct NoteListView: View {
         .scrollContentBackground(.hidden)
         .background(AgentNotesTheme.canvas)
         .overlay {
-            if library.hasLoaded && library.notes.isEmpty && !library.isLoading {
+            // First-load progress and failure sit over the empty list, so no row appears and
+            // then vanishes above the notes.
+            if !library.hasLoaded {
+                if library.isLoading {
+                    ProgressView("Indexando o cofre…")
+                } else if let failure = library.loadFailure {
+                    ContentUnavailableView {
+                        Label("Não foi possível abrir o cofre", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(failure)
+                    } actions: {
+                        Button("Tentar novamente") {
+                            Task { await library.refresh() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+            } else if library.notes.isEmpty && !library.isLoading {
                 ContentUnavailableView {
                     Label(
                         library.isFiltering ? "Nenhuma nota encontrada" : "Cofre vazio",
@@ -114,8 +120,11 @@ struct NoteListView: View {
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 if let lastRefresh = library.lastRefresh {
-                    Text("Atualizado \(lastRefresh, style: .relative)")
-                        .lineLimit(1)
+                    // Redrawn once a minute; a relative-style date would tick every second.
+                    TimelineView(.everyMinute) { timeline in
+                        Text("Atualizado \(lastRefresh.notesRelativeLabel(now: timeline.date))")
+                            .lineLimit(1)
+                    }
                 }
             }
             .font(.caption.monospacedDigit())
@@ -135,9 +144,10 @@ struct NoteListView: View {
         Button {
             library.select(note.path)
         } label: {
-            NoteRow(note: note, isSelected: library.selectedPath == note.path)
+            NoteRow(note: note)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NotesRowButtonStyle())
+        .accessibilityAddTraits(library.selectedPath == note.path ? .isSelected : [])
         .listRowBackground(
             library.selectedPath == note.path
                 ? AgentNotesTheme.accent.opacity(0.14)
@@ -196,7 +206,6 @@ struct NoteListView: View {
 
 struct NoteRow: View {
     let note: NoteSummary
-    let isSelected: Bool
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
@@ -207,7 +216,9 @@ struct NoteRow: View {
                 Text(note.title)
                     .font(AgentNotesTheme.titleFont)
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                    .truncationMode(.middle)
+                    .multilineTextAlignment(.leading)
                 if note.pinned {
                     Image(systemName: "pin.fill")
                         .font(.caption2)
@@ -226,7 +237,6 @@ struct NoteRow: View {
             metadataRow
         }
         .padding(.vertical, 4)
-        .contentShape(Rectangle())
     }
 
     @ViewBuilder
@@ -237,9 +247,11 @@ struct NoteRow: View {
                     HStack(spacing: 8) {
                         Label(note.displayFolder, systemImage: "folder")
                             .lineLimit(1)
-                        Text(note.modifiedDate, style: .relative)
+                            .truncationMode(.middle)
+                        Text(note.modifiedDate.notesRelativeLabel())
                             .lineLimit(1)
                             .monospacedDigit()
+                            .layoutPriority(1)
                     }
                     if note.hasSecrets || note.excluded {
                         HStack(spacing: 8) {
@@ -251,9 +263,11 @@ struct NoteRow: View {
                 HStack(spacing: 8) {
                     Label(note.displayFolder, systemImage: "folder")
                         .lineLimit(1)
-                    Text(note.modifiedDate, style: .relative)
+                        .truncationMode(.middle)
+                    Text(note.modifiedDate.notesRelativeLabel())
                         .lineLimit(1)
                         .monospacedDigit()
+                        .layoutPriority(1)
                     Spacer(minLength: 0)
                     metadataBadges
                 }
