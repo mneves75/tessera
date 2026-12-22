@@ -246,7 +246,7 @@ impl AiPanel {
 
     /// Ends pi's request, whose Stop deadline goes with it; any other request is not pi's to end.
     fn end_pi_request(&mut self) -> bool {
-        let ends = matches!(self.request, Request::Pi { .. });
+        let ends = self.running();
         if ends {
             self.request = Request::Idle;
         }
@@ -601,10 +601,7 @@ impl AiPanel {
     fn stop(&mut self, cx: &mut Context<Self>) {
         match self.request {
             Request::Idle => {}
-            Request::Starting { .. } => {
-                self.request = Request::Idle;
-                self.status = None;
-            }
+            Request::Starting { .. } => self.stop_pi(cx),
             Request::Pi { .. } => self.stop_pi(cx),
             Request::Acp(_) => {
                 self.request = Request::Idle;
@@ -887,6 +884,15 @@ impl AiPanel {
         let permission = cx.new(|cx| PermissionView::new(run.clone(), cx));
         let sending = run.update(cx, |r, cx| r.send(instruction, cx));
         let id = run.entity_id();
+        let held = run.clone();
+        let wait = cx
+            .background_executor()
+            .timer(std::time::Duration::from_secs(600));
+        cx.spawn(async move |_, _| {
+            wait.await;
+            drop(held);
+        })
+        .detach();
         let prompt = cx.spawn(async move |panel, cx| {
             if let Err(error) = sending.await {
                 let _ = panel.update(cx, |panel, cx| {

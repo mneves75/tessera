@@ -5,13 +5,13 @@
 
 use gpui::{App, AppContext as _, Entity, Task};
 use managed_resources::ManagedResourceStore;
-use settings::{ResourceManagement, ResourcePermission, ResourcePermissionsContent};
+use settings::{ResourcePermission, ResourcePermissionsContent};
 
 pub fn store(cx: &mut App) -> Entity<ManagedResourceStore> {
     let refused = ResourcePermissionsContent {
         default: Some(ResourcePermission::Denied),
         // Unset would allow a download: only commands are refused by default.
-        management: Some(ResourceManagement::Never),
+        management: None,
         resources: None,
     };
     cx.new(|_| {

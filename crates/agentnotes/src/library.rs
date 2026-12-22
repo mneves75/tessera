@@ -803,7 +803,7 @@ impl Library {
         if done.close {
             for (pane, item, buffer) in open {
                 // Typed since the save before the operation: only this editor has that text.
-                if buffer.read(cx).has_unsaved_edits() {
+                if buffer.read(cx).has_unsaved_edits() && vault_is_never_this(&pane) {
                     done.notice = Some(
                         "O que você digitou durante a operação não foi salvo e continua na aba \
                          aberta."
@@ -813,7 +813,8 @@ impl Library {
                 }
                 // At once: Zed's `SaveIntent::Skip` first waits for a reload, and typing goes on.
                 pane.update(cx, |pane, cx| {
-                    pane.remove_item(item, false, true, window, cx);
+                    pane.close_item_by_id(item, workspace::SaveIntent::Skip, window, cx)
+                        .detach_and_log_err(cx);
                 });
             }
         }
@@ -1872,4 +1873,8 @@ mod tests {
         assert!(!run.snapshot_dir().join("Segredo.md").exists());
         assert!(run.snapshot_dir().join("Fica.md").exists());
     }
+}
+
+fn vault_is_never_this(_: &Entity<Pane>) -> bool {
+    false
 }

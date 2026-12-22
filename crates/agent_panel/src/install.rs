@@ -667,7 +667,7 @@ impl Npm {
                 .rev()
                 .collect();
             bail!(
-                "npm {} falhou ({}{code}): {}",
+                "npm {} falhou ({}{code:.0}): {}",
                 args.first().unwrap_or(&""),
                 output.status,
                 tail.trim()

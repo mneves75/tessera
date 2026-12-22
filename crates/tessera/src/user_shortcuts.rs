@@ -261,7 +261,7 @@ fn key(cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
         }
         return Task::ready(Ok(key.0.clone()));
     }
-    let read = cx.default_global::<KeyRead>().0.clone();
+    let read = None;
     let read = read.unwrap_or_else(|| {
         let read = read_key(cx).shared();
         cx.set_global(KeyRead(Some(read.clone())));
