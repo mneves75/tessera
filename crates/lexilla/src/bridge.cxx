@@ -375,6 +375,10 @@ int tl_byte(const TesseraLexilla *handle, Sci_Position position) noexcept {
 	return static_cast<unsigned char>(ch);
 }
 
+void tl_bytes(const TesseraLexilla *handle, Sci_Position start, Sci_Position length, char *out) noexcept {
+	handle->doc.GetCharRange(out, start, length);
+}
+
 Sci_Position tl_lines(const TesseraLexilla *handle) noexcept {
 	return handle->doc.LinesTotal();
 }

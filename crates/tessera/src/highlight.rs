@@ -982,6 +982,12 @@ impl npp_core::brace::Styled for Lexed {
     fn end_styled(&self) -> usize {
         Lexed::end_styled(self)
     }
+    fn bytes(&self, range: Range<usize>) -> Vec<u8> {
+        let length = range.len();
+        self.document
+            .bytes(range)
+            .unwrap_or_else(|_| vec![0; length])
+    }
 }
 
 /// Runs `f` on `buffer`'s mirror and Zed's overlays of the styles `ids` there, while the mirror

@@ -71,6 +71,19 @@ impl Styled for Unstyled<'_> {
     fn end_styled(&self) -> usize {
         0
     }
+    /// Whole characters are read, and the parts outside `range` dropped.
+    fn bytes(&self, range: Range<usize>) -> Vec<u8> {
+        let rope = self.0.as_rope();
+        let start = rope.clip_offset(range.start, text::Bias::Left);
+        let end = rope.clip_offset(range.end, text::Bias::Right);
+        let mut bytes = Vec::with_capacity(end - start);
+        for chunk in self.0.bytes_in_range(start..end) {
+            bytes.extend_from_slice(chunk);
+        }
+        bytes.truncate(range.end - start);
+        bytes.drain(..range.start - start);
+        bytes
+    }
 }
 
 /// Each full editor's last `braceMatch` result: whether the caret was beside a brace with a match,

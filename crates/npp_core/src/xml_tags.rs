@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use crate::brace::Styled;
+use crate::brace::{Styled, scan};
 use crate::formats::langs::LangType;
 
 // `SciLexer.h`: the hypertext lexer's styles the search skips.
@@ -232,30 +232,30 @@ impl<D: Styled> Matcher<'_, D> {
     fn find_byte(&self, byte: u8, start: isize, end: isize) -> Found {
         let clamp = |at: isize| at.clamp(0, self.len());
         let (start, end) = (clamp(start), clamp(end));
-        let low = start.min(end);
-        let limit = start.max(end);
-        if start <= end {
-            for at in low..limit {
-                if self.doc.byte(at as usize) == byte {
-                    return Found {
-                        start: at,
-                        end: at + 1,
-                        success: true,
-                    };
-                }
-            }
-        } else {
-            for at in (low..limit).rev() {
-                if self.doc.byte(at as usize) == byte {
-                    return Found {
-                        start: at,
-                        end: at + 1,
-                        success: true,
-                    };
-                }
-            }
-        }
-        Found::default()
+        self.find_anchored(byte, start, end, |_| Some(1))
+    }
+
+    /// The first `byte` in `start..end`, or the last in `end..start`, from which `length` takes a
+    /// match; both ends lie in the document.
+    fn find_anchored(
+        &self,
+        byte: u8,
+        start: isize,
+        end: isize,
+        length: impl Fn(isize) -> Option<isize>,
+    ) -> Found {
+        let range = start.min(end) as usize..start.max(end) as usize;
+        let mut matched = 0;
+        scan(self.doc, range, start > end, [byte, byte], |at, _| {
+            length(at as isize)
+                .inspect(|&length| matched = length)
+                .is_some()
+        })
+        .map_or_else(Found::default, |at| Found {
+            start: at as isize,
+            end: at as isize + matched,
+            success: true,
+        })
     }
 
     /// `findText` over `SCI_FINDTEXTFULL` (`:565-590`, `Document::FindText`, `Document.cxx:
@@ -265,37 +265,11 @@ impl<D: Styled> Matcher<'_, D> {
         let clamp = |at: isize| at.clamp(0, self.len());
         let (start, end) = (clamp(start), clamp(end));
         let limit = start.max(end);
-        let low = start.min(end);
-        let found = |at: isize, length: isize| Found {
-            start: at,
-            end: at + length,
-            success: true,
+        // Each needle starts with `<`, `?` or `%`, which have no other case.
+        let Some(&anchor) = needle.bytes.first() else {
+            return Found::default();
         };
-        let first_tag_byte = needle
-            .bytes
-            .first()
-            .copied()
-            .filter(|&b| matches!(b, b'<' | b'>'));
-        if start <= end {
-            for at in low..limit {
-                if first_tag_byte.is_some_and(|b| self.doc.byte(at as usize) != b) {
-                    continue;
-                }
-                if let Some(length) = self.matches_at(needle, at, limit) {
-                    return found(at, length);
-                }
-            }
-        } else {
-            for at in (low..limit).rev() {
-                if first_tag_byte.is_some_and(|b| self.doc.byte(at as usize) != b) {
-                    continue;
-                }
-                if let Some(length) = self.matches_at(needle, at, limit) {
-                    return found(at, length);
-                }
-            }
-        }
-        Found::default()
+        self.find_anchored(anchor, start, end, |at| self.matches_at(needle, at, limit))
     }
 
     /// The tag name from `position`: up to whitespace, `/`, `>`, `"` or `'` (`:187-196`).
