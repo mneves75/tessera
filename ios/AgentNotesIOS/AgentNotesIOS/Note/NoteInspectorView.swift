@@ -24,74 +24,82 @@ struct NoteInspectorView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            // The list stays the navigation root in every state, so the title and "Fechar" are always there.
-            List {
-                if loadFailureMessage == nil {
-                    statsSection
-                    if !model.secrets.isEmpty {
-                        secretsSection
-                    }
-                    linksSection
-                    backlinksSection
-                    outlineSection
-                    versionsSection
-                    vaultSection
+        List {
+            if loadFailureMessage == nil {
+                statsSection
+                if !model.secrets.isEmpty {
+                    secretsSection
                 }
-            }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(AgentNotesTheme.surface)
-            .overlay {
-                if let loadFailureMessage {
-                    // The note never loaded, so there is nothing to inspect; a spinner here would never stop.
-                    ContentUnavailableView {
-                        Label("Inspetor indisponível", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(loadFailureMessage)
-                    } actions: {
-                        Button("Tentar novamente") {
-                            Task { await model.reloadFromDisk() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                }
-            }
-            .navigationTitle("Inspetor")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Fechar", action: onClose)
-                }
-            }
-            .confirmationDialog(
-                "Restaurar esta versão?",
-                isPresented: $showRestoreConfirmation,
-                titleVisibility: .visible
-            ) {
-                Button("Restaurar") {
-                    restorePendingVersion()
-                }
-                Button("Cancelar", role: .cancel) {
-                    pendingRestore = nil
-                }
-            } message: {
-                Text("O conteúdo atual será substituído pela versão escolhida e uma nova versão será gravada.")
-            }
-            .alert(
-                "Não foi possível concluir",
-                isPresented: Binding(
-                    get: { actionError != nil },
-                    set: { presented in
-                        if !presented { actionError = nil }
-                    }
-                )
-            ) {
-                Button("OK", role: .cancel) { actionError = nil }
-            } message: {
-                Text(actionError ?? "")
+                linksSection
+                backlinksSection
+                outlineSection
+                versionsSection
+                vaultSection
             }
         }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(AgentNotesTheme.surface)
+        .overlay {
+            if let loadFailureMessage {
+                // The note never loaded, so there is nothing to inspect; a spinner here would never stop.
+                ContentUnavailableView {
+                    Label("Inspetor indisponível", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(loadFailureMessage)
+                } actions: {
+                    Button("Tentar novamente") {
+                        Task { await model.reloadFromDisk() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) { header }
+        .confirmationDialog(
+            "Restaurar esta versão?",
+            isPresented: $showRestoreConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Restaurar") {
+                restorePendingVersion()
+            }
+            Button("Cancelar", role: .cancel) {
+                pendingRestore = nil
+            }
+        } message: {
+            Text("O conteúdo atual será substituído pela versão escolhida e uma nova versão será gravada.")
+        }
+        .alert(
+            "Não foi possível concluir",
+            isPresented: Binding(
+                get: { actionError != nil },
+                set: { presented in
+                    if !presented { actionError = nil }
+                }
+            )
+        ) {
+            Button("OK", role: .cancel) { actionError = nil }
+        } message: {
+            Text(actionError ?? "")
+        }
+    }
+
+    /// Drawn here because the sheet an iPhone shows this in, opened from a pushed screen, never
+    /// displays a navigation bar of its own.
+    private var header: some View {
+        ZStack {
+            Text("Inspetor")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            Button("Fechar", action: onClose)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 6)
+        .background(AgentNotesTheme.surface)
     }
 
     // MARK: - Sections
