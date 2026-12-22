@@ -76,7 +76,6 @@ use editor::Editor;
 use gpui::{AppContext as _, BorrowAppContext as _, Entity, PromptLevel, Window, WindowHandle};
 use http_client::BlockedHttpClient;
 use language::LanguageRegistry;
-use node_runtime::NodeRuntime;
 use session::{AppSession, Session};
 use settings::SettingsStore;
 use workspace::{
@@ -105,6 +104,7 @@ const TESSERA_SETTINGS: &str = r#"{
   "git": { "disable_git": true },
   "load_direnv": "disabled",
   "prettier": { "allowed": false },
+  "node": { "ignore_system_version": true },
   "format_on_save": "off",
   "remove_trailing_whitespace_on_save": false,
   "show_whitespaces": "none",
@@ -226,8 +226,8 @@ fn main() -> anyhow::Result<()> {
 
         let languages = Arc::new(LanguageRegistry::new(cx.background_executor().clone()));
         let client = Client::production(cx);
-        let node_runtime = NodeRuntime::unavailable();
-        languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);
+        let no_node = agent_panel::no_node::store(cx);
+        languages::init(languages.clone(), fs.clone(), no_node.clone(), cx);
         highlight::init(registry, languages.clone(), themes::init(&settings_dir, cx), cx);
         preferences::init(cx);
         user_shortcuts::init(cx);
@@ -254,7 +254,7 @@ fn main() -> anyhow::Result<()> {
             workspace_store,
             fs,
             build_window_options: window_options,
-            node_runtime,
+            managed_resources: no_node,
             session,
         });
         AppState::set_global(app_state.clone(), cx);
@@ -1687,7 +1687,7 @@ mod tests {
                 user_store: test.user_store.clone(),
                 workspace_store: test.workspace_store.clone(),
                 build_window_options: test.build_window_options,
-                node_runtime: test.node_runtime.clone(),
+                managed_resources: test.managed_resources.clone(),
                 session: test.session.clone(),
             });
             editor::init(cx);

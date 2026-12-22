@@ -51,7 +51,6 @@ language.workspace = true
 # Tessera dropped Zed's grammars (CHANGELOG 0.5.0); notes still need Markdown highlighting.
 languages = { workspace = true, features = ["load-grammars"] }
 markdown_preview.workspace = true
-node_runtime.workspace = true
 paths.workspace = true
 project.workspace = true
 release_channel.workspace = true

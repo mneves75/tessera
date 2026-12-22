@@ -156,8 +156,8 @@ jobs:
           python3 -I tools/vendor_zed_test.py
       - name: Check workspace clippy, ACP refusals and installation
         run: |
-          cargo clippy --locked --workspace --all-targets -- -D warnings
-          cargo test --locked -p agent_panel --test refusals --test install --test idle_worker
+          cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
+          cargo test --locked -p agent_panel --test refusals --test no_node --test install --test idle_worker
 
   app-tests:
     name: Tessera & Agents Notes tests (macOS)
