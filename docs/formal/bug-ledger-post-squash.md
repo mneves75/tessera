@@ -73,7 +73,9 @@ The iOS fixed examples live in the
 
 ## Beta 12 fixes
 
-A row says how its test was seen to fail, where that was tried.
+Each regression test failed when its fix was taken out, except the one for unclosed links, whose old and
+new times are in [the beta 12 record](../specs/perf-hillclimb/beta-12.md). The app tests failed in
+[run 50974441842](https://github.com/mneves75/tessera/actions/runs/50974441842).
 
 | Fault | Evidence |
 | --- | --- |

@@ -281,6 +281,7 @@ async fn menu_reaches_workspace_from_find_window(cx: &mut TestAppContext) {
 }
 
 /// Runs the app until `done` holds, letting real file system threads finish.
+#[track_caller]
 fn run_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
     for _ in 0..400 {
         cx.run_until_parked();
