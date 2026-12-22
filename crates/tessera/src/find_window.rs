@@ -2310,9 +2310,13 @@ pub(crate) fn forward_menu_actions(
     // The funnel performs a Zed-performed command on the focused element (CMD-FUNNEL-1): when an
     // element here handles it (Select All, Cut, Copy, Paste, Undo in a field), it acts here, as
     // its key did before the menu keys took it, and is never recorded; the rest go to the owner.
+    // So does New, which no element here handles: availability counts Zed's app-wide handler too
+    // (`Z/gpui/src/window.rs:4086`), and that one opens a window instead of a tab.
     root = root.on_action(move |action: &NppCommand, window, cx| {
         match crate::menus::zed_action(action.id.name) {
-            Some((zed, _)) if window.is_action_available(&*zed, cx) => {
+            Some((zed, _))
+                if action.id.name != "IDM_FILE_NEW" && window.is_action_available(&*zed, cx) =>
+            {
                 window.dispatch_action(zed, cx)
             }
             _ => forward(owner, action.boxed_clone(), cx),
