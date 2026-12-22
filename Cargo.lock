@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "agent_panel"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "acp_thread",
  "agent-client-protocol",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "agentnotes"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "agent_panel",
  "anyhow",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "agentnotes_ios_core"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "notes_core",
  "proptest",
@@ -5735,7 +5735,7 @@ checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
 name = "lexilla"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "cc",
  "hex",
@@ -7040,7 +7040,7 @@ checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
 
 [[package]]
 name = "notes_core"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "hex",
  "proptest",
@@ -7115,7 +7115,7 @@ dependencies = [
 
 [[package]]
 name = "npp_core"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "bzip2",
  "flate2",
@@ -7138,7 +7138,7 @@ dependencies = [
 
 [[package]]
 name = "npp_regex"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "cc",
  "hex",
@@ -8508,7 +8508,7 @@ dependencies = [
 
 [[package]]
 name = "pi_rpc"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "libc",
  "log",
@@ -8642,7 +8642,7 @@ dependencies = [
 
 [[package]]
 name = "plugin_rpc"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "futures",
  "hex",
@@ -9933,7 +9933,7 @@ dependencies = [
 
 [[package]]
 name = "run_workspace"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "hex",
  "libc",
@@ -10153,7 +10153,7 @@ checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
 
 [[package]]
 name = "safe_save"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "libc",
  "proptest",
@@ -10662,7 +10662,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "shortcuts_text"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "npp_core",
 ]
@@ -11462,7 +11462,7 @@ dependencies = [
 
 [[package]]
 name = "tessera"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "agent_panel",
  "anyhow",
@@ -11531,7 +11531,7 @@ dependencies = [
 
 [[package]]
 name = "tessera_cli"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "hex",
  "libc",
@@ -11544,7 +11544,7 @@ dependencies = [
 
 [[package]]
 name = "tessera_features"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "db",
  "editor",
@@ -11567,7 +11567,7 @@ dependencies = [
 
 [[package]]
 name = "tessera_ios_core"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "npp_core",
  "proptest",
@@ -11579,7 +11579,7 @@ dependencies = [
 
 [[package]]
 name = "tessera_plugin_upper"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "serde_json",
 ]
@@ -12368,7 +12368,7 @@ checksum = "8f20bdbfc9915686faa18fb5bbe8b4552778505defbf9f12289beefbc44092a6"
 
 [[package]]
 name = "uchardet"
-version = "1.0.0-beta.11"
+version = "1.0.0-beta.12"
 dependencies = [
  "cc",
  "hex",
