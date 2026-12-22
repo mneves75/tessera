@@ -918,7 +918,6 @@ fn a_swap_that_takes_out_a_newer_revision_of_the_same_file_is_undone() {
         &document,
         b"mine\n",
         &binding,
-        None,
         binding.revision(),
         &mut Seams {
             step: Some(&mut hook),
@@ -1663,27 +1662,28 @@ fn a_copy_carries_its_sources_acl() {
     if !deny_nobody_reading(&source) {
         return;
     }
-    let target = directory.path().join("doc.txt.bak");
-    let binding = FileBinding::destination(&target).expect("a destination");
+    let folder = directory.path().join("backups");
+    let target = folder.join("doc.txt.bak");
     let mut staged = Vec::new();
-    copy_bound_with(
+    save_with_backup(
         &source,
-        &target,
-        &binding,
-        &mut Seams {
-            step: Some(&mut |step| {
-                if step == Step::Staged {
-                    for name in own_entries(directory.path()) {
-                        let doc = directory.path().join(name).join("doc");
-                        staged.push((mode_of(&doc) & 0o777, acl_entry_count(&doc)));
-                    }
+        "new\n",
+        &BackupDestination::Subdir {
+            subdir: OsString::from("backups"),
+            name: OsString::from("doc.txt.bak"),
+        },
+        &mut |_| Ok(()),
+        &mut |step| {
+            if step == Step::Staged {
+                for name in own_entries(&folder) {
+                    let doc = folder.join(name).join("doc");
+                    staged.push((mode_of(&doc) & 0o777, acl_entry_count(&doc)));
                 }
-                Ok(())
-            }),
-            ..Seams::default()
+            }
+            Ok(())
         },
     )
-    .expect("copy");
+    .expect("a save with its backup");
 
     assert_eq!(
         staged,
@@ -1710,32 +1710,35 @@ fn a_copy_whose_source_is_narrowed_while_staging_is_refused() {
         }
         Err(code) => panic!("setxattr: {}", strerror(code)),
     }
-    let target = directory.path().join("doc.txt.bak");
-    let binding = FileBinding::destination(&target).expect("a destination");
+    let folder = directory.path().join("backups");
+    let target = folder.join("doc.txt.bak");
 
-    let result = copy_bound_with(
+    let result = save_with_backup(
         &source,
-        &target,
-        &binding,
-        &mut Seams {
-            step: Some(&mut |step| {
-                if step == Step::Staged {
-                    chmod(&source, 0o600);
-                }
-                Ok(())
-            }),
-            ..Seams::default()
+        "new\n",
+        &BackupDestination::Subdir {
+            subdir: OsString::from("backups"),
+            name: OsString::from("doc.txt.bak"),
+        },
+        &mut |_| Ok(()),
+        &mut |step| {
+            if step == Step::Staged {
+                chmod(&source, 0o600);
+            }
+            Ok(())
         },
     );
 
-    assert_eq!(
-        result,
-        Err(SaveError::FileModifiedOnDisk {
-            path: target.clone(),
-        })
+    assert!(
+        matches!(
+            &result,
+            Err(WriteWithBackupError::Backup(SaveError::FileModifiedOnDisk { path })) if *path == target
+        ),
+        "{result:?}"
     );
     assert!(!target.exists(), "no copy is published");
-    assert!(own_entries(directory.path()).is_empty());
+    assert!(own_entries(&folder).is_empty());
+    assert_eq!(read(&source), "private\n", "and nothing is saved");
 }
 
 // MARK: - K8

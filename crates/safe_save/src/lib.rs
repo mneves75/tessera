@@ -1101,7 +1101,6 @@ impl Folder {
             &folder,
             bytes,
             binding,
-            None,
             expected,
             publish,
             &mut Seams::default(),
@@ -1271,7 +1270,7 @@ pub fn write_atomically_checking_revision(
     binding: &FileBinding,
     revision: Option<FileRevision>,
 ) -> Result<Saved, SaveError> {
-    resolve_and_write(path, bytes, binding, None, revision, &mut Seams::default())
+    resolve_and_write(path, bytes, binding, revision, &mut Seams::default())
 }
 
 /// Where a backup copy goes relative to the validated source folder, or in a custom directory.
@@ -1760,84 +1759,19 @@ fn write_atomically_with_backup_with(
     }
 }
 
-/// FILE-BACKUP-1's copy: the file at `source`, read bound as [`read_bound`] reads it, written to
-/// `target` as [`write_atomically`] writes, bound by `binding`. The copy takes the source's
-/// extended ACL, mode and group (`fchown`; owner-only where the group cannot be kept), never those
-/// of a file it replaces or the umask's, so a file a deny entry protects never gets a more open
-/// copy. The staged file stays owner-only, and private in its staging directory, until the ACL
-/// is on it, before any byte (K10). Refuses symlinks at `target`. Returns the target's binding.
-pub fn copy_bound(source: &Path, target: &Path, binding: &FileBinding) -> Result<Saved, SaveError> {
-    copy_bound_with(source, target, binding, &mut Seams::default())
-}
-
-const DEFAULT_COPY_LIMIT: u64 = 6 * 1024 * 1024 * 1024;
-
-pub(crate) fn copy_bound_with(
-    source: &Path,
-    target: &Path,
-    binding: &FileBinding,
-    seams: &mut Seams<'_>,
-) -> Result<Saved, SaveError> {
-    let failure = |code| SaveError::NotReadable {
-        path: source.to_path_buf(),
-        reason: strerror(code),
-    };
-    let folder = open_folder(source, true, &mut Seams::default()).map_err(failure)?;
-    let (bytes, _, file) = read_in(
-        source,
-        folder,
-        libc::O_NOFOLLOW,
-        DEFAULT_COPY_LIMIT,
-        failure,
-        &mut Seams::default(),
-    )?;
-    seams
-        .at(Step::Resolving)
-        .map_err(|code| write_failed(target, code))?;
-    let target_folder = open_folder(target, false, seams).map_err(|code| {
-        if code == libc::ELOOP {
-            SaveError::ThroughLink {
-                path: target.to_path_buf(),
-            }
-        } else {
-            write_failed(target, code)
-        }
-    })?;
-    let c_name =
-        sys::c_bytes(target_folder.name.as_bytes()).map_err(|code| write_failed(target, code))?;
-    if sys::lstat_at(target_folder.fd.raw(), &c_name)
-        .is_ok_and(|info| info.st_mode & libc::S_IFMT == libc::S_IFLNK)
-    {
-        return Err(SaveError::ThroughLink {
-            path: target.to_path_buf(),
-        });
-    }
-    write_into(
-        target,
-        &target_folder,
-        &bytes,
-        binding,
-        Some(&file),
-        None,
-        Publish::Save,
-        seams,
-    )
-}
-
 pub(crate) fn write_atomically_with(
     path: &Path,
     bytes: &[u8],
     binding: &FileBinding,
     seams: &mut Seams<'_>,
 ) -> Result<Saved, SaveError> {
-    resolve_and_write(path, bytes, binding, None, None, seams)
+    resolve_and_write(path, bytes, binding, None, seams)
 }
 
 fn resolve_and_write(
     path: &Path,
     bytes: &[u8],
     binding: &FileBinding,
-    like: Option<&Fd>,
     revision: Option<FileRevision>,
     seams: &mut Seams<'_>,
 ) -> Result<Saved, SaveError> {
@@ -1860,7 +1794,6 @@ fn resolve_and_write(
         &folder,
         bytes,
         binding,
-        like,
         revision,
         Publish::Save,
         seams,
@@ -1970,22 +1903,18 @@ fn validate_write_target(
 
 /// The writer from the opened folder on: `folder` is where `path`'s final name is, opened by
 /// [`open_folder`] or reached by [`within::within`]'s walk, and nothing is looked up by path again.
-/// `like`, when given, is the open file whose ACL, mode and group the written file takes
-/// ([`copy_bound`]).
-#[allow(clippy::too_many_arguments)]
 fn write_into(
     path: &Path,
     folder: &OpenedFolder,
     bytes: &[u8],
     binding: &FileBinding,
-    like: Option<&Fd>,
     revision: Option<FileRevision>,
     publish: Publish,
     seams: &mut Seams<'_>,
 ) -> Result<Saved, SaveError> {
     let validated = validate_write_target(path, folder, bytes, binding, revision, seams)?;
     let staged = stage_write(
-        path, folder, bytes, binding, like, revision, validated, seams,
+        path, folder, bytes, binding, None, revision, validated, seams,
     )?;
     let (written, _stage, _replaced, _fallback) =
         swap_staged(path, folder, revision, staged, publish, seams)?;
@@ -2004,6 +1933,8 @@ struct StagedWrite<'f> {
     written_info: libc::stat,
 }
 
+/// Stages `bytes`. `like`, when given, is the open file whose ACL, mode and group the written
+/// file takes: a backup is staged owner-only, with its source's ACL before any byte (K10).
 #[allow(clippy::too_many_arguments)]
 fn stage_write<'f>(
     path: &Path,

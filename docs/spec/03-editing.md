@@ -622,7 +622,7 @@ is Tessera's writer (`fs.rs`, `Door::backup`).
 - The copy is document bytes: the file is read bound and written with `safe_save`, under the save
   lock, and a file open in Tessera is never the target. The copy takes the source's extended
   ACL, mode and group, never the umask's or an older copy's: it is staged owner-only, gets the
-  source's ACL before any byte, then that mode (`safe_save::copy_bound`). Tessera's addition:
+  source's ACL before any byte, then that mode (`safe_save::write_atomically_with_backup`). Tessera's addition:
   another local user never reads a private file through its copy, a deny entry included.
 - A copy that cannot be made asks `FileBackupFailed`; No saves nothing, and Zed then reports the
   save as failed, where Notepad++ says nothing more. Yes saves.
