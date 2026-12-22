@@ -292,7 +292,9 @@ pub async fn install_agent(
         "args": chosen.args,
         "node": runtime.node,
     });
-    std::fs::write(dir.join("installed.json"), json.to_string())?;
+    let record = dir.join("installed.json");
+    let binding = safe_save::FileBinding::destination(&record)?;
+    safe_save::write_atomically(&record, json.to_string().as_bytes(), &binding)?;
     Ok(format!("{}{note}", chosen.version))
 }
 

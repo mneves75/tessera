@@ -651,6 +651,13 @@ impl Npm {
         drop(proxy);
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
+            // npm's first line names the error; its last ones hold paths long enough to push
+            // that line out of the tail.
+            let code = stderr
+                .lines()
+                .find_map(|line| line.split_once(" code "))
+                .map(|(_, code)| format!(", {}", code.trim()))
+                .unwrap_or_default();
             let tail: String = stderr
                 .chars()
                 .rev()
@@ -660,7 +667,7 @@ impl Npm {
                 .rev()
                 .collect();
             bail!(
-                "npm {} falhou ({}): {}",
+                "npm {} falhou ({}{code}): {}",
                 args.first().unwrap_or(&""),
                 output.status,
                 tail.trim()
