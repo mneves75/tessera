@@ -5,6 +5,7 @@
 //! ADR 0019). Run › Validate shortcuts.xml is [`validate`].
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use futures::FutureExt as _;
 use futures::future::Shared;
@@ -37,6 +38,13 @@ impl Global for Door {}
 struct TrustKey(Vec<u8>);
 
 impl Global for TrustKey {}
+
+/// The key's first read while it runs. All who ask meanwhile share it: two reads that both find
+/// no key would each store a new one, and the last stored need not be the one that signed.
+#[derive(Default)]
+struct KeyRead(Option<Shared<Task<Result<Vec<u8>, Arc<anyhow::Error>>>>>);
+
+impl Global for KeyRead {}
 
 /// The HMAC of Tessera's last write or validation, while it is being stored; a trust check waits
 /// for it, so a macro saved a moment ago is not reported as edited by hand.
@@ -241,7 +249,7 @@ fn new_key() -> Vec<u8> {
 /// The HMAC key: cached, else the Keychain item, else a new one stored there (ADR 0019). Only a
 /// saved macro, a Run command, a write or Validate asks, never the launch. An unreadable Keychain
 /// is an error, which the trust check counts as untrusted.
-fn key(cx: &App) -> Task<anyhow::Result<Vec<u8>>> {
+fn key(cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
     if let Some(key) = cx.try_global::<TrustKey>() {
         #[cfg(test)]
         if let Some(gate) = cx.try_global::<KeyGate>() {
@@ -253,20 +261,39 @@ fn key(cx: &App) -> Task<anyhow::Result<Vec<u8>>> {
         }
         return Task::ready(Ok(key.0.clone()));
     }
+    let read = cx.default_global::<KeyRead>().0.clone();
+    let read = read.unwrap_or_else(|| {
+        let read = read_key(cx).shared();
+        cx.set_global(KeyRead(Some(read.clone())));
+        read
+    });
+    cx.spawn(async move |_| read.await.map_err(|error| anyhow::anyhow!("{error:#}")))
+}
+
+/// The Keychain item, else a new one stored there. A failed read is not kept: the next asks again.
+fn read_key(cx: &App) -> Task<Result<Vec<u8>, Arc<anyhow::Error>>> {
     let url = credential_url(cx);
     let read = cx.read_credentials(&url);
     cx.spawn(async move |cx| {
-        let key = match read.await? {
-            Some((_, key)) if key.len() == 32 => key,
-            _ => {
-                let key = new_key();
-                cx.update(|cx| cx.write_credentials(&url, SHORTCUTS, &key))
-                    .await?;
-                key
+        let key = async {
+            match read.await? {
+                Some((_, key)) if key.len() == 32 => Ok(key),
+                _ => {
+                    let key = new_key();
+                    cx.update(|cx| cx.write_credentials(&url, SHORTCUTS, &key))
+                        .await?;
+                    Ok(key)
+                }
             }
-        };
-        cx.update(|cx| cx.set_global(TrustKey(key.clone())));
-        Ok(key)
+        }
+        .await;
+        cx.update(|cx| {
+            cx.set_global(KeyRead(None));
+            if let Ok(key) = &key {
+                cx.set_global(TrustKey(key.clone()));
+            }
+        });
+        key.map_err(Arc::new)
     })
 }
 
@@ -513,6 +540,18 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
+
+    /// Two signings on first use get one key; the test Keychain never has one.
+    #[gpui::test]
+    async fn two_first_uses_share_one_key(cx: &mut gpui::TestAppContext) {
+        let (first, second) = cx.update(|cx| (key(cx), key(cx)));
+        let first = first.await.expect("a key");
+        assert_eq!(first, second.await.expect("a key"));
+        assert_eq!(
+            first,
+            cx.update(|cx| key(cx)).await.expect("the cached key")
+        );
+    }
 
     #[gpui::test]
     fn shortcuts_xml_is_seeded_and_written_private_0600(cx: &mut gpui::TestAppContext) {
