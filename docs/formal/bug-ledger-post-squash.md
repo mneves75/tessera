@@ -84,7 +84,7 @@ new times are in [the beta 12 record](../specs/perf-hillclimb/beta-12.md). The a
 | Saving on iOS removed a byte order mark | **Regression** `saving_keeps_the_notes_byte_order_mark`, which also holds a marked note to the size it can be read back at. |
 | A new title could hold characters that end a link, which broke the links to the note | **Regression** `a_title_that_would_break_the_links_to_it_is_refused`. |
 | `TRASH/` counted as a note folder, and iOS let you create `Files/` beside `files/` | **Property** `scan_vault_keeps_snippet_bounds_and_parity`. **Regression** `a_trash_folder_in_any_case_holds_no_notes`. |
-| Unclosed `[[` took quadratic time | **Property** `links_are_the_ones_a_rescan_finds`, against beta 11's scan. **Regression** `unclosed_links_take_linear_time`. |
+| Unclosed `[[` before a `]]` took quadratic time | **Property** `links_are_the_ones_a_rescan_finds`, against beta 11's scan. **Regression** `unclosed_links_take_linear_time`. |
 | npm's error code was cut from long messages, so the fallback to an older version did not run | **Regression** `a_failed_npm_run_names_npms_error_code`. |
 | Zed 1.33's default store downloads Node | **Regression** `npm_is_refused_and_node_is_never_installed`. |
 | Two first signings stored two keys | **Regression** `two_first_uses_share_one_key`. |

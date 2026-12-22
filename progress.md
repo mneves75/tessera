@@ -11,10 +11,10 @@ Plan: [the overhaul spec](docs/specs/overhaul-beta-12/spec.md). Pull request:
 
 | Slice | State |
 | --- | --- |
-| Zed 1.33 and dependencies | Ported; on CI |
-| State models | 164 cases match; the AI panel's faults fixed |
-| CI | Time limits, no debug info, both apps' tests added |
-| Hillclimb | Changes made; measurements pending |
-| iOS polish | In progress |
-| Prune | A dead copy path, an unused secret scanner and three test-only SHA-256 copies removed |
-| Release | Not started |
+| Zed 1.33 and dependencies | Done. 55 of 57 accepted advisories resolved |
+| State models | Done. 164 cases match, and the AI panel's faults are fixed |
+| CI | Done. Time limits, and both apps' own tests |
+| Hillclimb | Done. [Measurements](docs/specs/perf-hillclimb/beta-12.md) |
+| iOS polish | Done. Both simulator suites pass |
+| Prune | Done. A dead copy path, an unused secret scanner and three test-only SHA-256 copies removed |
+| Release | In review |
