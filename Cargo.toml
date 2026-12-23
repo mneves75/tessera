@@ -189,3 +189,10 @@ split-debuginfo = "packed"
 strip = "symbols"
 lto = "thin"
 codegen-units = 1
+
+[profile.fast-release]
+inherits = "release"
+opt-level = 2
+codegen-units = 256
+lto = false
+incremental = true
