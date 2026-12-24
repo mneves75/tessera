@@ -475,6 +475,40 @@ mv() {
             self.assertTrue(parsed["checks"], parsed)
             self.assertIn('\t', parsed["checks"][0]["last"])
 
+    def test_init_ends_when_nobody_reads_its_output(self):
+        # With the reader gone (`./init.sh | head`, or a caller that gave up), SIGPIPE killed each
+        # background check as it printed, before it gave its queue slot back: after four of them the
+        # lane waited for a slot for ever, and outlived a killed init.sh.
+        import signal
+
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            pinned_rustc(root)
+            stub(bin_dir / "python3", "exit 0")
+            stub(bin_dir / "xcrun", "exit 0")
+            stub(bin_dir / "git", 'case "$*" in *describe*) echo v8.9.9;; *rev-parse*) echo ba940d2;; esac')
+            env = dict(os.environ)
+            env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+            env["TESSERA_BUILD_ROOT"] = str(root / "build")
+            reader, writer = os.pipe()
+            os.close(reader)
+            proc = subprocess.Popen(
+                ["/bin/zsh", str(REPO / "init.sh"), "--json", str(root / "tests.json")],
+                cwd=REPO, env=env, stdout=writer, stderr=writer, start_new_session=True,
+            )
+            os.close(writer)
+            try:
+                # It took 88 s on a Mac at load 800; only a hang reaches the limit.
+                proc.wait(timeout=180)
+            except subprocess.TimeoutExpired:
+                self.fail("init.sh still waits for a queue slot after its reader went away")
+            finally:
+                if proc.poll() is None:
+                    # Our own session, and its leader is alive, so the group is ours.
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+
     def test_init_interrupt_kills_term_resistant_child(self):
         import signal
         import time

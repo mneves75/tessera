@@ -239,12 +239,18 @@ lane_other() {
 		local slot="$other_dir/$other_seq"
 		other_files+=("$slot")
 		read -r -u $sem_fd
+		# The outer subshell holds the queue slot and prints nothing, so it gives the slot back even
+		# when SIGPIPE kills the check because nobody reads the output (`./init.sh | head`).
 		(
-			trap "print -u $sem_fd ok 2>/dev/null || true" EXIT
-			failed=0
-			check_out="$slot"
-			check "$name" "$@"
-			exit $failed
+			(
+				failed=0
+				check_out="$slot"
+				check "$name" "$@"
+				exit $failed
+			)
+			local rc=$?
+			print -u $sem_fd ok
+			exit $rc
 		) &
 		other_pids+=("$!")
 	}
