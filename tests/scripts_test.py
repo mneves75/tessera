@@ -475,6 +475,54 @@ mv() {
             self.assertTrue(parsed["checks"], parsed)
             self.assertIn('\t', parsed["checks"][0]["last"])
 
+    def test_init_ends_when_nobody_reads_its_output(self):
+        # With the reader gone (`./init.sh | head`, or a caller that gave up), SIGPIPE killed each
+        # background check as it printed, before it gave its queue slot back: after four of them the
+        # lane waited for a slot for ever, and outlived a killed init.sh.
+        import signal
+        import time
+
+        with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            pinned_rustc(root)
+            stub(bin_dir / "python3", "exit 0")
+            stub(bin_dir / "xcrun", "exit 0")
+            stub(bin_dir / "git", 'case "$*" in *describe*) echo v8.9.9;; *rev-parse*) echo ba940d2;; esac')
+            env = dict(os.environ)
+            env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+            env["TESSERA_BUILD_ROOT"] = str(root / "build")
+            env["INIT_OTHER_JOBS"] = "1"  # every check needs the slot the one before it held
+            reader, writer = os.pipe()
+            os.close(reader)
+            proc = subprocess.Popen(
+                ["/bin/zsh", str(REPO / "init.sh"), "--json", str(root / "tests.json")],
+                cwd=REPO, env=env, stdout=writer, stderr=writer, start_new_session=True,
+            )
+            os.close(writer)
+            try:
+                # 3 s on a quiet Mac, over 180 s at load 900; only a hang reaches the limit.
+                proc.wait(timeout=600)
+            except subprocess.TimeoutExpired:
+                self.fail("init.sh still waits for a queue slot after its reader went away")
+            finally:
+                if proc.poll() is None:
+                    # Our own session, and its leader is alive, so the group is ours.
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("checks", json.loads((root / "tests.json").read_text()))
+            deadline = time.monotonic() + 45
+            while True:
+                try:
+                    os.killpg(proc.pid, 0)
+                except ProcessLookupError:
+                    break
+                except PermissionError:  # only zombies are left, waiting to be reaped
+                    pass
+                self.assertLess(time.monotonic(), deadline, "init.sh left processes behind")
+                time.sleep(0.2)
+
     def test_init_interrupt_kills_term_resistant_child(self):
         import signal
         import time
