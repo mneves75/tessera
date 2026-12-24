@@ -480,6 +480,7 @@ mv() {
         # background check as it printed, before it gave its queue slot back: after four of them the
         # lane waited for a slot for ever, and outlived a killed init.sh.
         import signal
+        import time
 
         with tempfile.TemporaryDirectory(prefix="tessera-review-") as directory:
             root = Path(directory)
@@ -491,6 +492,7 @@ mv() {
             env = dict(os.environ)
             env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
             env["TESSERA_BUILD_ROOT"] = str(root / "build")
+            env["INIT_OTHER_JOBS"] = "1"  # every check needs the slot the one before it held
             reader, writer = os.pipe()
             os.close(reader)
             proc = subprocess.Popen(
@@ -499,8 +501,8 @@ mv() {
             )
             os.close(writer)
             try:
-                # It took 88 s on a Mac at load 800; only a hang reaches the limit.
-                proc.wait(timeout=180)
+                # 3 s on a quiet Mac, over 180 s at load 900; only a hang reaches the limit.
+                proc.wait(timeout=600)
             except subprocess.TimeoutExpired:
                 self.fail("init.sh still waits for a queue slot after its reader went away")
             finally:
@@ -508,6 +510,18 @@ mv() {
                     # Our own session, and its leader is alive, so the group is ours.
                     os.killpg(proc.pid, signal.SIGKILL)
                     proc.wait()
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("checks", json.loads((root / "tests.json").read_text()))
+            deadline = time.monotonic() + 45
+            while True:
+                try:
+                    os.killpg(proc.pid, 0)
+                except ProcessLookupError:
+                    break
+                except PermissionError:  # only zombies are left, waiting to be reaped
+                    pass
+                self.assertLess(time.monotonic(), deadline, "init.sh left processes behind")
+                time.sleep(0.2)
 
     def test_init_interrupt_kills_term_resistant_child(self):
         import signal
