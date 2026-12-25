@@ -107,6 +107,9 @@ def norm(label: str) -> str:
     return re.sub(r"\s+", " ", s).strip().casefold()
 
 
+# The identifiers of Cancel in macOS's Open and Save panels and its Print panel, whose labels follow the system language.
+SYSTEM_CANCEL = ("CancelButton", "PDCancel")
+
 # A label no menu has: the driver answers it with the items that are there.
 NO_ITEM = "no such item"
 
@@ -389,8 +392,8 @@ class App:
         cua("press_key", args)
 
     def click_button(self, wid: int, label: str, roles: tuple[str, ...] = ("AXButton",)) -> bool:
-        """Presses a labelled button in `wid`, or in the main window, where alerts are AXSheets
-        (their own untitled window has an empty accessibility tree)."""
+        """Presses the button with this label or accessibility identifier in `wid`, or in the main window,
+        where alerts are AXSheets (their own untitled window has an empty accessibility tree)."""
         main = self.main_window()
         for w in dict.fromkeys([wid, main and main["window_id"]]):
             if not w:
@@ -401,7 +404,8 @@ class App:
                                                 # a system Save panel's tree takes ~3 s to walk; the 1 s default cuts it
                                                 "timeout_ms": 15000, "session": "tessera-sweep"})
             for e in data.get("elements", []):
-                if e.get("role") in roles and norm(e.get("label") or e.get("title") or "") == norm(label):
+                named = label == e.get("automation_id") or norm(e.get("label") or e.get("title") or "") == norm(label)
+                if e.get("role") in roles and named:
                     rc, _ = cua("click", {"pid": self.pid, "window_id": w, "element_token": e["element_token"],
                                           "post_action_wait": "none", "session": "tessera-sweep"})
                     return rc == 0
@@ -413,7 +417,7 @@ class App:
         return " ".join(e.get("label") or "" for e in data.get("elements", [])
                         if e.get("role") == "AXStaticText" and not (e.get("label") or "").startswith("_NS:"))
 
-    def dismiss_dialogs(self, prefer: tuple[str, ...] = ("Cancel", "Close", "No", "OK")) -> list[str]:
+    def dismiss_dialogs(self, prefer: tuple[str, ...] = (*SYSTEM_CANCEL, "Cancel", "Close", "No", "OK")) -> list[str]:
         """Closes every extra window: Escape first, then a dismissing button."""
         notes = []
         for _ in range(4):

@@ -132,7 +132,8 @@ performed, and the sweep checks that both are disabled.
 - **System Open and Save panels.** These panels are drawn out of process. A Save panel first
   shows an untitled placeholder window and then its titled `Save` window, so the dialog check
   waits 1.5 s and photographs the tallest new window.
-  - Escape sent to the panel's window does not close it. The harness presses Cancel instead.
+  - Escape sent to the panel's window does not close it. The harness presses Cancel instead,
+    found by its identifier because its label follows the system language.
   - Walking the panel's accessibility tree takes about 3 s, longer than cua-driver's 1 s default.
     Button lookups therefore pass `query`, `max_elements` 5000 and `timeout_ms` 15000.
   - The Open panel stays untitled, and its screenshot is the main window's.
