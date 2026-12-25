@@ -71,10 +71,9 @@ Mac mini in Portuguese. No command failed.
 | Failed | 0 |
 
 The three round trips (saving on close, encoding and exit) passed too. The full run took 34 minutes and
-reported six failures, all
-in the sweep itself. Five toggles were read before the app had built its accessibility tree, and passed when run
-again after a fix. The sixth, Validate shortcuts.xml, was expected to open a dialog, but it says nothing on
-success. It is now one of the four with no visible result.
+reported six failures, all in the sweep itself. Five toggles were read before the app had built its
+accessibility tree, and passed when run again after a fix. The sixth, Validate shortcuts.xml, was expected to
+open a dialog, but it says nothing on success. It is now one of the four with no visible result.
 
 The sweep also found a gap it does not test: when the Keychain refuses the signing key, Validate shortcuts.xml
 validates nothing and only the log says so.
