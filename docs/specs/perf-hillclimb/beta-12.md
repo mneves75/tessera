@@ -66,7 +66,7 @@ Mac mini in Portuguese. No command failed.
 | --- | ---: |
 | Passed | 451 |
 | Shown disabled, as required | 2 |
-| Excluded: they open another program, print, trash a file or use the network | 23 |
+| Excluded: they open another program, print, trash a file, use the network or quit Tessera (a round trip covers that) | 23 |
 | Ran, with no result the sweep can see | 4 |
 | Failed | 0 |
 

@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -726,7 +727,9 @@ class SweepMenu(unittest.TestCase):
         self.app.load_menu()
 
     def driver(self, _tool, args):
-        *path, _missing = args["path"]
+        *path, last = args["path"]
+        if last != self.sweep.NO_ITEM:
+            return 1, {"status": "refused", "refusal": self.refusal}
         self.asked.append(tuple(path))
         if tuple(path) not in self.LEVELS:
             return 1, {"refusal": {"message": "the menu did not open"}}
@@ -739,11 +742,48 @@ class SweepMenu(unittest.TestCase):
             (["File", 'Say "hi"'], ["File", 'Say "hi"']),
             (["Language", "C", "C++"], ["Language", "C", "C++"]),
             (["Language", "X", "XML"], ["Language", "XML"]),  # a grouping level the live menu lacks
-            (["Language", "X*"], ["Language", "XML"]),
             (["File", "Gone"], None),
         ]:
             self.assertEqual(self.app.resolve(table), live)
         self.assertEqual(len(self.asked), len(set(self.asked)), "a level was read twice")
+
+    def test_a_wildcard_reads_its_level_again(self):
+        self.assertEqual(self.app.resolve(["File", "S*"]), ["File", 'Say "hi"'])
+        with unittest.mock.patch.dict(self.LEVELS, {("File",): ["Send"]}):
+            self.assertEqual(self.app.resolve(["File", "S*"]), ["File", "Send"])
+
+    def test_only_a_refusal_of_the_item_itself_counts_as_disabled(self):
+        self.app.start = lambda _: setattr(self.app, "state_key", None)
+        self.app.alive = lambda: True
+        self.app.shot = lambda *_: None
+        self.app.dialogs = lambda: []
+        run = self.sweep.Sweep(self.app, {"commands": {}}, Path("."), lambda _: None)
+        row = {"menu": "File", "command": "New", "id": "IDM_TEST", "status": "missing: test", "performed": False}
+        run.table = {"IDM_TEST": row}
+        unavailable = "menu_path_unavailable"
+        for code, message, result in [
+            (unavailable, "invoke_menu: path segment 1 is disabled. No menu is open.", "disabled"),
+            (unavailable, "invoke_menu: path segment 0 is disabled. No menu is open.", "fail"),
+            (unavailable, 'invoke_menu: path segment 1 "New" was not found. Items there: "Show disabled"', "fail"),
+            ("ax_error", "accessibility is disabled", "fail"),
+        ]:
+            self.refusal = {"code": code, "message": message}
+            self.assertEqual(run.run_one(row)["result"], result, message)
+        # A driver that does not answer fails this row and leaves the rest of the run to go on.
+        with unittest.mock.patch.dict(self.LEVELS, clear=True):
+            self.app.levels = {}
+            failed = run.run_one(row)
+        self.assertEqual(failed["result"], "fail")
+        self.assertIn("did not open", failed["evidence"])
+
+    def test_a_toggle_is_read_once_its_control_is_there(self):
+        self.app.dialogs = lambda: []
+        reads = iter([{}, {"Other": {"value": "0"}}, {"Word wrap": {"value": "0"}}])
+        self.app.toggles = lambda: next(reads)
+        run = self.sweep.Sweep(self.app, {"commands": {}}, Path("."), lambda _: None)
+        context = type("Context", (), {"last": None, "baseline_shot": None})()
+        before = run.capture(context, [{"kind": "toggle", "label": "Word wrap"}])
+        self.assertEqual(before["toggles"], {"Word wrap": {"value": "0"}})
 
     def test_an_unreadable_level_is_an_error_not_a_missing_command(self):
         with self.assertRaisesRegex(self.sweep.DriverError, "did not open"):

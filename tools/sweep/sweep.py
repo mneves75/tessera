@@ -119,6 +119,11 @@ def menu_labels(items: str) -> list[str]:
     return [re.sub(r"\\(.)", r"\1", m) for m in re.findall(r'"((?:[^"\\]|\\.)*)"', items)]
 
 
+def item_disabled(live_path: list[str], message: str) -> bool:
+    """Whether the driver refused because the last item of the path is disabled, not a menu above it or an error."""
+    return message.startswith(f"menu_path_unavailable: invoke_menu: path segment {len(live_path) - 1} is disabled")
+
+
 # ---------------------------------------------------------------------------------------------
 # Image diff (sips converts the PNG to a top-down 32-bit BMP; rows compare as bytes)
 
@@ -339,6 +344,8 @@ class App:
             if not segs:
                 return acc
             want = norm(segs[0])
+            if "*" in want:  # names a document or another entry that changes while the app runs
+                self.levels.pop(tuple(acc), None)
             for label in self.level(acc):
                 lbl = norm(label)
                 if fnmatch.fnmatchcase(lbl, want) if "*" in want else lbl == want:
@@ -875,14 +882,7 @@ class Sweep:
         res = {"menu": row["menu"], "command": row["command"], "id": ident, "status": row["status"],
                "check": "", "result": "", "evidence": "", "shot": None}
         t0 = time.time()
-        if not row["performed"]:
-            live = self.app.resolve(self.table_path(ident))
-            ran, msg = self.app.invoke(live) if live else (False, "not in the live menu")
-            res["check"] = "shown disabled"
-            res["result"] = "disabled" if live and not ran and "disabled" in msg else "fail"
-            res["evidence"] = f"live menu {live}: {msg}; table: {row['status'][:80]}"
-            return res
-        recipe = recipe_for(self.expect, ident)
+        recipe = recipe_for(self.expect, ident) if row["performed"] else {}
         if recipe is None:
             res.update(check="none", result="unverifiable", evidence="no recipe in expect.json")
             return res
@@ -890,10 +890,10 @@ class Sweep:
             res.update(check="excluded", result="excluded", evidence=recipe["excluded"])
             return res
         checks = recipe.get("checks", [])
-        res["check"] = ", ".join(describe_check(c) for c in checks)
+        res["check"] = ", ".join(describe_check(c) for c in checks) if row["performed"] else "shown disabled"
         for attempt in (1, 2):
             try:
-                out = self.execute(row, recipe, checks)
+                out = self.execute(row, recipe, checks) if row["performed"] else self.shown_disabled(row)
             except DriverError as e:
                 out = {"result": "fail", "evidence": f"harness error: {e}"}
             except Exception as e:  # a harness bug records this row and keeps the run going
@@ -924,6 +924,15 @@ class Sweep:
                 self.app.state_key = "dirty"
         res["secs"] = round(time.time() - t0, 1)
         return res
+
+    def shown_disabled(self, row: dict) -> dict:
+        if self.app.state_key == "dirty" or not self.app.alive():
+            self.app.start(f"after a state change before {row['id']}")
+        live = self.live_path(row["id"])
+        ran, msg = self.app.invoke(live) if live else (False, "not in the live menu")
+        ok = live is not None and not ran and item_disabled(live, msg)
+        return {"result": "disabled" if ok else "fail",
+                "evidence": f"live menu {live}: {msg}; table: {row['status'][:80]}"}
 
     def execute(self, row: dict, recipe: dict, checks: list[dict]) -> dict:
         app = self.app
@@ -963,7 +972,7 @@ class Sweep:
         before = self.capture(ctx, checks)
         ok, msg = app.invoke(live)
         if not ok:
-            if "disabled" in msg:
+            if item_disabled(live, msg):
                 why = recipe.get("disabled_ok")
                 return {"result": "unverifiable" if why else "fail",
                         "evidence": f"menu item disabled in this context ({msg}); {why or 'expected enabled'}"}
@@ -1002,7 +1011,12 @@ class Sweep:
         if "caret" in kinds:
             before["caret"] = app.caret()
         if kinds & {"toggle", "enabled"}:
+            labels = {c["label"] for c in checks if c["kind"] == "toggle"}
             before["toggles"] = app.toggles()
+            end = time.time() + 5
+            while not labels <= before["toggles"].keys() and time.time() < end:
+                time.sleep(0.3)  # the accessibility tree can still be incomplete
+                before["toggles"] = app.toggles()
         if kinds & {"pixels", "dialog"} and not ctx.baseline_shot:
             before["shot"] = app.shot(self.shots / f"{ctx.row['id']}-before.png")
         if kinds & {"title", "active"}:
