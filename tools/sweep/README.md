@@ -29,7 +29,8 @@ python3 -I tools/sweep/sweep.py run --app <Tessera.app> \
 - `--menu Edit` limits the run to rows whose menu starts with `Edit`.
 - `--root` defaults to `~/Library/Developer/Tessera/sweep`.
 
-A full run takes about two hours, because most commands start a fresh instance.
+A full run takes between half an hour (an idle M4 Mac mini) and two hours, because most commands start a
+fresh instance.
 
 ## Output
 

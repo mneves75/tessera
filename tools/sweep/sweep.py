@@ -217,6 +217,10 @@ class App:
         time.sleep(3)  # the menu bar fills in after the first frame
         self.front(force=True)
         self.load_menu()
+        while not self.ax_elements():  # the app builds its accessibility tree at the first read
+            if time.time() > deadline:
+                raise DriverError("the window's accessibility tree stayed empty")
+            time.sleep(0.5)
         self.opened = 0
         self.state_key = None
 
