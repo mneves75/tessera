@@ -107,6 +107,15 @@ def norm(label: str) -> str:
     return re.sub(r"\s+", " ", s).strip().casefold()
 
 
+# A label no menu has: the driver answers it with the items that are there.
+NO_ITEM = "no such item"
+
+
+def menu_labels(items: str) -> list[str]:
+    """The labels in the driver's `"Undo", "Redo", …` list, which escapes quotes and backslashes."""
+    return [re.sub(r"\\(.)", r"\1", m) for m in re.findall(r'"((?:[^"\\]|\\.)*)"', items)]
+
+
 # ---------------------------------------------------------------------------------------------
 # Image diff (sips converts the PNG to a top-down 32-bit BMP; rows compare as bytes)
 
@@ -171,7 +180,7 @@ class App:
         self.proc: subprocess.Popen | None = None
         self.generation = 0
         self.data_dir: Path | None = None
-        self.menu: dict = {}
+        self.levels: dict[tuple[str, ...], list[str]] = {}
         self.opened = 0
         self.start_doc = run_dir / "docs/start.txt"
         self.state_key: str | None = None
@@ -296,56 +305,43 @@ class App:
 
     # menus -------------------------------------------------------------------------------
     def load_menu(self) -> None:
-        args = {"pid": self.pid, "window_id": self.wid(), "include_screenshot": False, "query": "AXMenu",
-                "max_elements": 6000, "timeout_ms": 90000, "tree_format": "elements", "max_depth": 40}
-        rc, data = cua("get_window_state", args, timeout=150)
-        els = {e["element_index"]: e for e in data.get("elements", [])}
-        kids: dict[int, list[int]] = {}
-        for e in els.values():
-            if "parent_index" in e:
-                kids.setdefault(e["parent_index"], []).append(e["element_index"])
+        """Forgets the levels read so far. The driver never lists a closed menu, so each is read when needed."""
+        self.levels = {}
+        self.log(f"menu bar: {len(self.level([]))} menus")
 
-        def items_of(idx: int) -> list[dict]:
-            out = []
-            for k in kids.get(idx, []):
-                e = els[k]
-                if e["role"] == "AXMenu":
-                    out.extend(els[c] for c in kids.get(k, []))
-            return out
+    def level(self, path: list[str]) -> list[str]:
+        """The live labels under `path`, from the refusal that names the items beside a missing one."""
+        key = tuple(path)
+        if key not in self.levels:
+            self.front()
+            _, data = cua("invoke_menu", {"pid": self.pid, "window_id": self.wid(), "path": [*path, NO_ITEM]})
+            message = (data.get("refusal") or {}).get("message", "")
+            if "may still be open" in message:
+                cua("press_key", {"pid": self.pid, "window_id": self.wid(), "key": "escape"})
+            if "lists no titled items" in message:
+                return []
+            _, listed, items = message.partition("Items there: ")
+            if not listed:
+                raise DriverError(f"menu level {path} not listed: {message or json.dumps(data)[:300]}")
+            self.levels[key] = menu_labels(items)
+        return self.levels[key]
 
-        def build(e: dict) -> dict:
-            return {"label": e.get("title") or e.get("label") or "", "enabled": e.get("enabled", True),
-                    "children": [build(c) for c in items_of(e["element_index"])]}
-
-        bar = [e for e in els.values() if e["role"] == "AXMenuBar"]
-        tops = [els[k] for k in kids.get(bar[0]["element_index"], [])] if bar else []
-        self.menu = {"label": "", "children": [build(t) for t in tops]}
-        n = sum(1 for _ in self.walk_menu(self.menu))
-        self.log(f"menu tree: {n} items")
-
-    def walk_menu(self, node: dict, path=()):
-        for c in node.get("children", []):
-            p = path + (c["label"],)
-            yield p, c
-            yield from self.walk_menu(c, p)
-
-    def resolve(self, table_path: list[str]) -> tuple[list[str] | None, bool]:
+    def resolve(self, table_path: list[str]) -> list[str] | None:
         """Maps a table path to live labels; a grouping level the live menu lacks is skipped."""
-        def go(node, segs, acc):
+        def go(segs, acc):
             if not segs:
-                return acc, node.get("enabled", True)
+                return acc
             want = norm(segs[0])
-            for c in node.get("children", []):
-                lbl = norm(c["label"])
-                matched = fnmatch.fnmatchcase(lbl, want) if "*" in want else (lbl == want)
-                if matched:
-                    r = go(c, segs[1:], acc + [c["label"]])
-                    if r[0]:
+            for label in self.level(acc):
+                lbl = norm(label)
+                if fnmatch.fnmatchcase(lbl, want) if "*" in want else lbl == want:
+                    r = go(segs[1:], acc + [label])
+                    if r:
                         return r
             if acc and len(segs) > 1:  # e.g. "Language › A" flattened
-                return go(node, segs[1:], acc)
-            return None, False
-        return go(self.menu, table_path, [])
+                return go(segs[1:], acc)
+            return None
+        return go(table_path, [])
 
     def invoke(self, live_path: list[str]) -> tuple[bool, str]:
         self.front()
@@ -504,13 +500,13 @@ class Sweep:
     def live_path(self, ident: str, alt_paths: list[list[str]] | None = None) -> list[str] | None:
         candidates = alt_paths if alt_paths else [self.table_path(ident)]
         for path in candidates:
-            live, _ = self.app.resolve(path)
+            live = self.app.resolve(path)
             if live:
                 return live
-        # the menu tree can be read before every submenu or dynamic Window entry is filled
+        # a level can be read before every submenu or dynamic Window entry is filled
         self.app.load_menu()
         for path in candidates:
-            live, _ = self.app.resolve(path)
+            live = self.app.resolve(path)
             if live:
                 return live
         return None
@@ -872,11 +868,11 @@ class Sweep:
                "check": "", "result": "", "evidence": "", "shot": None}
         t0 = time.time()
         if not row["performed"]:
-            live, enabled = self.app.resolve(self.table_path(ident))
+            live = self.app.resolve(self.table_path(ident))
+            ran, msg = self.app.invoke(live) if live else (False, "not in the live menu")
             res["check"] = "shown disabled"
-            ok = live is not None and enabled is False
-            res["result"] = "disabled" if ok else "fail"
-            res["evidence"] = f"live menu {live} enabled={enabled}; table: {row['status'][:80]}"
+            res["result"] = "disabled" if live and not ran and "disabled" in msg else "fail"
+            res["evidence"] = f"live menu {live}: {msg}; table: {row['status'][:80]}"
             return res
         recipe = recipe_for(self.expect, ident)
         if recipe is None:

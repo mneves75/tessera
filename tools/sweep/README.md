@@ -9,7 +9,7 @@ Notepad++ v8.9.9 semantics.
 
 ## Requirements
 
-- macOS with `cua-driver` on `PATH`, granted Accessibility and Screen Recording.
+- macOS with `cua-driver` on `PATH` (last checked with 0.78.0), granted Accessibility and Screen Recording.
 - The bundle's `Contents/MacOS/tessera-cli`. The harness uses it to open fixtures, read buffer
   text, move the caret and run setup commands. It reaches the instance through
   `TESSERA_DATA_DIR`.
@@ -140,6 +140,8 @@ performed, and the sweep checks that both are disabled.
   - The harness never captures the whole display, because that would record other apps.
 - **cua-driver tokens.** Element tokens are valid only inside a named cua-driver `session`, so
   `get_window_state` and `click` share the `tessera-sweep` session.
+- **Closed menus are not listed.** `get_window_state` returns only the menu bar's titles, so each menu
+  level is read from the refusal `invoke_menu` gives for an item that is not there.
 - **First-start timing.** Right after the first launch, a menu command sometimes has no effect.
   The retry covers this, and the run lists every retried id.
 - **Not driven.** Tessera-only power tools under `Tools › Tessera` are not in the Notepad++

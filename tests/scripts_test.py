@@ -2,6 +2,7 @@
 install the real app. Run: python3 -I tests/scripts_test.py"""
 
 import concurrent.futures
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -700,6 +701,53 @@ mv() {
             self.assertNotIn("app", base_lines, base_plan.stdout)
             self.assertIn("CARGO_BUILD_JOBS=3", base_lines["release-build"])
             self.assertIn("nice -n 15", base_lines["release-build"])
+
+
+class SweepMenu(unittest.TestCase):
+    """The driver never lists a closed menu; the sweep reads the items its refusal names."""
+
+    LEVELS = {
+        (): ["File", "Edit", "Language"],
+        ("File",): ["New", 'Say "hi"', "Save As…"],
+        ("Language",): ["C", "XML"],
+        ("Language", "C"): ["C", "C++"],
+    }
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("sweep", REPO / "tools/sweep/sweep.py")
+        self.sweep = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.sweep)
+        self.asked = []
+        self.sweep.cua = self.driver
+        self.app = self.sweep.App(Path("Tessera.app"), Path("."), lambda _: None)
+        self.app.proc = type("Process", (), {"pid": 1})()
+        self.app.front = lambda: None
+        self.app.wid = lambda: 1
+        self.app.load_menu()
+
+    def driver(self, _tool, args):
+        *path, _missing = args["path"]
+        self.asked.append(tuple(path))
+        if tuple(path) not in self.LEVELS:
+            return 1, {"refusal": {"message": "the menu did not open"}}
+        items = ", ".join(json.dumps(i, ensure_ascii=False) for i in self.LEVELS[tuple(path)])
+        return 1, {"refusal": {"message": f"\"x\" was not found. Items there: {items}. No menu is open."}}
+
+    def test_paths_resolve_to_live_labels(self):
+        for table, live in [
+            (["File", "Save As..."], ["File", "Save As…"]),
+            (["File", 'Say "hi"'], ["File", 'Say "hi"']),
+            (["Language", "C", "C++"], ["Language", "C", "C++"]),
+            (["Language", "X", "XML"], ["Language", "XML"]),  # a grouping level the live menu lacks
+            (["Language", "X*"], ["Language", "XML"]),
+            (["File", "Gone"], None),
+        ]:
+            self.assertEqual(self.app.resolve(table), live)
+        self.assertEqual(len(self.asked), len(set(self.asked)), "a level was read twice")
+
+    def test_an_unreadable_level_is_an_error_not_a_missing_command(self):
+        with self.assertRaisesRegex(self.sweep.DriverError, "did not open"):
+            self.app.resolve(["Edit", "Undo"])
 
 
 if __name__ == "__main__":
