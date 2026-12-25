@@ -59,7 +59,7 @@ notes app's exported pages at a layout shift of 0, and beta 12 does not change t
 
 ## Menu sweep
 
-`tools/sweep/sweep.py` ran every command of the menu bar in the release's `Tessera.app` (build 51), on an Apple M4
+`tools/sweep/sweep.py` went through all 480 menu commands of the release's `Tessera.app` (build 51), on an Apple M4
 Mac mini in Portuguese. No command failed.
 
 | Result | Commands |
@@ -70,7 +70,8 @@ Mac mini in Portuguese. No command failed.
 | Ran, with no result the sweep can see | 4 |
 | Failed | 0 |
 
-The three round trips (saving on close, encoding and exit) passed too. The full run took 34 minutes and reported six failures, all
+The three round trips (saving on close, encoding and exit) passed too. The full run took 34 minutes and
+reported six failures, all
 in the sweep itself. Five toggles were read before the app had built its accessibility tree, and passed when run
 again after a fix. The sixth, Validate shortcuts.xml, was expected to open a dialog, but it says nothing on
 success. It is now one of the four with no visible result.
