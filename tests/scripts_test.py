@@ -778,12 +778,39 @@ class SweepMenu(unittest.TestCase):
 
     def test_a_toggle_is_read_once_its_control_is_there(self):
         self.app.dialogs = lambda: []
-        reads = iter([{}, {"Other": {"value": "0"}}, {"Word wrap": {"value": "0"}}])
+        reads = iter([{}, {"Other": {"value": "0"}}, {"Word wrap": {"value": None}}, {"Word wrap": {"value": "0"}}])
         self.app.toggles = lambda: next(reads)
         run = self.sweep.Sweep(self.app, {"commands": {}}, Path("."), lambda _: None)
         context = type("Context", (), {"last": None, "baseline_shot": None})()
         before = run.capture(context, [{"kind": "toggle", "label": "Word wrap"}])
         self.assertEqual(before["toggles"], {"Word wrap": {"value": "0"}})
+
+    def test_a_toggle_whose_first_value_is_unknown_does_not_pass(self):
+        run = self.sweep.Sweep(self.app, {"commands": {}}, Path("."), lambda _: None)
+        self.app.toggles = lambda: {"Word wrap": {"value": "0"}}
+        context = type("Context", (), {"docs": {}, "last": None})()
+        check = {"kind": "toggle", "label": "Word wrap"}
+        for first, result in [(None, "fail"), ("0", "fail"), ("1", "pass")]:
+            before = {"toggles": {"Word wrap": {"value": first}}}
+            self.assertEqual(run.check(context, check, before)[0], result, first)
+
+    def test_a_lost_window_or_a_failed_restart_fails_the_row_and_not_the_run(self):
+        def lost(*_):
+            raise self.sweep.DriverError("no main window")
+
+        with tempfile.TemporaryDirectory(prefix="tessera-sweep-") as directory:
+            self.app.wid = self.app.start = lost
+            self.app.dialogs = lambda: []
+            self.app.levels = {}
+            run = self.sweep.Sweep(self.app, {"commands": {}}, Path(directory), lambda _: None)
+            row = {"menu": "File", "command": "New", "id": "IDM_TEST", "status": "missing", "performed": False}
+            run.table = {"IDM_TEST": row}
+            self.app.proc = type("Process", (), {"pid": 1, "returncode": 1})()
+            for alive in (True, False):
+                self.app.alive = lambda alive=alive: alive
+                failed = run.run_one(row)
+                self.assertEqual((failed["result"], failed["shot"]), ("fail", None))
+                self.assertIn("no main window", failed["evidence"])
 
     def test_an_unreadable_level_is_an_error_not_a_missing_command(self):
         with self.assertRaisesRegex(self.sweep.DriverError, "did not open"):

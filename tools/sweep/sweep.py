@@ -119,6 +119,11 @@ def menu_labels(items: str) -> list[str]:
     return [re.sub(r"\\(.)", r"\1", m) for m in re.findall(r'"((?:[^"\\]|\\.)*)"', items)]
 
 
+def toggle_field(toggles: dict[str, dict | None], check: dict):
+    """What a toggle check compares, or None while the control or its value is not there."""
+    return (toggles.get(check["label"]) or {}).get(check.get("field", "value"))
+
+
 def item_disabled(live_path: list[str], message: str) -> bool:
     """Whether the driver refused because the last item of the path is disabled, not a menu above it or an error."""
     return message.startswith(f"menu_path_unavailable: invoke_menu: path segment {len(live_path) - 1} is disabled")
@@ -389,7 +394,11 @@ class App:
 
     def shot(self, out: Path, wid: int | None = None) -> Path | None:
         out.parent.mkdir(parents=True, exist_ok=True)
-        rc, data = cua("get_window_state", {"pid": self.pid, "window_id": wid or self.wid(),
+        try:
+            wid = wid or self.wid()
+        except DriverError:  # no window to photograph; the caller's own evidence stays
+            return None
+        rc, data = cua("get_window_state", {"pid": self.pid, "window_id": wid,
                                             "include_accessibility_tree": False,
                                             "screenshot_out_file": str(out)})
         return out if out.exists() else None
@@ -765,7 +774,8 @@ class Sweep:
             while time.time() < end:
                 got = app.toggles().get(label)
                 b = before["toggles"].get(label)
-                if got and b and got.get(c.get("field", "value")) != b.get(c.get("field", "value")):
+                old, new = toggle_field(before["toggles"], c), toggle_field({label: got}, c)
+                if old is not None and new is not None and old != new:
                     return "pass", f"{label}: {b} -> {got}"
                 time.sleep(0.3)
             return "fail", f"{label}: {before['toggles'].get(label)} -> {got}"
@@ -903,7 +913,11 @@ class Sweep:
             if not self.app.alive():
                 out["result"] = "fail"
                 out["evidence"] += f" | APP EXITED (code {self.app.proc.returncode})"
-                self.app.start(f"crash after {ident}")
+                try:
+                    self.app.start(f"crash after {ident}")
+                except DriverError as e:
+                    self.app.state_key = "dirty"
+                    out["evidence"] += f" | restart failed: {e}"
                 res.update(out)
                 break
             if out["result"] != "fail" or attempt == 2:
@@ -914,16 +928,20 @@ class Sweep:
                 break
             # One retry from a fresh app: a failure must reproduce before it is reported.
             res["evidence"] = out["evidence"]
-            res["shot"] = str(self.app.shot(self.shots / f"{ident}-fail1.png"))
+            res["shot"] = self.fail_shot(f"{ident}-fail1.png")
             self.app.state_key = "dirty"
         if res["result"] == "fail" and self.app.alive():
-            res["shot"] = str(self.app.shot(self.shots / f"{ident}-fail.png"))
+            res["shot"] = self.fail_shot(f"{ident}-fail.png")
         if self.app.alive() and self.app.dialogs():
             self.app.dismiss_dialogs()
             if self.app.dialogs():
                 self.app.state_key = "dirty"
         res["secs"] = round(time.time() - t0, 1)
         return res
+
+    def fail_shot(self, name: str) -> str | None:
+        shot = self.app.shot(self.shots / name)
+        return str(shot) if shot else None
 
     def shown_disabled(self, row: dict) -> dict:
         if self.app.state_key == "dirty" or not self.app.alive():
@@ -1011,10 +1029,10 @@ class Sweep:
         if "caret" in kinds:
             before["caret"] = app.caret()
         if kinds & {"toggle", "enabled"}:
-            labels = {c["label"] for c in checks if c["kind"] == "toggle"}
+            wanted = [c for c in checks if c["kind"] == "toggle"]
             before["toggles"] = app.toggles()
             end = time.time() + 5
-            while not labels <= before["toggles"].keys() and time.time() < end:
+            while any(toggle_field(before["toggles"], c) is None for c in wanted) and time.time() < end:
                 time.sleep(0.3)  # the accessibility tree can still be incomplete
                 before["toggles"] = app.toggles()
         if kinds & {"pixels", "dialog"} and not ctx.baseline_shot:
