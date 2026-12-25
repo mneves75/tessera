@@ -22,6 +22,23 @@ styles were read from memory. The app reads them from the C++ lexer, one call fo
 The two slower cases cost 138 ns and 0.26 ms. Beta 11 stopped early when a note held no `]]` at all,
 but one `]]` at the end made the time grow with the square of the length.
 
+## Typing and scrolling lag
+
+From an input to the frame that shows it, on an Apple M4 Mac mini with 16 GB and a 60 Hz display, where one
+frame is 16.7 ms.
+
+| Input | Median | 95th percentile | 99th percentile | Slowest |
+| --- | ---: | ---: | ---: | ---: |
+| Typing in a 256 KiB C file | 16.5 ms | 19.9 ms | 22.3 ms | 34.5 ms |
+| Typing in a 50 MiB C file | 16.6 ms | 17.3 ms | 56.6 ms | 99.4 ms |
+| Typing at the end of a 50 MiB log | 16.6 ms | 17.2 ms | 23.6 ms | 28.5 ms |
+| Scrolling a 50 MiB C file by lines | 16.6 ms | 17.4 ms | 18.6 ms | 28.0 ms |
+| Scrolling a 50 MiB C file by pages | 16.5 ms | 17.3 ms | 17.8 ms | 17.8 ms |
+
+Each number is the median of five launches of a `perf-probe` build of `b00e45a6`, whose app code is the
+release's. A launch types 200 characters or scrolls 300 lines and 50 pages. Every step drew a frame. Only
+beta 12 was measured, so this says how fast it is, not whether it is faster than beta 11.
+
 ## Layout shifts
 
 Each row is a view that moved text or a list after it was drawn, why, and what holds it now.
@@ -55,5 +72,5 @@ restore has a time limit, so the 47-minute hang cannot repeat.
 
 ## Not measured
 
-- `tools/perf/lag.py` and `tools/sweep/` need an unlocked, awake display.
+- Typing and scrolling lag against beta 11.
 - `tools/perf/bench.py` asks for a quiet machine. This one had a load average above 400.
