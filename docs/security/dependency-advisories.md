@@ -34,8 +34,7 @@ at the locked version.
 ## Vulnerabilities
 
 Beta 12's dependency update resolved 55 of the 57 advisories this file used to rule on. Their rows
-and their ids in `.cargo/audit.toml` are gone, so a downgrade fails the check; the old verdicts are
-in this file's history. `libsqlite3-sys` stays at 0.30.1 because Zed's root manifest requires it.
+and their ids in `.cargo/audit.toml` are gone, so a downgrade fails the check. `libsqlite3-sys` stays at 0.30.1 because Zed's root manifest requires it.
 
 | Advisory | Crate | Why it is here | Verdict | Evidence |
 |---|---|---|---|---|
@@ -59,7 +58,7 @@ No fix is pending for these; they leave with a Zed bump. No locked version is ya
 
 ## Record
 
-- Date: 2026-12-27, for 1.0.0-beta.13.
+- Date: 2026-12-27, for 1.0.0-beta.1.
 - Command: cargo audit --file Cargo.lock --no-fetch. 0 unignored vulnerabilities and 8 allowed
   warnings, all unmaintained, among 1,287 locked packages. Without the ignore list it reports only
   the three rows above and those eight.
