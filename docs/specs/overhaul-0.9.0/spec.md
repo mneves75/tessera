@@ -63,5 +63,5 @@ Notepad++'s generated menus or formats.
 
 ## Further Notes
 
-Tickets 01–13 were removed by the finishing commit (see git history). Track notes from executors: `track-<letter>.md`. The campaign's working state
+Tickets 01–13 were removed by the finishing commit. Track notes from executors: `track-<letter>.md`. The campaign's working state
 (baselines, decision log) is kept outside the repository.

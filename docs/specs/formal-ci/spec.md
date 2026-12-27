@@ -109,7 +109,7 @@ Verdict: run the tracks, gate on evidence.
 
 - 2026-11-29: no 0.5.1. The work folds into 0.6.0 on the 0.6.0 run's request (one release, one
   gate run).
-- 2026-11-29: `archive/swift` is deleted. It stays recoverable at tag `v0.5.0`. Live inputs that
+- 2026-11-29: `archive/swift` is deleted. Live inputs that
   tools still read move under `tools/`. The strongest alternative was keeping it for the
   generators, but that keeps 13 MB of duplicated upstream C++ for two rarely-run oracles.
 - 2026-11-29: Cloudflare, Electron, iOS and web standards do not apply. Tessera is a local-only

@@ -15,16 +15,17 @@ design notes keep the numbers of the builds they were made on.
 
 - **Notepad++ compatibility:** 478 of the 480 main-menu commands, and Notepad++'s own formats for
   settings, languages, styles, shortcuts, sessions and user-defined languages.
-- **Files:** saves replace a file in one step and never write over a version you have not seen. Code
-  pages, encoding detection and mixed line endings are kept byte for byte.
-- **Editing and search:** Find, Replace, Find in Files and Projects, Mark and incremental search with
-  Boost regular expressions; 81 lexers, brace and tag matching, auto-completion and macros.
+- **Files:** a save replaces the file in one step and checks first whether another program changed
+  it. Code pages, encoding detection and mixed line endings are kept byte for byte.
+- **Editing and search:** Find, Replace, Mark, and Find in Files and Projects, all with Boost regular
+  expressions; plain incremental search; 81 lexers, brace and tag matching, auto-completion and
+  macros.
 - **Panels:** Function List, Document List, Document Map, Folder as Workspace, Project Panels,
   Clipboard History and Character Panel.
 - **macOS:** a command-line tool, Quick Look previews, Services, Shortcuts actions and the text tools
   under `Tools › Tessera`. Plugins run in their own sandboxed process.
-- **Macros and Run commands** run only while `shortcuts.xml` is signed. If Tessera cannot sign the
-  file, saving and **Validate shortcuts.xml** say why.
+- **Saved macros and Run commands** run only from a `shortcuts.xml` that Tessera signed, or from the
+  one it ships. If Tessera cannot sign your file, saving and **Validate shortcuts.xml** say why.
 - **AI is off until you ask:** `pi` starts on the first request, and Codex and Gemini agents run in a
   sandbox over a copy of your files.
 
@@ -33,7 +34,8 @@ design notes keep the numbers of the builds they were made on.
 - A vault of Markdown files with search, wikilinks, tasks, version history and an undoable Trash.
 - Live preview with tables, callouts and math, and export to HTML, PDF and PNG. HTML exports load
   nothing from the network.
-- Import from Apple Notes and HTML. Notes that appear to hold a secret are kept from agents.
+- Import from Apple Notes on macOS. An imported note that appears to hold a secret is kept from
+  agents.
 - Sandboxed agents read a copy of the vault and propose changes you apply or undo.
 
 ### iPhone and iPad
@@ -44,8 +46,8 @@ design notes keep the numbers of the builds they were made on.
 
 ### Speed
 
-- Search, marks, tag matching, note scanning and large files were measured and made faster. The
-  numbers and their limits are in [docs/specs/perf-hillclimb](docs/specs/perf-hillclimb).
+- Search, marks, matching of distant tags, note scanning and large files were measured and made
+  faster. The numbers, and the few cases that got slower, are in [docs/specs/perf-hillclimb](docs/specs/perf-hillclimb).
 
 ### Security
 
@@ -53,5 +55,5 @@ design notes keep the numbers of the builds they were made on.
   [docs/SECURITY.md](docs/SECURITY.md).
 - Accepted dependency advisories, each with its reason, are in
   [docs/security/dependency-advisories.md](docs/security/dependency-advisories.md).
-- 164 formal model checks cover saving, closing, reloading, agents and sync
+- 164 formal model and trace checks cover saving, closing, reloading, agents and preview updates
   ([inventory](docs/formal/README.md)).

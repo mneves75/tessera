@@ -1,7 +1,7 @@
 # UI chrome redesign
 
 > Moved from `archive/swift/docs/specs/ui-chrome/` in 0.6.0, when the archived Swift build was removed.
-> The Swift files it names (`Sources/…`, `Tests/…`) are in tag `v0.5.0` only.
+> The Swift files it names (`Sources/…`, `Tests/…`) are no longer in the repository.
 
 Status: approved by the owner on 2026-11-10; in progress. Normative rules that outlive this work
 are copied into [12-macos-integration.md](../../spec/12-macos-integration.md) as `MAC-CHROME-*`

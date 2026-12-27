@@ -1,7 +1,7 @@
 # K9: a kept deletion is recreated owner-only (G1, G2)
 
 > Moved from `archive/swift/docs/specs/hardening/` in 0.6.0, when the archived Swift build was removed.
-> The Swift files it names (`Sources/…`, `Tests/…`) are in tag `v0.5.0` only.
+> The Swift files it names (`Sources/…`, `Tests/…`) are no longer in the repository.
 
 Ticket for 0.2.1. Source: gate acceptance on `cdcedfb`,
 `.scratch/security-gate/2026-11-11-cdcedfb/acceptance/verdict.md`, findings G1 and G2 (both
