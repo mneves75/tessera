@@ -11,6 +11,12 @@ Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versionin
   Saving a macro, a shortcut or a Run command reports it too, as does a `config.xml` that cannot be
   written, which would block them again at the next start.
 
+### Security
+
+- **Agents Notes for Linux:** `zbus` moves to 6.9.0, which fixes RUSTSEC-2026-0724, a message that cuts a
+  program off from D-Bus. GPUI also uses the 5.x series, which has no fix. There it affects no note, only
+  whether the app hears that the computer sleeps ([verdict](docs/security/dependency-advisories.md)).
+
 ### Development
 
 - The menu sweep works with the current `cua-driver` and in any system language. It went through all 480
