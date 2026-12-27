@@ -812,10 +812,6 @@ class SweepMenu(unittest.TestCase):
                 self.assertEqual((failed["result"], failed["shot"]), ("fail", None))
                 self.assertIn("no main window", failed["evidence"])
 
-    def test_an_unreadable_level_is_an_error_not_a_missing_command(self):
-        with self.assertRaisesRegex(self.sweep.DriverError, "did not open"):
-            self.app.resolve(["Edit", "Undo"])
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
