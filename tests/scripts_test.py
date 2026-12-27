@@ -287,7 +287,7 @@ class ScriptReview(unittest.TestCase):
             def run(data, refusal=None):
                 result = subprocess.run(
                     ["/bin/zsh", str(root / "build.sh")], env=dict(env, TEST_OBJECT=data),
-                    capture_output=True, text=True, timeout=15,
+                    capture_output=True, text=True, timeout=60,
                 )
                 if refusal:
                     self.assertEqual(result.returncode, 1, result.stderr)

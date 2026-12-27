@@ -249,8 +249,9 @@ read and the settings door's atomic replace is lost (residual, same-user).
   another editor window shows it; with none open, only the log has it. When the Keychain refuses the key,
   the stored HMAC stays as it was, so nothing new becomes trusted; a file Tessera wrote is kept. When
   `config.xml` cannot be written, the file is trusted until Tessera quits, and the quit tries the
-  write again. The shipped file needs no signature, so nothing is reported for it. Success is silent,
-  as in Notepad++ (`a_file_that_could_not_be_signed_is_reported`).
+  write again, unless the `config.xml` on disk is one Tessera could not read. The shipped file needs
+  no signature, so nothing is reported for it. Success is silent, as in Notepad++
+  (`a_file_that_could_not_be_signed_is_reported`).
 - The last write or validation decides the HMAC: an earlier signing that ends later stores nothing
   (`the_last_signing_counts`). Storing it is no change by the user, so a `config.xml` Tessera could not
   read is not overwritten (CFG-DEV-3; `signing_keeps_an_unreadable_config`).

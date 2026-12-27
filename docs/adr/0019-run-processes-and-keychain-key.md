@@ -43,14 +43,16 @@ argv start only a dumper script they write to a temporary folder, through the re
 builder; no test starts Terminal or any other program.
 
 **Keychain key.** Tessera's HMAC key is 32 random bytes from the system's secure generator, created
-on first use and stored as one generic Keychain item through GPUI's credential API
+on first use and stored as one Keychain item, an internet password, through GPUI's credential API
 (`cx.write_credentials`, `gpui/src/app.rs:2168`), named for Tessera and its settings folder, so two
 settings folders (`-settingsDir`) have two keys. The HMAC itself is computed as Notepad++ computes
-it (HMAC-SHA256, lowercase hex, `hmac` and `sha2` crates) and stored where Notepad++ stores it,
-`config.xml` `shortcutsXmlHMAC`, so `config.xml` keeps its layout. Reading the key never prompts at
-launch: it is read on the first saved macro, Run command, write or Validate. A missing or unreadable key counts as an
-untrusted file (the user validates again), never as trusted, and a write or Validate that could not
-sign says so. Tests never touch the login Keychain: GPUI's test platform stores nothing.
+it (HMAC-SHA256, lowercase hex, `npp_core`'s `hmac` over the `sha2` crate) and stored where
+Notepad++ stores it, `config.xml` `shortcutsXmlHMAC`, so `config.xml` keeps its layout. Reading the key never prompts at
+launch: it is read on the first write or Validate, or the first saved macro or Run command of a
+signed file. The shipped `shortcuts.xml` is trusted without a signature, so its commands run
+without the key. For any other file a missing or unreadable key counts as untrusted (the user
+validates again), never as trusted, and a write or Validate that could not sign says so. Tests never
+touch the login Keychain: GPUI's test platform stores nothing.
 
 ## Alternatives rejected
 
@@ -65,7 +67,8 @@ sign says so. Tests never touch the login Keychain: GPUI's test platform stores 
 ## Consequences
 
 - Two new local side effects, added to the list in ADR 0011: a Run command starts a process when the
-  user chooses it, and the first macro or Run command creates or reads one Keychain item.
+  user chooses it, and signing `shortcuts.xml`, or checking a signed one, creates or reads one
+  Keychain item.
 - A `config.xml` copied from Windows carries an HMAC Tessera cannot verify: its macros and Run
   commands stay blocked until the user validates `shortcuts.xml` (windows-mapping.md).
 - Under App Sandbox (ADR 0010) a Run command could not start arbitrary programs; Tessera is not
