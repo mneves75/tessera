@@ -1316,6 +1316,7 @@ mod tests {
     #[gpui::test]
     async fn a_file_that_could_not_be_signed_is_reported(cx: &mut TestAppContext) {
         use crate::user_shortcuts::Trust;
+        use gpui::AppContext as _;
         let (window, workspace, _) = super::super::edit::tests::editor_window(cx).await;
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         cx.update(|_, cx| crate::user_shortcuts::refuse_key(cx));
@@ -1365,13 +1366,31 @@ mod tests {
         assert_eq!(trust(cx), Trust::Missing);
         unsigned();
 
-        // Its window closes while the Keychain decides: another window says it.
+        // Its window closes while the Keychain decides: another editor window says it, and a
+        // window of any other kind does not.
         cx.add_empty_window();
-        workspace.update_in(cx, |_, window, cx| {
-            crate::user_shortcuts::validate(window, cx).detach_and_log_err(cx);
-            window.remove_window();
+        let (project, app_state) = workspace.read_with(cx, |workspace, _| {
+            (workspace.project().clone(), workspace.app_state().clone())
         });
-        reported("access refused", cx);
+        let second = cx.add_window(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(None, project, app_state, window, cx));
+            workspace::MultiWorkspace::new(workspace, window, cx)
+        });
+        for (window, reports) in [(window, true), (second, false)] {
+            window
+                .update(cx, |multi, window, cx| {
+                    multi.workspace().clone().update(cx, |_, cx| {
+                        crate::user_shortcuts::validate(window, cx).detach_and_log_err(cx)
+                    });
+                    window.remove_window();
+                })
+                .expect("open");
+            if reports {
+                reported("access refused", cx);
+            }
+        }
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "no editor window is left");
     }
 
     /// CFG-DEV-3: signing is no change by the user, so a `config.xml` Tessera could not read is

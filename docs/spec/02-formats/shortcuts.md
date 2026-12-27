@@ -246,7 +246,7 @@ read and the settings door's atomic replace is lost (residual, same-user).
   writes `config.xml` then, where Notepad++ writes it at exit; a trust check waits for that store.
 - **A file that could not be signed is reported** after a write or Validate, in a dialog that names the
   cause (deviation: Notepad++'s key, the `MachineGuid`, is never refused). If its window has closed,
-  another window shows it; with none open, only the log has it. When the Keychain refuses the key,
+  another editor window shows it; with none open, only the log has it. When the Keychain refuses the key,
   the stored HMAC stays as it was, so nothing new becomes trusted; a file Tessera wrote is kept. When
   `config.xml` cannot be written, the file is trusted until Tessera quits, and the quit tries the
   write again. The shipped file needs no signature, so nothing is reported for it. Success is silent,

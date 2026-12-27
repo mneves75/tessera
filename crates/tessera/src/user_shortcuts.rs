@@ -14,7 +14,7 @@ use gpui::{
 };
 use npp_core::formats::shortcuts::{self as format, SHIPPED_FILE, Shortcuts, ShortcutsFile};
 use safe_save::settings::Root;
-use workspace::{OpenOptions, OpenVisible, Workspace};
+use workspace::{MultiWorkspace, OpenOptions, OpenVisible, Workspace};
 
 use crate::keymap::UserShortcuts;
 use crate::preferences::Preferences;
@@ -262,12 +262,12 @@ fn store_hmac(key: anyhow::Result<Vec<u8>>, bytes: &[u8], cx: &mut App) -> Resul
     if stored {
         Ok(())
     } else {
-        Err("The signature of shortcuts.xml could not be written to config.xml. If it still cannot be when Tessera quits, macros and Run commands will not run after the next start until you choose Run › Validate shortcuts.xml.".to_string())
+        Err("The signature of shortcuts.xml could not be written to config.xml. If it still cannot be when Tessera quits, macros and Run commands may be blocked after the next start until you choose Run › Validate shortcuts.xml.".to_string())
     }
 }
 
 /// Waits for the signing and says why the file is not signed, in this window or, once it has
-/// closed, in another. Success is silent, as Notepad++'s.
+/// closed, in another editor window. Success is silent, as Notepad++'s.
 fn report_unsigned(
     signing: SigningTask,
     window: &mut Window,
@@ -279,7 +279,9 @@ fn report_unsigned(
             return Ok(());
         };
         cx.update(|cx| {
-            for handle in std::iter::once(own).chain(cx.windows()) {
+            let editors = cx.windows().into_iter();
+            let editors = editors.filter(|window| window.downcast::<MultiWorkspace>().is_some());
+            for handle in std::iter::once(own).chain(editors) {
                 let title = "“shortcuts.xml” could not be signed";
                 let answer = handle.update(cx, |_, window, cx| {
                     window.prompt(PromptLevel::Warning, title, Some(&why), &["OK"], cx)

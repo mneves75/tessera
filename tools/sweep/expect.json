@@ -5400,7 +5400,7 @@
       "checks": [
         {
           "kind": "alive",
-          "why": "silent on success (NppCommands.cpp:2958-2971); it signs with a Keychain key, which a sweep started over ssh is refused, and then a dialog says so"
+          "why": "silent on success (NppCommands.cpp:2958-2971); the sweep's shortcuts.xml is the shipped one, which needs no signature, so a refused Keychain key opens no dialog"
         }
       ]
     },
