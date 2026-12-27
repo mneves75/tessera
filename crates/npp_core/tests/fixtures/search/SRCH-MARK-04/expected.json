@@ -1,0 +1,140 @@
+{
+  "id": "SRCH-MARK-04",
+  "rule": "SRCH-MARK-2",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:2713-2722, :4843-4879",
+  "why": "Clear all marks in selection clears indicator 31 there and the bookmarks from the selection start's line to its last character's; an empty selection clears nothing; without In selection the indicator goes everywhere and bookmarks stay unless Bookmark line is on",
+  "checks": [
+    {
+      "kind": "clear_marks",
+      "text": "a\nb\nc\nd",
+      "options": {
+        "in_selection": true
+      },
+      "selection": [
+        2,
+        5
+      ],
+      "bookmark_line": true,
+      "marks_before": [
+        [
+          0,
+          7
+        ]
+      ],
+      "bookmarks_before": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "marks": [
+        [
+          0,
+          2
+        ],
+        [
+          5,
+          7
+        ]
+      ],
+      "bookmarks": [
+        0,
+        3
+      ]
+    },
+    {
+      "kind": "clear_marks",
+      "text": "a\nb\nc\nd",
+      "options": {
+        "in_selection": true
+      },
+      "selection": [
+        2,
+        2
+      ],
+      "bookmark_line": true,
+      "marks_before": [
+        [
+          0,
+          7
+        ]
+      ],
+      "bookmarks_before": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "marks": [
+        [
+          0,
+          7
+        ]
+      ],
+      "bookmarks": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "kind": "clear_marks",
+      "text": "a\nb\nc\nd",
+      "options": {
+        "in_selection": false
+      },
+      "selection": [
+        2,
+        5
+      ],
+      "bookmark_line": false,
+      "marks_before": [
+        [
+          0,
+          7
+        ]
+      ],
+      "bookmarks_before": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "marks": [],
+      "bookmarks": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "kind": "clear_marks",
+      "text": "a\nb\nc\nd",
+      "options": {
+        "in_selection": false
+      },
+      "selection": [
+        2,
+        5
+      ],
+      "bookmark_line": true,
+      "marks_before": [
+        [
+          0,
+          7
+        ]
+      ],
+      "bookmarks_before": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "marks": [],
+      "bookmarks": []
+    }
+  ]
+}

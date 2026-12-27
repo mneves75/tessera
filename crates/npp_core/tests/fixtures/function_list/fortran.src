@@ -1,0 +1,8 @@
+program main
+  call init()
+end program
+! subroutine hidden()
+pure function add(a, b)
+end function
+subroutine init()
+end subroutine

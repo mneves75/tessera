@@ -1,0 +1,25 @@
+{
+  "id": "SRCH-ALL-07",
+  "rule": "SRCH-ALL-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3804-3810",
+  "why": "a longer replacement: the next search starts after it, so inserted text is not searched again",
+  "checks": [
+    {
+      "kind": "replace_all",
+      "text": "aXa",
+      "query": "a",
+      "replacement": "aa",
+      "options": {
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "result": "aaXaa",
+      "count": 2,
+      "selection_after": null
+    }
+  ]
+}

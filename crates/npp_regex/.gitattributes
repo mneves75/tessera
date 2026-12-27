@@ -1,0 +1,3 @@
+# Notepad++'s Boost wrapper, Boost.Regex and Scintilla files, vendored byte-identical (SHA256SUMS):
+# CR LF, BOMs and trailing blanks are kept.
+upstream/** -text -whitespace

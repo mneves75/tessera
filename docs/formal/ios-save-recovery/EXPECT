@@ -1,0 +1,13 @@
+IOSSaveRecovery.cfg IOSSaveRecovery.tla 0
+MutIgnorePayloadGeneration.cfg IOSSaveRecovery.tla 12
+MutIgnoreSourceBinding.cfg IOSSaveRecovery.tla 12
+MutIgnoreDecodeConsent.cfg IOSSaveRecovery.tla 12
+MutRetainLossyConsent.cfg IOSSaveRecovery.tla 12
+MutDiscardOnCancelledPicker.cfg IOSSaveRecovery.tla 12
+MutIgnoreRecoveryClose.cfg IOSSaveRecovery.tla 12
+MutIgnoreRecoveryVersion.cfg IOSSaveRecovery.tla 12
+MutAcceptForeignPicker.cfg IOSSaveRecovery.tla 12
+MutAcceptEmptyPick.cfg IOSSaveRecovery.tla 12
+MutLoseDirtyOnCloseFailure.cfg IOSSaveRecovery.tla 12
+MutDiscardAfterStaleCopy.cfg IOSSaveRecovery.tla 12
+MutRestoreDirtyAfterReload.cfg IOSSaveRecovery.tla 12

@@ -1,0 +1,3 @@
+protocol = "tessera-plugin/1"
+executable = "upper"
+description = "Uppercases the selection and counts notifications (Tessera's sample plugin)."

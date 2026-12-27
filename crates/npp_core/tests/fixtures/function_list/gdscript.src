@@ -1,0 +1,6 @@
+class Enemy:
+	func attack(target):
+		pass
+
+func _ready():
+	pass

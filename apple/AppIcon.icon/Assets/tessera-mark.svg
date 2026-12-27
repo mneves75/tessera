@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="glassWhite" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="58%" stop-color="#ECFDF5"/>
+      <stop offset="100%" stop-color="#A7F3D0"/>
+    </linearGradient>
+  </defs>
+  <!-- Centered sculpted Liquid Glass "T" monogram -->
+  <path d="M 232 254 C 232 228 253 208 278 208 L 746 208 C 771 208 792 228 792 254 L 792 316 C 792 342 771 362 746 362 L 582 362 L 582 772 C 582 797 561 818 536 818 L 488 818 C 463 818 442 797 442 772 L 442 362 L 278 362 C 253 362 232 342 232 316 Z"
+        fill="url(#glassWhite)"/>
+</svg>

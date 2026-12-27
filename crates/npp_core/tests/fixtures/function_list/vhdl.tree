@@ -1,0 +1,3 @@
+entity counter is :1
+architecture rtl of counter is :3
+  clk_proc : process (clk) :5

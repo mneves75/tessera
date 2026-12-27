@@ -1,0 +1,17 @@
+{
+  "id": "SRCH-EXT-05",
+  "rule": "SRCH-EXT-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:183-185, :234-238",
+  "why": "\\x with 2 hex digits, either case (bit 5 cleared, minus 7)",
+  "checks": [
+    {
+      "kind": "extended",
+      "query": "\\x4a\\x4A",
+      "units": [
+        74,
+        74
+      ]
+    }
+  ]
+}

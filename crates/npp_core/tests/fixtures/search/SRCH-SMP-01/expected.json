@@ -1,0 +1,34 @@
+{
+  "id": "SRCH-SMP-01",
+  "rule": "regex semantics",
+  "provenance": "source-derived",
+  "citation": "boostregex/UTF8DocumentIterator.cxx:155-165; boostregex/UTF8DocumentIterator.h:45-48; docs/adr/0013-search-engine.md (behavior table)",
+  "why": ". matches the first UTF-16 unit of U+1F600; the iterator's == ignores the unit, so the match is empty",
+  "checks": [
+    {
+      "kind": "find_next",
+      "text": "😀",
+      "query": ".",
+      "options": {
+        "mode": "regex"
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "steps": [
+        {
+          "target": [
+            0,
+            0
+          ],
+          "selection": [
+            0,
+            0
+          ],
+          "status": "found"
+        }
+      ]
+    }
+  ]
+}

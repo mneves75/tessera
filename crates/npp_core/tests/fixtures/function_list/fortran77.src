@@ -1,0 +1,7 @@
+      PROGRAM MAIN
+      CALL INIT(1)
+      END
+      SUBROUTINE INIT(N)
+      END
+      FUNCTION ADD(A, B)
+      END

@@ -1,0 +1,5 @@
+; comment [not]
+[Section One]
+key=value
+[db]
+host=x

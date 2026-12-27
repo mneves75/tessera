@@ -1,0 +1,2 @@
+# Notepad++'s uchardet, vendored byte-identical (SHA256SUMS): CR LF and trailing blanks are kept.
+upstream/** -text -whitespace

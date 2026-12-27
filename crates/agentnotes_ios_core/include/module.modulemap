@@ -1,0 +1,4 @@
+module AgentNotesIOSCore {
+    header "agentnotes_ios_core.h"
+    export *
+}

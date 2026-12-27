@@ -1,0 +1,205 @@
+# tools/gen_lexer_goldens.py from the archived extract; do not edit
+[light]
+== xml xml
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER xml
+STYLE 12	fore=0000FF	back=00FFFF	bold=0	italic=0	underline=0
+STYLE 13	fore=0000FF	back=00FFFF	bold=0	italic=0	underline=0
+STYLE 0	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 9	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 5	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 6	fore=FF0080	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 7	fore=FF0080	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 1	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 11	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 2	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 3	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 4	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 21	fore=000000	back=F7E2CF	bold=0	italic=0	underline=0
+STYLE 22	fore=DD0000	back=F7E2CF	bold=1	italic=0	underline=0
+STYLE 23	fore=DD0000	back=FCF4EC	bold=0	italic=0	underline=0
+STYLE 24	fore=FF0080	back=FCF4EC	bold=0	italic=0	underline=0
+STYLE 25	fore=FF0080	back=F7E2CF	bold=0	italic=0	underline=0
+STYLE 31	fore=000000	back=F2F2F2	bold=0	italic=0	underline=0
+STYLE 17	fore=0080FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 10	fore=000000	back=E0FDFE	bold=0	italic=2	underline=0
+STYLE 192	fore=0000FF	back=00FFFF	bold=1	italic=0	underline=0
+STYLE 193	fore=0000FF	back=00FFFF	bold=1	italic=0	underline=0
+STYLE 194	fore=0000FF	back=00FFFF	bold=1	italic=0	underline=0
+STYLE 195	fore=0000FF	back=00FFFF	bold=1	italic=0	underline=0
+STYLE 196	fore=0000FF	back=00FFFF	bold=1	italic=0	underline=0
+STYLE 197	fore=0000FF	back=00FFFF	bold=1	italic=0	underline=0
+STYLE 198	fore=0000FF	back=00FFFF	bold=1	italic=0	underline=0
+STYLE 199	fore=0000FF	back=00FFFF	bold=1	italic=0	underline=0
+SETKEYWORDS 5 40 91b72ecc3e31f1f0
+ALLOCATESUBSTYLES 3 8 -> 192
+SETIDENTIFIERS 192 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 193 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 194 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 195 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 196 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 197 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 198 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 199 1 36a9e7f1c95b82ff
+SETPROPERTY lexer.xml.allow.scripts	0
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.html	1
+SETPROPERTY fold.hypertext.comment	1
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
+[dark]
+== xml xml
+STYLE 32	fore=CCDCDC	back=3F3F3F	font=Consolas	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 8388863
+INDICSETFORE 29 3508789
+INDICSETFORE 28 10469315
+INDICSETFORE 27 50886
+INDICSETFORE 26 7311992
+INDICSETFORE 25 9482376
+INDICSETFORE 24 9697528
+INDICSETFORE 23 9866481
+INDICSETFORE 22 4227136
+INDICSETFORE 21 15830166
+SETMARGINWIDTHN 3 14
+CREATELEXER xml
+STYLE 12	fore=7F9F7F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 13	fore=7F9F7F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 0	fore=CCDCDC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 9	fore=7F9F7F	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 5	fore=D3D08C	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 6	fore=9191C8	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 7	fore=9191C8	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 1	fore=ABCEE3	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 11	fore=ABCEE3	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 2	fore=EDD6ED	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 3	fore=9EC8BE	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 4	fore=DFDFDF	back=3F3F3F	bold=0	italic=2	underline=0
+STYLE 21	fore=ABCEE3	back=272727	bold=0	italic=0	underline=0
+STYLE 22	fore=ABCEE3	back=272727	bold=1	italic=0	underline=0
+STYLE 23	fore=DFDFDF	back=272727	bold=0	italic=0	underline=0
+STYLE 24	fore=9393CC	back=272727	bold=0	italic=0	underline=0
+STYLE 25	fore=9393CC	back=272727	bold=0	italic=0	underline=0
+STYLE 31	fore=000000	back=000000	bold=0	italic=0	underline=0
+STYLE 17	fore=9191C8	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 10	fore=AFBFCF	back=3F3F3F	bold=0	italic=2	underline=0
+STYLE 192	fore=9EC8BE	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 193	fore=9EC8BE	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 194	fore=9EC8BE	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 195	fore=9EC8BE	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 196	fore=9EC8BE	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 197	fore=9EC8BE	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 198	fore=9EC8BE	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 199	fore=9EC8BE	back=3F3F3F	bold=1	italic=0	underline=0
+SETKEYWORDS 5 40 91b72ecc3e31f1f0
+ALLOCATESUBSTYLES 3 8 -> 192
+SETIDENTIFIERS 192 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 193 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 194 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 195 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 196 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 197 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 198 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 199 1 36a9e7f1c95b82ff
+SETPROPERTY lexer.xml.allow.scripts	0
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.html	1
+SETPROPERTY fold.hypertext.comment	1
+STYLE 37	fore=5F5F4F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 34	fore=F9F9F0	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 35	fore=9F9FF0	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 33	fore=8A8A8A	back=0C0C0C	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
+[own]
+== xml xml
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER xml
+STYLE 12	fore=0000FF	back=00FFFF	bold=0	italic=0	underline=0
+STYLE 13	fore=0000FF	back=00FFFF	bold=0	italic=0	underline=0
+STYLE 0	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 9	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 5	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 6	fore=FF0080	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 7	fore=FF0080	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 1	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 11	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 2	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 3	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 4	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 21	fore=000000	back=F7E2CF	bold=0	italic=0	underline=0
+STYLE 22	fore=DD0000	back=F7E2CF	bold=1	italic=0	underline=0
+STYLE 23	fore=DD0000	back=FCF4EC	bold=0	italic=0	underline=0
+STYLE 24	fore=FF0080	back=FCF4EC	bold=0	italic=0	underline=0
+STYLE 25	fore=FF0080	back=F7E2CF	bold=0	italic=0	underline=0
+STYLE 31	fore=000000	back=F2F2F2	bold=0	italic=0	underline=0
+STYLE 17	fore=0080FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 10	fore=000000	back=E0FDFE	bold=0	italic=2	underline=0
+STYLE 192	fore=0000FF	back=00FFFF	bold=1	italic=0	underline=0
+STYLE 193	fore=0000FF	back=00FFFF	bold=1	italic=0	underline=0
+STYLE 194	fore=0000FF	back=00FFFF	bold=1	italic=0	underline=0
+STYLE 195	fore=0000FF	back=00FFFF	bold=1	italic=0	underline=0
+STYLE 196	fore=0000FF	back=00FFFF	bold=1	italic=0	underline=0
+STYLE 197	fore=0000FF	back=00FFFF	bold=1	italic=0	underline=0
+STYLE 198	fore=0000FF	back=00FFFF	bold=1	italic=0	underline=0
+STYLE 199	fore=0000FF	back=00FFFF	bold=1	italic=0	underline=0
+SETKEYWORDS 5 47 141b0f6acf70b7ac
+ALLOCATESUBSTYLES 3 8 -> 192
+SETIDENTIFIERS 192 8 413ba48b170cb054
+SETIDENTIFIERS 193 8 0030ef2f9d84c823
+SETIDENTIFIERS 194 8 365dc90233cc310a
+SETIDENTIFIERS 195 8 6ae7020d11af4bef
+SETIDENTIFIERS 196 8 bf788f473284c222
+SETIDENTIFIERS 197 8 26d139e8e77dee0e
+SETIDENTIFIERS 198 8 181ac84f1e6d8175
+SETIDENTIFIERS 199 8 f36e3c0b3ff87f16
+SETPROPERTY lexer.xml.allow.scripts	0
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.html	1
+SETPROPERTY fold.hypertext.comment	1
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0

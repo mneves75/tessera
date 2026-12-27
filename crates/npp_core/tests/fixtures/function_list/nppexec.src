@@ -1,0 +1,6 @@
+::build
+cd $(CURRENT_DIRECTORY)
+:again
+npp_run make
+::clean
+del *.o

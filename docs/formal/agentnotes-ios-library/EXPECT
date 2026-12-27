@@ -1,0 +1,5 @@
+# cfg spec expected-exit  (0 holds, 12 invariant violated)
+AgentNotesIosLibrary.cfg       AgentNotesIosLibrary.tla 0
+MutNoScanGen.cfg               AgentNotesIosLibrary.tla 12
+MutNoVaultGen.cfg              AgentNotesIosLibrary.tla 12
+MutMutateWithDirtyEditor.cfg   AgentNotesIosLibrary.tla 12

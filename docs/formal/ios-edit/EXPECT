@@ -1,0 +1,6 @@
+IOSEdit.cfg IOSEdit.tla 0
+MutCommitFirstRange.cfg IOSEdit.tla 12
+MutCommitNoOp.cfg IOSEdit.tla 12
+MutIgnoreEditGeneration.cfg IOSEdit.tla 12
+MutIgnoreUndoEpoch.cfg IOSEdit.tla 12
+MutIgnoreUndoGeneration.cfg IOSEdit.tla 12

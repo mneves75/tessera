@@ -1,0 +1,17 @@
+.scratch/
+.DS_Store
+.codemap/
+.build/
+# Python bytecode: tools/codepages/sources must hold sources only, never compiled caches.
+__pycache__/
+.dashboard/
+
+# Rust build output when CARGO_TARGET_DIR is not set (init.sh sets it outside the repository)
+/target/
+# Local test run output from ./init.sh
+/tests.json
+# Local audit/benchmark scratch
+/.audit/
+/decision.tsv
+# Claude Code worktrees for delegated tasks
+/.claude/worktrees/

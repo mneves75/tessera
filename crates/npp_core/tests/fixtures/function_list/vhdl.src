@@ -1,0 +1,8 @@
+entity counter is
+end counter;
+architecture rtl of counter is
+begin
+  clk_proc : process (clk)
+  begin
+  end process;
+end rtl;

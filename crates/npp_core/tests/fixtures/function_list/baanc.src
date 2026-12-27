@@ -1,0 +1,9 @@
+declaration:
+	long x
+functions:
+function long add(long a)
+{
+}
+function void show()
+{
+}

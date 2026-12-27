@@ -1,0 +1,18 @@
+{
+  "id": "SRCH-EXT-09",
+  "rule": "SRCH-EXT-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:191-197, :2994-2996",
+  "why": "charLeft is not reduced by the digits, so the last backslash pairs with the terminating NUL",
+  "checks": [
+    {
+      "kind": "extended",
+      "query": "\\x41\\",
+      "units": [
+        65,
+        92,
+        0
+      ]
+    }
+  ]
+}

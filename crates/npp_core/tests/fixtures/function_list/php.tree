@@ -1,0 +1,3 @@
+Cart :3
+  add :3
+total(&$cart)  :6

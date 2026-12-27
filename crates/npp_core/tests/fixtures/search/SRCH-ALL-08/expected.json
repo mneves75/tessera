@@ -1,0 +1,41 @@
+{
+  "id": "SRCH-ALL-08",
+  "rule": "SRCH-ALL-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3804-3810",
+  "why": "shorter and empty replacements move the range end back",
+  "checks": [
+    {
+      "kind": "replace_all",
+      "text": "abcabc",
+      "query": "bc",
+      "replacement": "",
+      "options": {
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "result": "aa",
+      "count": 2,
+      "selection_after": null
+    },
+    {
+      "kind": "replace_all",
+      "text": "abcabc",
+      "query": "abc",
+      "replacement": "x",
+      "options": {
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "result": "xx",
+      "count": 2,
+      "selection_after": null
+    }
+  ]
+}

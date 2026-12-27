@@ -1,0 +1,6 @@
+class Animal {
+  speak() {
+  }
+}
+function run(a) {
+}

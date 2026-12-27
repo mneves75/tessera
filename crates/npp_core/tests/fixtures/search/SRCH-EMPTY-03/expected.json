@@ -1,0 +1,57 @@
+{
+  "id": "SRCH-EMPTY-03",
+  "rule": "flags table",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3029-3112; boostregex/BoostRegExSearch.cxx:290-330, :378-396, :444-450; boostregex/boost/regex/v5/perl_matcher_common.hpp:405-434",
+  "why": "$ under Find Next in an LF file, ending at the document end",
+  "checks": [
+    {
+      "kind": "find_next",
+      "text": "ab\ncd",
+      "query": "$",
+      "options": {
+        "mode": "regex",
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "steps": [
+        {
+          "target": [
+            2,
+            2
+          ],
+          "selection": [
+            2,
+            2
+          ],
+          "status": "found"
+        },
+        {
+          "target": [
+            5,
+            5
+          ],
+          "selection": [
+            5,
+            5
+          ],
+          "status": "found"
+        },
+        {
+          "target": [
+            2,
+            2
+          ],
+          "selection": [
+            2,
+            2
+          ],
+          "status": "end_reached"
+        }
+      ]
+    }
+  ]
+}

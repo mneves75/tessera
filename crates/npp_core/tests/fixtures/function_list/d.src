@@ -1,0 +1,7 @@
+struct Point {
+    int norm() {
+        return 0;
+    }
+}
+void main() {
+}

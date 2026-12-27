@@ -1,0 +1,172 @@
+# tools/gen_lexer_goldens.py from the archived extract; do not edit
+[light]
+== fcST fcST
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER fcST
+STYLE 0	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 1	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 2	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 3	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 4	fore=FF0080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 5	fore=C08000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 6	fore=C08000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 7	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 8	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 9	fore=004080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 10	fore=800000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 11	fore=008080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 12	fore=808080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 13	fore=808080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 14	fore=880088	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 15	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 16	fore=4080FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 17	fore=804000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 18	fore=004080	back=FFFFFF	bold=0	italic=0	underline=0
+SETKEYWORDS 0 491 1fb214904d9538ea
+SETKEYWORDS 1 272 9d6127c7399adb34
+SETKEYWORDS 2 230 68d14258a4c9fbf8
+SETKEYWORDS 3 41 dbb659438ab5b166
+SETKEYWORDS 4 1 36a9e7f1c95b82ff
+SETKEYWORDS 5 1 36a9e7f1c95b82ff
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+SETPROPERTY fold.preprocessor	1
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
+[dark]
+== fcST fcST
+STYLE 32	fore=CCDCDC	back=3F3F3F	font=Consolas	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 8388863
+INDICSETFORE 29 3508789
+INDICSETFORE 28 10469315
+INDICSETFORE 27 50886
+INDICSETFORE 26 7311992
+INDICSETFORE 25 9482376
+INDICSETFORE 24 9697528
+INDICSETFORE 23 9866481
+INDICSETFORE 22 4227136
+INDICSETFORE 21 15830166
+SETMARGINWIDTHN 3 14
+CREATELEXER fcST
+STYLE 0	fore=CCDCDC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 1	fore=7F9F7F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 2	fore=7F9F7F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 3	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 4	fore=99DFCE	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 5	fore=FFC68C	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 6	fore=FFC68C	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 7	fore=D3D08C	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 8	fore=D3D08C	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 9	fore=AFCFFF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 10	fore=6D9D9F	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 11	fore=A3A3DC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 12	fore=9393CC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 13	fore=9393CC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 14	fore=9393CC	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 15	fore=CCDCDC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 16	fore=C7FAA0	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 17	fore=99DFCE	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 18	fore=AFCFFF	back=3F3F3F	bold=0	italic=0	underline=0
+SETKEYWORDS 0 491 1fb214904d9538ea
+SETKEYWORDS 1 272 9d6127c7399adb34
+SETKEYWORDS 2 230 68d14258a4c9fbf8
+SETKEYWORDS 3 41 dbb659438ab5b166
+SETKEYWORDS 4 1 36a9e7f1c95b82ff
+SETKEYWORDS 5 1 36a9e7f1c95b82ff
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+SETPROPERTY fold.preprocessor	1
+STYLE 37	fore=5F5F4F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 34	fore=F9F9F0	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 35	fore=9F9FF0	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 33	fore=8A8A8A	back=0C0C0C	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
+[own]
+== fcST fcST
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER fcST
+STYLE 0	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 1	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 2	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 3	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 4	fore=FF0080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 5	fore=C08000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 6	fore=C08000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 7	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 8	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 9	fore=004080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 10	fore=800000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 11	fore=008080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 12	fore=808080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 13	fore=808080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 14	fore=880088	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 15	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 16	fore=4080FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 17	fore=804000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 18	fore=004080	back=FFFFFF	bold=0	italic=0	underline=0
+SETKEYWORDS 0 498 a4f5207af58f1ec9
+SETKEYWORDS 1 279 c65680d660c57515
+SETKEYWORDS 2 237 172e079557891bd8
+SETKEYWORDS 3 48 5222402da9ff6e14
+SETKEYWORDS 4 8 39c9bbb4625a8f59
+SETKEYWORDS 5 8 78429ac3f633d899
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+SETPROPERTY fold.preprocessor	1
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0

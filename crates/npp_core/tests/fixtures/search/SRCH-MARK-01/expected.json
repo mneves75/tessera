@@ -1,0 +1,88 @@
+{
+  "id": "SRCH-MARK-01",
+  "rule": "SRCH-ALL-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:2659-2712, :3717-3731, :3800; scintilla/src/RunStyles.cxx:130-196",
+  "why": "indicator 31 over each non-empty match; touching matches make one run; a zero-length regex match counts, marks nothing and sets the empty-string flag",
+  "checks": [
+    {
+      "kind": "mark",
+      "text": "cat concat cat",
+      "query": "cat",
+      "options": {},
+      "selection": [
+        0,
+        0
+      ],
+      "purge": false,
+      "bookmark_line": false,
+      "marks_before": [],
+      "bookmarks_before": [],
+      "count": 3,
+      "marks": [
+        [
+          0,
+          3
+        ],
+        [
+          7,
+          10
+        ],
+        [
+          11,
+          14
+        ]
+      ],
+      "bookmarks": [],
+      "empty_found": false
+    },
+    {
+      "kind": "mark",
+      "text": "aaaa",
+      "query": "aa",
+      "options": {},
+      "selection": [
+        0,
+        0
+      ],
+      "purge": false,
+      "bookmark_line": false,
+      "marks_before": [],
+      "bookmarks_before": [],
+      "count": 2,
+      "marks": [
+        [
+          0,
+          4
+        ]
+      ],
+      "bookmarks": [],
+      "empty_found": false
+    },
+    {
+      "kind": "mark",
+      "text": "ab\ncd\n",
+      "query": "^",
+      "options": {
+        "mode": "regex",
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "purge": false,
+      "bookmark_line": true,
+      "marks_before": [],
+      "bookmarks_before": [],
+      "count": 3,
+      "marks": [],
+      "bookmarks": [
+        0,
+        1,
+        2
+      ],
+      "empty_found": true
+    }
+  ]
+}

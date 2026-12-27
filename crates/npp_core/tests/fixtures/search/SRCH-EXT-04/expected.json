@@ -1,0 +1,16 @@
+{
+  "id": "SRCH-EXT-04",
+  "rule": "SRCH-EXT-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:179-181, :225-255",
+  "why": "\\d with 3 decimal digits",
+  "checks": [
+    {
+      "kind": "extended",
+      "query": "\\d065",
+      "units": [
+        65
+      ]
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+[package]
+name = "safe_save"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The writer fault hook (`safe_save::fault`), for the tests of the crates that call this one.
+fault = []
+
+[dependencies]
+libc.workspace = true
+thiserror.workspace = true
+unicase.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true

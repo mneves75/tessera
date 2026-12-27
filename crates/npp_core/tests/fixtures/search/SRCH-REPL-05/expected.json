@@ -1,0 +1,59 @@
+{
+  "id": "SRCH-REPL-05",
+  "rule": "SRCH-REPL-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3185-3317 (processReplace), :2972-3179 (processFindNext, FirstIncremental :3036-3061, flags :3063-3077); FindReplaceDlg.h:61-62; Searching::convertExtendedToString :132-255",
+  "why": "Up, the next search starts at the caret after the replacement (FirstIncremental), so it finds the replacement itself; Extended converts the replacement",
+  "checks": [
+    {
+      "kind": "replace",
+      "text": "a a",
+      "query": "a",
+      "replacement": "aa",
+      "options": {
+        "direction": "up"
+      },
+      "selection": [
+        2,
+        3
+      ],
+      "steps": [
+        {
+          "outcome": "replaced",
+          "result": "a aa",
+          "selection": [
+            3,
+            4
+          ],
+          "caret": 4,
+          "next": "found"
+        }
+      ]
+    },
+    {
+      "kind": "replace",
+      "text": "a\tb",
+      "query": "\\t",
+      "replacement": "\\n",
+      "options": {
+        "mode": "extended"
+      },
+      "selection": [
+        1,
+        2
+      ],
+      "steps": [
+        {
+          "outcome": "replaced",
+          "result": "a\nb",
+          "selection": [
+            2,
+            2
+          ],
+          "caret": 2,
+          "next": "not_found"
+        }
+      ]
+    }
+  ]
+}

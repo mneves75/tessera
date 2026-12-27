@@ -1,0 +1,57 @@
+{
+  "id": "SRCH-EMPTY-06",
+  "rule": "flags table",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3029-3112; boostregex/BoostRegExSearch.cxx:290-330, :378-396, :444-450",
+  "why": "(?=x) under Find Next",
+  "checks": [
+    {
+      "kind": "find_next",
+      "text": "axbx",
+      "query": "(?=x)",
+      "options": {
+        "mode": "regex",
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "steps": [
+        {
+          "target": [
+            1,
+            1
+          ],
+          "selection": [
+            1,
+            1
+          ],
+          "status": "found"
+        },
+        {
+          "target": [
+            3,
+            3
+          ],
+          "selection": [
+            3,
+            3
+          ],
+          "status": "found"
+        },
+        {
+          "target": [
+            1,
+            1
+          ],
+          "selection": [
+            1,
+            1
+          ],
+          "status": "end_reached"
+        }
+      ]
+    }
+  ]
+}

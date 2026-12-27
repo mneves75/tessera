@@ -1,0 +1,23 @@
+{
+  "id": "SRCH-ALL-01",
+  "rule": "SRCH-ALL-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3378-3410, :3593-3830",
+  "why": "down without wrap: from the selection start to the end",
+  "checks": [
+    {
+      "kind": "replace_all",
+      "text": "a a a",
+      "query": "a",
+      "replacement": "b",
+      "options": {},
+      "selection": [
+        2,
+        3
+      ],
+      "result": "a b b",
+      "count": 2,
+      "selection_after": null
+    }
+  ]
+}
