@@ -75,8 +75,8 @@ reported six failures, all in the sweep itself. Five toggles were read before th
 accessibility tree, and passed when run again after a fix. The sixth, Validate shortcuts.xml, was expected to
 open a dialog, but it says nothing on success. It is now one of the four with no visible result.
 
-The sweep also found a gap it does not test: when the Keychain refuses the signing key, Validate shortcuts.xml
-validates nothing and only the log says so.
+The sweep also found a gap it does not test: when the Keychain refused the signing key, Validate shortcuts.xml
+validated nothing and only the log said so. Beta 13 tells the user.
 
 ## Continuous integration
 

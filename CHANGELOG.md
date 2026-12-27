@@ -2,6 +2,23 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.0.0-beta.13 — 2026-12-27
+
+### Fixed
+
+- **Validate shortcuts.xml** now says why when it cannot validate the file. If macOS refused access to
+  the Keychain, it did nothing and only wrote to the log, and macros and Run commands stayed blocked.
+  Saving a macro, a shortcut or a Run command reports it too, as does a `config.xml` that cannot be
+  written, which would block them again at the next start.
+
+### Development
+
+- The menu sweep works with the current `cua-driver` and in any system language. It went through all 480
+  commands of beta 12 and none failed ([results](docs/specs/perf-hillclimb/beta-12.md)). Typing and
+  scrolling lag are measured there too.
+- `./init.sh` ends when nobody reads its output any more, instead of hanging.
+- A `fast-release` Cargo profile makes repeated local builds quicker. Releases do not use it.
+
 ## 1.0.0-beta.12 — 2026-12-22
 
 ### Fixed

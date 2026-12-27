@@ -1,4 +1,4 @@
-# Tessera (`1.0.0-beta.12`)
+# Tessera (`1.0.0-beta.13`)
 
 A native macOS text editor compatible with Notepad++ v8.9.9 (working name; GPL-3.0-or-later),
 together with **Agents Notes**, a cross-platform (macOS & Linux) Markdown notes app built on the
@@ -10,15 +10,16 @@ crates (**v1.33.0**), with Notepad++'s menu bar and behavior on top, and opt-in 
 user-defined languages, shortcuts, macros and sessions, and edits, searches and converts encodings
 as Notepad++ does.
 
-> **Status:** `1.0.0-beta.12` — feature-complete public beta. See [CHANGELOG.md](CHANGELOG.md) and
+> **Status:** `1.0.0-beta.13` — feature-complete public beta. See [CHANGELOG.md](CHANGELOG.md) and
 > [docs/SECURITY.md](docs/SECURITY.md) for verified boundaries and known residuals.
 
-Beta 12 moves to Zed 1.33 and current dependencies, fixes the AI panel's Stop, and stops text
-being lost while a note moves to the Trash. [Its measurements](docs/specs/perf-hillclimb/beta-12.md)
-and those of earlier betas are in [docs/specs/perf-hillclimb](docs/specs/perf-hillclimb).
+Beta 13 says so when it cannot sign `shortcuts.xml`, instead of leaving macros and Run commands
+blocked without a reason. Beta 12 moved to Zed 1.33 and current dependencies.
+[Its measurements](docs/specs/perf-hillclimb/beta-12.md), with typing lag and a sweep of every menu
+command, and those of earlier betas are in [docs/specs/perf-hillclimb](docs/specs/perf-hillclimb).
 The [formal model inventory](docs/formal/README.md) lists the workflows and their assumptions.
 
-## What Tessera does (`1.0.0-beta.12`)
+## What Tessera does (`1.0.0-beta.13`)
 
 - **Commands:** 478 of Notepad++'s 480 main-menu commands are performed (57 by a Zed action, 421
   by Tessera code that follows Notepad++'s source). `View › View Current File in › IE` is adapted
@@ -60,7 +61,7 @@ The [formal model inventory](docs/formal/README.md) lists the workflows and thei
 - **Local by default:** editing and search stay completely local. Asking `pi` or an ACP agent,
   opening a link, or launching a user command are the only actions that can reach external services.
 
-## Agents Notes (`1.0.0-beta.12`)
+## Agents Notes (`1.0.0-beta.13`)
 
 `crates/agentnotes` is the companion app in this workspace for **macOS and Linux**: a Markdown
 notes app on Tessera's engine with MiaoYan's library, editor and preview, Tessera's search and text

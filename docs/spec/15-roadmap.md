@@ -23,7 +23,7 @@ command of v8.9.9's main menu, performed or shown disabled.
 The conformance oracle ([14-conformance.md](14-conformance.md)) is built during M1 and grows with
 each milestone.
 
-## State (`1.0.0-beta.12`, 2026-12-22)
+## State (`1.0.0-beta.13`, 2026-12-27)
 
 All milestones M0–M9, macOS power tools, Agents Notes (macOS & Linux), TesseraIOS & AgentNotesIOS (`iPhone`/`iPad`),
 and sandboxed ACP agents ship on **Zed v1.33.0** and **Rust 1.100.0**.
@@ -42,7 +42,7 @@ What each beta changed is in [CHANGELOG.md](../../CHANGELOG.md), and what it mea
 | M8 | 969469f | — |
 | M9 | d9cba60 (tessera-cli, agent mode); Spotlight in 4c2ad48; the macOS waves d0da22b and 4432cc1; the command-line waves b2b76a7, 3a2926c and 928d783 | App Intents (MAC-INT-2), Quick Look (MAC-QL-1) and the text service (MAC-SVC-1) are built; they are proved in Shortcuts and `qlmanage` at install ([12-macos-integration.md](12-macos-integration.md)) |
 
-This table records the milestone baseline now shipped in **`1.0.0-beta.12`** (including 478/480
+This table records the milestone baseline now shipped in **`1.0.0-beta.13`** (including 478/480
 Notepad++ menu coverage, Liquid Glass icon, BBEdit-inspired `Tools › Tessera` power tools, lag
 probe and live menu sweep, Agents Notes on macOS and Linux, TesseraIOS & AgentNotesIOS companions, sandboxed ACP
 agents, 164 formal checks, historical-bug property suites, empirical Hillclimb speedups,
