@@ -386,6 +386,7 @@ fn unhandled_or_dirty_windows(
 /// [`QUIT_ROUNDS`] times. A payload that is missing or does not read back, or edits that keep
 /// landing, fall through to the questions below, which then ask `NoBackupDoSaveFile`, as
 /// Notepad++ asks about a buffer whose backup it cannot find (`NppIO.cpp:1229-1254`). Otherwise
+/// untitled documents are saved to the default folder (MAC-QUIT-1, [`crate::quit_saves`]),
 /// the session is collected before anything closes, Tessera's Close All sequence asks Notepad++'s
 /// `Save file "<path>" ?` about each unsaved document of every window and closes every tab
 /// (`fileCloseAll(false, false)`, [`crate::commands::close::close_all_windows`]), Zed's close
@@ -485,6 +486,8 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
                 }
             }
         }
+        // Before the session is collected, so it names the files; what is not saved is asked about.
+        crate::quit_saves::save_untitled(&windows, cx).await;
         let session = mode.remember.then(|| {
             cx.update(|cx| {
                 let mut buffers = [Vec::new(), Vec::new()];
@@ -3406,6 +3409,152 @@ mod tests {
             b"a\n",
             "No leaves the file"
         );
+    }
+
+    /// A new untitled document holding `text`, in the first window.
+    async fn draft(text: &str, cx: &mut TestAppContext) -> Entity<Buffer> {
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
+            .expect("a window");
+        let before = cx.update(|cx| open_buffers(cx));
+        window
+            .update(cx, |multi, window, cx| {
+                multi.workspace().clone().update(cx, |workspace, cx| {
+                    Editor::new_file(workspace, &workspace::NewFile, window, cx)
+                })
+            })
+            .expect("the window");
+        let mut opened = None;
+        wait_until(cx, |cx| {
+            opened = cx.update(|cx| {
+                open_buffers(cx)
+                    .into_iter()
+                    .find(|buffer| !before.contains(buffer))
+            });
+            opened.is_some()
+        });
+        let buffer = opened.expect("a new document");
+        append(&buffer, text, cx);
+        cx.run_until_parked();
+        buffer
+    }
+
+    /// Where quit saves untitled documents, as `main` sets it at launch.
+    fn untitled_folder(folder: PathBuf, cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::quit_saves::DocumentsFolder(folder)));
+    }
+
+    /// MAC-QUIT-1: quit asks nothing about untitled documents with text and saves each as a new
+    /// file in the default folder, made when missing, before the session is collected, so the
+    /// session names the files. A name already there gets the time and its file stays as it was.
+    /// A document with a file of its own is still asked about.
+    #[gpui::test]
+    async fn quit_saves_untitled_documents_in_the_default_folder(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"a\n")], cx).await;
+        let folder = rig.paths[0].with_file_name("made").join("Tessera");
+        untitled_folder(folder.clone(), cx);
+        append(&rig.buffer(0, cx), "x\n", cx);
+        draft("first \u{e9}\n", cx).await;
+        let named = draft("print(1)\n", cx).await;
+        cx.update(|cx| {
+            let documents = crate::documents::global(cx).expect("documents");
+            documents.rename_tab(named.entity_id(), "../script.py");
+        });
+
+        let (quits, asked) = answered(cx.update(quit), &["No"], cx);
+        assert!(quits);
+        assert_eq!(asked, [save_file(&rig.paths[0])], "only the named file");
+        let first = folder.join("new 1.txt");
+        let script = folder.join("script.py");
+        assert_eq!(
+            std::fs::read(&first).expect("saved"),
+            "first \u{e9}\n".as_bytes()
+        );
+        assert_eq!(std::fs::read(&script).expect("saved"), b"print(1)\n");
+        let session: Vec<_> = (rig.session().main_view.files.iter())
+            .map(|entry| PathBuf::from(&entry.file_name))
+            .collect();
+        assert_eq!(session, [rig.paths[0].clone(), first.clone(), script]);
+
+        let same_name = draft("second\n", cx).await;
+        cx.update(|cx| {
+            let documents = crate::documents::global(cx).expect("documents");
+            documents.rename_tab(same_name.entity_id(), "new 1");
+        });
+        let (quits, asked) = answered(cx.update(quit), &[], cx);
+        assert!(quits && asked.is_empty(), "{asked:?}");
+        assert_eq!(
+            std::fs::read(&first).expect("kept"),
+            "first \u{e9}\n".as_bytes()
+        );
+        let dated: Vec<_> = std::fs::read_dir(&folder)
+            .expect("folder")
+            .map(|entry| entry.expect("entry").path())
+            .filter(|path| {
+                let name = path.file_name().expect("a name").to_string_lossy();
+                name.starts_with("new 1@") && name.ends_with(".txt")
+            })
+            .collect();
+        assert_eq!(dated.len(), 1, "{dated:?}");
+        assert_eq!(std::fs::read(&dated[0]).expect("saved"), b"second\n");
+    }
+
+    /// An untitled document quit cannot save, here in a folder that refuses new files, is asked
+    /// about as before, and Cancel keeps the app and the text.
+    #[gpui::test]
+    async fn quit_asks_about_an_untitled_document_it_cannot_save(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"a\n")], cx).await;
+        let locked = rig.paths[0].with_file_name("locked");
+        std::fs::create_dir(&locked).expect("folder");
+        let mode = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&locked, mode(0o500)).expect("locked");
+        untitled_folder(locked.clone(), cx);
+        let buffer = draft("kept\n", cx).await;
+
+        let (quits, asked) = answered(cx.update(quit), &["Cancel"], cx);
+        std::fs::set_permissions(&locked, mode(0o700)).expect("unlocked");
+        assert!(!quits, "Cancel keeps the app");
+        assert_eq!(asked, [save_file(Path::new("new 1"))]);
+        assert!(buffer.read_with(cx, |buffer, _| {
+            buffer.text() == "kept\n" && buffer.has_unsaved_edits() && buffer.file().is_none()
+        }));
+        assert_eq!(std::fs::read_dir(&locked).expect("folder").count(), 0);
+
+        let (quits, asked) = answered(cx.update(quit), &[], cx);
+        assert!(quits && asked.is_empty(), "{asked:?}");
+        assert_eq!(
+            std::fs::read(locked.join("new 1.txt")).expect("saved"),
+            b"kept\n"
+        );
+    }
+
+    /// Preferences › Default Directory's own folder is the default folder while it is chosen, and
+    /// with the setting off quit asks about untitled documents as Notepad++ does.
+    #[gpui::test]
+    async fn quit_saves_untitled_documents_as_the_preferences_say(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"a\n")], cx).await;
+        let chosen = rig.paths[0].with_file_name("chosen");
+        std::fs::create_dir(&chosen).expect("folder");
+        let unused = rig.paths[0].with_file_name("unused");
+        untitled_folder(unused.clone(), cx);
+        let path = chosen.to_string_lossy();
+        prefer("openSaveDir", Some("defaultDirPath"), &path, cx);
+        prefer("openSaveDir", Some("value"), "2", cx);
+        let setting = crate::tessera_defaults::SAVE_UNTITLED_AT_QUIT;
+        cx.update(|cx| setting.set(false, cx));
+        draft("text\n", cx).await;
+        let (quits, asked) = answered(cx.update(quit), &["Cancel"], cx);
+        assert!(!quits);
+        assert_eq!(asked, [save_file(Path::new("new 1"))]);
+
+        cx.update(|cx| setting.set(true, cx));
+        let (quits, asked) = answered(cx.update(quit), &[], cx);
+        assert!(quits && asked.is_empty(), "{asked:?}");
+        assert_eq!(
+            std::fs::read(chosen.join("new 1.txt")).expect("saved"),
+            b"text\n"
+        );
+        assert!(!unused.exists());
     }
 
     /// Yes on a document `fileSave` refuses, here a read-only one, says so in Notepad++'s words

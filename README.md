@@ -56,7 +56,8 @@ The [formal model inventory](docs/formal/README.md) lists the workflows and thei
   and opt-in indent-only `.editorconfig` support. Quick Look previews sessions, Services open
   selected text or files, and Shortcuts exposes 8 sandboxed text-transform intents plus 3
   local-authenticated foreground document intents. `File › Rescued Documents` recovers discarded
-  untitled text.
+  untitled text, and quitting saves untitled documents to `Documents/Tessera` (or the Default
+  Directory you choose) instead of asking.
 - **Local by default:** editing and search stay completely local. Asking `pi` or an ACP agent,
   opening a link, or launching a user command are the only actions that can reach external services.
 

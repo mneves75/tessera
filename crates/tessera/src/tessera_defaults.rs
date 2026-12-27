@@ -27,6 +27,12 @@ pub(crate) const RESCUE_DISCARDED_UNTITLED: BoolSetting = BoolSetting {
     default: true,
 };
 
+pub(crate) const SAVE_UNTITLED_AT_QUIT: BoolSetting = BoolSetting {
+    key: "saveUntitledAtQuit",
+    label: "Save untitled documents at quit (in the Default Directory, else Documents/Tessera)",
+    default: true,
+};
+
 pub(crate) const AUTO_WRAP_LONG_LINES: BoolSetting = BoolSetting {
     key: "autoWrapLongLines",
     label: "Auto-soft-wrap documents with very long lines (> 8,192 bytes)",
@@ -74,6 +80,7 @@ pub(crate) const BOOLEAN_SETTINGS: &[BoolSetting] = &[
     WARN_ON_LOSSY_SAVE,
     CONFIRM_OVERWRITE_CHANGED_FILE,
     RESCUE_DISCARDED_UNTITLED,
+    SAVE_UNTITLED_AT_QUIT,
     AUTO_WRAP_LONG_LINES,
     HONOR_EDITORCONFIG_INDENT,
     SPELL_CHECK_AS_YOU_TYPE,

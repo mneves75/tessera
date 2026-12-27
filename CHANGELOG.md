@@ -2,6 +2,15 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Tessera
+
+- **Quitting saves untitled documents.** Each one with text becomes a file in `Documents/Tessera`, or
+  in the folder chosen in **Preferences › Default Directory**, and reopens from there. Tessera never
+  replaces a file already there, and asks about a document it cannot save. Changed files that have a
+  path are still asked about. **Preferences › Tessera** turns this off.
+
 ## 1.0.0-beta.1 — 2026-12-27
 
 The first public beta of **Tessera** (a macOS editor compatible with Notepad++ v8.9.9), **Agents

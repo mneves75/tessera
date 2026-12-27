@@ -40,6 +40,7 @@ mod plugins;
 mod preferences;
 mod preferences_dialog;
 mod quit_event;
+mod quit_saves;
 mod recent;
 mod rescue;
 mod results;
@@ -156,6 +157,11 @@ fn main() -> anyhow::Result<()> {
         paths::home_dir(),
         command_line.settings_dir.as_deref(),
     );
+    // A run on throwaway data keeps its untitled documents there too (MAC-QUIT-1).
+    let untitled_folder = match std::env::var_os("TESSERA_DATA_DIR") {
+        Some(data) => PathBuf::from(data).join("Documents"),
+        None => paths::home_dir().join("Documents/Tessera"),
+    };
     paths::set_custom_data_dir(&data_dir.to_string_lossy());
     // The data folder holds Tessera's logs and databases and the agents' homes; it is this
     // user's alone even when `TESSERA_DATA_DIR` or the folders above it are permissive.
@@ -212,6 +218,7 @@ fn main() -> anyhow::Result<()> {
         let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
         <dyn ::fs::Fs>::set_global(fs.clone(), cx);
         lifecycle::init(settings_dir.clone(), command_line.no_session, cx);
+        cx.set_global(quit_saves::DocumentsFolder(untitled_folder));
         crate::command_line::init(&command_line, cx);
         lifecycle::start_timer(cx);
 

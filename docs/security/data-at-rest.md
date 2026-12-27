@@ -29,6 +29,11 @@
   seven days, with expiry checked at launch. The Tessera Preferences page controls capture
   and retention. Rescue payloads are outside Notepad++'s session and backup files
   ([MAC-RESCUE-1](../spec/12-macos-integration.md#mac-rescue-1--keep-discarded-untitled-text-for-a-while-m7)).
+- **Untitled documents saved at quit**, in the folder Preferences › Default Directory names, else
+  `~/Documents/Tessera`: ordinary files, as Save As makes them, kept until the user deletes them.
+  macOS syncs `~/Documents` to iCloud when the user turned that on. The Tessera Preferences page
+  turns this off
+  ([MAC-QUIT-1](../spec/12-macos-integration.md#mac-quit-1--save-untitled-documents-at-quit)).
 - **Backup on save** (Preferences > Backup, Simple or Verbose), as `<name>.bak` beside the file,
   in `nppBackup` under the file's folder, or in the folder the preference names. The copy takes
   the source's ACL, mode and group, never the umask's; a missing folder is made owner-only

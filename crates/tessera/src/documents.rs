@@ -1592,6 +1592,28 @@ impl Documents {
         ticket.base.clone()
     }
 
+    /// Approves a Save As of `buffer` to `path` that no panel chose (MAC-QUIT-1): only where there
+    /// is no file, so the write creates one and never replaces any. False when something is there
+    /// or it cannot be looked up. Call it in the turn that starts the save.
+    pub(crate) fn approve_new(&self, buffer: EntityId, path: &Path) -> bool {
+        let destination = Approved::at(path);
+        let free = matches!(
+            destination,
+            Approved::Entry(FileBinding::Absent { .. }) | Approved::Unmade(_)
+        );
+        if free {
+            let approved = ApprovedSaveAs {
+                path: path.to_path_buf(),
+                destination,
+                revision: None,
+                allow_loss: false,
+                pending: None,
+            };
+            self.lock().approved.insert(buffer, approved);
+        }
+        free
+    }
+
     /// Model the panel's approval in tests that start a write directly.
     #[cfg(test)]
     pub(crate) fn approve(&self, buffer: EntityId, path: &Path) {
