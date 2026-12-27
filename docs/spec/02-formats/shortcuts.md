@@ -244,6 +244,11 @@ read and the settings door's atomic replace is lost (residual, same-user).
   allowed again only after a validation that reads it.
 - Tessera stores the new HMAC in `config.xml` right after its own write or a validation and
   writes `config.xml` then, where Notepad++ writes it at exit; a trust check waits for that store.
+- **A file that could not be signed is reported** after a write or Validate, in a dialog that names the
+  cause (deviation: Notepad++'s key, the `MachineGuid`, is never refused). When the Keychain refuses
+  the key, no HMAC is stored and nothing becomes trusted; a file Tessera wrote is kept. When
+  `config.xml` cannot be written, the file is trusted until Tessera quits. Success is silent, as in
+  Notepad++ (`a_file_that_could_not_be_signed_is_reported`).
 - **A write never signs content Tessera did not write.** Notepad++ re-hashes after any write
   (5092-5103), so a Shortcut Mapper change to a file another program edited would make that edit
   trusted. Tessera checks trust before every write (Shortcut Mapper, Save Current Recorded Macro,

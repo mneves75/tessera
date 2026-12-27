@@ -1281,6 +1281,7 @@ mod tests {
 
         super::super::edit::tests::send("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", &workspace, cx);
         assert_eq!(trust(cx), Trust::Trusted);
+        assert!(!cx.has_pending_prompt(), "silent on success");
         let stored = cx.update(|_, cx| {
             cx.global::<crate::preferences::Preferences>()
                 .config
@@ -1308,6 +1309,53 @@ mod tests {
         cx.simulate_prompt_answer("OK");
         assert_eq!(trust(cx), Trust::Tampered);
         assert!(host.spawned.borrow().is_empty() && host.opened.borrow().is_empty());
+    }
+
+    /// SHORT-TRUST-1: a file Tessera could not sign is reported, by a write and by Validate, and a
+    /// refused key trusts nothing. Notepad++'s key, the `MachineGuid`, is never refused.
+    #[gpui::test]
+    async fn a_file_that_could_not_be_signed_is_reported(cx: &mut TestAppContext) {
+        use crate::user_shortcuts::Trust;
+        let (window, workspace, _) = super::super::edit::tests::editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| crate::user_shortcuts::refuse_key(cx));
+        let folder = cx.update(|_, cx| cx.global::<crate::themes::Themes>().folder.clone());
+        let reported = |why: &str, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let (_, detail) = cx.pending_prompt().expect("a report");
+            assert!(detail.contains(why), "{detail}");
+            cx.simulate_prompt_answer("OK");
+            assert!(!cx.has_pending_prompt(), "one report");
+        };
+
+        // The shipped file is trusted without a key, so the first write gets as far as signing.
+        workspace.update_in(cx, |_, window, cx| {
+            crate::user_shortcuts::change(
+                |shortcuts| shortcuts.macros.clear(),
+                |_, _, _| {},
+                window,
+                cx,
+            )
+        });
+        reported("access refused", cx);
+        assert_ne!(
+            std::fs::read_to_string(folder.join("shortcuts.xml")).expect("kept"),
+            npp_core::formats::shortcuts::SHIPPED_FILE
+        );
+        assert_eq!(trust(cx), Trust::Missing);
+
+        super::super::edit::tests::send("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", &workspace, cx);
+        reported("access refused", cx);
+        assert_eq!(trust(cx), Trust::Missing);
+
+        // Signed, but config.xml cannot keep it: trusted until Tessera quits.
+        let config = folder.join("config.xml");
+        std::fs::remove_file(&config).ok();
+        std::fs::create_dir(&config).expect("a folder in its place");
+        cx.update(|_, cx| crate::user_shortcuts::set_key(&[4u8; 32], cx));
+        super::super::edit::tests::send("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", &workspace, cx);
+        reported("config.xml", cx);
+        assert_eq!(trust(cx), Trust::Trusted);
     }
 
     /// Run › Run... (`RunDlg.cpp:394-457`): typing and Save... run nothing; Save... appends the

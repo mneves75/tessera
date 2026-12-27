@@ -49,8 +49,8 @@ settings folders (`-settingsDir`) have two keys. The HMAC itself is computed as 
 it (HMAC-SHA256, lowercase hex, `hmac` and `sha2` crates) and stored where Notepad++ stores it,
 `config.xml` `shortcutsXmlHMAC`, so `config.xml` keeps its layout. Reading the key never prompts at
 launch: it is read on the first macro or Run command. A missing or unreadable key counts as an
-untrusted file (the user validates again), never as trusted. The store is a `KeyStore` trait so
-tests never touch the login Keychain.
+untrusted file (the user validates again), never as trusted, and a write or Validate that could not
+sign says so. Tests never touch the login Keychain: GPUI's test platform stores nothing.
 
 ## Alternatives rejected
 

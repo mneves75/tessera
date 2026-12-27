@@ -5400,7 +5400,7 @@
       "checks": [
         {
           "kind": "alive",
-          "why": "silent on success (NppCommands.cpp:2958-2971); it signs with a Keychain key, which a sweep started over ssh cannot use"
+          "why": "silent on success (NppCommands.cpp:2958-2971); it signs with a Keychain key, which a sweep started over ssh is refused, and then a dialog says so"
         }
       ]
     },
