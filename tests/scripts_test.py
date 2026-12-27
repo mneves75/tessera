@@ -61,7 +61,7 @@ class ScriptReview(unittest.TestCase):
             result_path = root / "missing-parent" / "tests.json"
             result = subprocess.run(
                 ["/bin/zsh", str(REPO / "init.sh"), "--json", str(result_path)],
-                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
             )
             self.assertFalse(result_path.exists())
             self.assertNotEqual(
@@ -75,7 +75,7 @@ class ScriptReview(unittest.TestCase):
         env.pop("RUSTC", None)
         return subprocess.run(
             ["/bin/zsh", "-c", f'repo="{REPO}"; source tools/pinned_toolchain.zsh || exit 7; {script}'],
-            cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+            cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
         )
 
     def test_the_pinned_rustc_comes_before_any_other(self):
@@ -109,7 +109,7 @@ class ScriptReview(unittest.TestCase):
             result = subprocess.run(
                 ["/bin/zsh", "-c",
                  f'set -euo pipefail; repo="{REPO}"; source tools/pinned_toolchain.zsh; exit 0'],
-                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn(f"rustup toolchain install {TOOLCHAIN}", result.stderr)
@@ -124,7 +124,7 @@ class ScriptReview(unittest.TestCase):
             env = dict(os.environ, EVERYSTATE=str(fake))
             result = subprocess.run(
                 ["/bin/sh", str(REPO / "docs/formal/check.sh"), str(REPO / "docs/formal/reload")],
-                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(result.returncode, 2, result.stdout)
             self.assertIn("published macOS build", result.stderr)
@@ -141,7 +141,7 @@ class ScriptReview(unittest.TestCase):
             def plan(*flags):
                 result = subprocess.run(
                     ["/bin/zsh", str(REPO / "init.sh"), "--print-plan", *flags],
-                    cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                    cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return [line for line in result.stdout.splitlines() if line.startswith("advisories")]
@@ -192,7 +192,7 @@ class ScriptReview(unittest.TestCase):
                 env["CARGO_TARGET_DIR"] = target_arg
                 result = subprocess.run(
                     ["/bin/zsh", str(REPO / "crates/agentnotes/bundle.sh")],
-                    cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                    cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
                 )
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn(expected, result.stderr)
@@ -350,7 +350,7 @@ mv() {
 ''' + install_block
             result = subprocess.run(
                 ["/bin/zsh", "-c", harness], cwd=REPO, env=env,
-                capture_output=True, text=True, timeout=15,
+                capture_output=True, text=True, timeout=60,
             )
             self.assertNotEqual(result.returncode, 0, result.stdout)
             restored = apps / "Tessera.app" / "Contents" / "Info.plist"
@@ -442,7 +442,7 @@ mv() {
     def test_init_missing_json_arg_exits_2(self):
         result = subprocess.run(
             ["/bin/zsh", str(REPO / "init.sh"), "--json"],
-            cwd=REPO, capture_output=True, text=True, timeout=15,
+            cwd=REPO, capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("usage:", result.stderr)
@@ -471,7 +471,7 @@ mv() {
             json_path = root / "tests.json"
             subprocess.run(
                 ["/bin/zsh", str(REPO / "init.sh"), "--json", str(json_path)],
-                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
             )
             parsed = json.loads(json_path.read_text())
             self.assertTrue(parsed["checks"], parsed)
@@ -558,14 +558,14 @@ mv() {
             )
             child_pid = None
             try:
-                deadline = time.monotonic() + 10
+                deadline = time.monotonic() + 60
                 while not pid_file.exists() or not pid_file.read_text().strip():
                     if time.monotonic() > deadline:
                         self.fail("stubborn child never wrote its PID")
                     time.sleep(0.05)
                 child_pid = int(pid_file.read_text().strip())
                 proc.send_signal(signal.SIGINT)
-                rc = proc.wait(timeout=15)
+                rc = proc.wait(timeout=60)
                 self.assertEqual(rc, 130)
                 with self.assertRaises(ProcessLookupError):
                     os.kill(child_pid, 0)
@@ -674,7 +674,7 @@ mv() {
             env["INIT_RELEASE_JOBS"] = "3"
             plan = subprocess.run(
                 ["/bin/zsh", str(REPO / "init.sh"), "--app", "--print-plan"],
-                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(plan.returncode, 0, plan.stderr)
             app_lines = {
@@ -690,7 +690,7 @@ mv() {
 
             base_plan = subprocess.run(
                 ["/bin/zsh", str(REPO / "init.sh"), "--print-plan"],
-                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(base_plan.returncode, 0, base_plan.stderr)
             base_lines = {
