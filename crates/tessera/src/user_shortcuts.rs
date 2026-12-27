@@ -48,13 +48,16 @@ struct KeyRead(Option<Shared<Task<KeyResult>>>);
 
 impl Global for KeyRead {}
 
-/// A signing in progress, then why the file is not signed, in words for the user.
-type Signed = Shared<Task<Result<(), String>>>;
+/// A signing, which ends with why the file is not signed, in words for the user.
+type SigningTask = Shared<Task<Result<(), String>>>;
 
-/// The HMAC of Tessera's last write or validation, while it is being stored; a trust check waits
-/// for it, so a macro saved a moment ago is not reported as edited by hand.
+/// Tessera's last write or validation, while its HMAC is being stored; a trust check waits for it,
+/// so a macro saved a moment ago is not reported as edited by hand. `turn` counts the signings.
 #[derive(Default)]
-struct Signing(Option<Signed>);
+struct Signing {
+    turn: usize,
+    task: Option<SigningTask>,
+}
 
 impl Global for Signing {}
 
@@ -140,10 +143,10 @@ pub(crate) fn change(
                 return;
             }
             match write(cx, edit) {
-                Ok(signed) => {
+                Ok(signing) => {
                     then(workspace, window, cx);
-                    if let Some(signed) = signed {
-                        report_unsigned(signed, window, cx).detach_and_log_err(cx);
+                    if let Some(signing) = signing {
+                        report_unsigned(signing, window, cx).detach_and_log_err(cx);
                     }
                 }
                 Err(error) => {
@@ -159,7 +162,7 @@ pub(crate) fn change(
 /// Changes the model with `edit` and writes the file when it differs from what was read
 /// (SHORT-WRITE-1), then rebinds the keys, rebuilds the menus and stores the new HMAC. The error
 /// names why nothing was written. Only [`change`] calls it, after the trust check.
-fn write(cx: &mut App, edit: impl FnOnce(&mut Shortcuts)) -> Result<Option<Signed>, String> {
+fn write(cx: &mut App, edit: impl FnOnce(&mut Shortcuts)) -> Result<Option<SigningTask>, String> {
     let path = path(cx).unwrap_or_else(|| PathBuf::from(SHORTCUTS));
     if !cx.try_global::<Door>().is_some_and(|door| door.writable) {
         return Err(format!(
@@ -211,51 +214,82 @@ fn unchanged_on_disk(cx: &App) -> bool {
 
 /// Stores the HMAC of `bytes` in `config.xml`, as Notepad++ does after its own write
 /// (`Parameters.cpp:5092-5103`) and on Validate (`NppCommands.cpp:2958-2971`).
-fn sign(bytes: Vec<u8>, cx: &mut App) -> Signed {
+fn sign(bytes: Vec<u8>, cx: &mut App) -> SigningTask {
     let key = key(cx);
-    let signed = cx
+    let turn = cx.default_global::<Signing>().turn + 1;
+    let task = cx
         .spawn(async move |cx| {
-            let key = key.await.map_err(|error| {
-                log::error!("shortcuts.xml: the key could not be read: {error:#}");
-                format!(
-                    "The Keychain did not give Tessera its signing key ({error:#}). Macros and Run commands in shortcuts.xml stay blocked. Allow the access, then choose Run › Validate shortcuts.xml."
-                )
-            })?;
-            let mac = format::hmac(&key, &bytes);
-            let stored = cx.update(|cx| {
-                if !cx.has_global::<Preferences>() {
-                    return false;
+            let key = key.await;
+            cx.update(|cx| {
+                // A later write or validation signs the bytes that replaced these.
+                if cx.global::<Signing>().turn != turn {
+                    return Ok(());
                 }
-                cx.global_mut::<Preferences>()
-                    .change(HMAC_ENTRY, Some("value"), &mac);
-                let stored = crate::preferences::try_save(cx);
-                let action = if stored { c"sign" } else { c"sign-memory-only" };
-                crate::plugins::audit::record_shortcut_trust(action, bytes.len());
-                stored
-            });
-            if stored {
-                Ok(())
-            } else {
-                Err("The signature could not be written to config.xml, so it is lost when Tessera quits. Macros and Run commands in shortcuts.xml are then blocked until you choose Run › Validate shortcuts.xml again.".to_string())
-            }
+                let signed = store_hmac(key, &bytes, cx);
+                // The shipped file runs without a signature ([`trusted_now`]).
+                if bytes == SHIPPED_FILE.as_bytes() {
+                    return Ok(());
+                }
+                signed
+            })
         })
         .shared();
-    cx.set_global(Signing(Some(signed.clone())));
-    signed
+    cx.set_global(Signing {
+        turn,
+        task: Some(task.clone()),
+    });
+    task
 }
 
-/// Waits for the signing and says why the file is not signed. Success is silent, as Notepad++'s.
+/// Puts the HMAC of `bytes` under `key` in `config.xml`, or says why it is not there.
+fn store_hmac(key: anyhow::Result<Vec<u8>>, bytes: &[u8], cx: &mut App) -> Result<(), String> {
+    let key = key.map_err(|error| {
+        log::error!("shortcuts.xml: the key could not be read: {error:#}");
+        format!(
+            "The Keychain did not give Tessera the key that signs shortcuts.xml ({error:#}). Macros and Run commands may not run until the file is signed. Allow the access, then choose Run › Validate shortcuts.xml."
+        )
+    })?;
+    let stored = cx.has_global::<Preferences>() && {
+        cx.global_mut::<Preferences>().record(
+            HMAC_ENTRY,
+            Some("value"),
+            &format::hmac(&key, bytes),
+        );
+        crate::preferences::try_save(cx)
+    };
+    let action = if stored { c"sign" } else { c"sign-memory-only" };
+    crate::plugins::audit::record_shortcut_trust(action, bytes.len());
+    if stored {
+        Ok(())
+    } else {
+        Err("The signature of shortcuts.xml could not be written to config.xml. If it still cannot be when Tessera quits, macros and Run commands will not run after the next start until you choose Run › Validate shortcuts.xml.".to_string())
+    }
+}
+
+/// Waits for the signing and says why the file is not signed, in this window or, once it has
+/// closed, in another. Success is silent, as Notepad++'s.
 fn report_unsigned(
-    signed: Signed,
+    signing: SigningTask,
     window: &mut Window,
-    cx: &mut Context<Workspace>,
+    cx: &mut App,
 ) -> crate::commands::Done {
-    cx.spawn_in(window, async move |_, cx| {
-        if let Err(why) = signed.await {
-            let title = "“shortcuts.xml” could not be signed";
-            let answer = cx.prompt(PromptLevel::Warning, title, Some(&why), &["OK"]);
-            cx.background_executor().spawn(answer).detach();
-        }
+    let own = window.window_handle();
+    cx.spawn(async move |cx| {
+        let Err(why) = signing.await else {
+            return Ok(());
+        };
+        cx.update(|cx| {
+            for handle in std::iter::once(own).chain(cx.windows()) {
+                let title = "“shortcuts.xml” could not be signed";
+                let answer = handle.update(cx, |_, window, cx| {
+                    window.prompt(PromptLevel::Warning, title, Some(&why), &["OK"], cx)
+                });
+                if let Ok(answer) = answer {
+                    cx.background_executor().spawn(answer).detach();
+                    break;
+                }
+            }
+        });
         Ok(())
     })
 }
@@ -368,7 +402,7 @@ pub enum Trust {
 /// key when the file Tessera parsed needs one (the Keychain; not for the shipped file, nor when
 /// `config.xml` holds no HMAC). [`trusted_now`] decides afterwards, from the file read then.
 async fn prepare(cx: &AsyncApp) -> Option<anyhow::Result<Vec<u8>>> {
-    let pending = cx.update(|cx| cx.try_global::<Signing>().and_then(|s| s.0.clone()));
+    let pending = cx.update(|cx| cx.try_global::<Signing>().and_then(|s| s.task.clone()));
     if let Some(pending) = pending {
         pending.await.ok(); // reported where the signing began
     }
@@ -562,8 +596,8 @@ pub(crate) fn validate(window: &mut Window, cx: &mut Context<Workspace>) -> crat
             cx.set_global(UserShortcuts(file));
             cx.set_global(Door { writable: true });
             reload(cx);
-            let signed = sign(bytes, cx);
-            report_unsigned(signed, window, cx)
+            let signing = sign(bytes, cx);
+            report_unsigned(signing, window, cx)
         }
     }
 }

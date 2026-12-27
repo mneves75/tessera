@@ -812,6 +812,23 @@ class SweepMenu(unittest.TestCase):
                 self.assertEqual((failed["result"], failed["shot"]), ("fail", None))
                 self.assertIn("no main window", failed["evidence"])
 
+    def test_a_panel_is_cancelled_in_any_language(self):
+        clicked = []
+
+        def driver(tool, args):
+            if tool == "click":
+                clicked.append(args["element_token"])
+                return 0, {}
+            return 0, {"elements": [
+                {"role": "AXButton", "label": "Abrir", "automation_id": "OKButton", "element_token": "open"},
+                {"role": "AXButton", "label": "Cancelar", "automation_id": "CancelButton", "element_token": "cancel"},
+            ]}
+
+        self.sweep.cua = driver
+        self.app.main_window = lambda: None
+        self.assertTrue(self.app.click_button(7, self.sweep.SYSTEM_CANCEL[0]))
+        self.assertEqual(clicked, ["cancel"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

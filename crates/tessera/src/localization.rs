@@ -603,6 +603,11 @@ const PROMPTS: &[(&str, &str, Source)] = {
         ),
         (
             "user_shortcuts.rs",
+            "shortcuts.xml: not signed",
+            Own("Notepad++'s key, the MachineGuid, is never refused"),
+        ),
+        (
+            "user_shortcuts.rs",
             "Validate shortcuts.xml: unreadable",
             Own(
                 "Notepad++ validates the file it has loaded and has no failure to report; Tessera rereads it",

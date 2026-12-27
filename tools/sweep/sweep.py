@@ -119,9 +119,9 @@ def menu_labels(items: str) -> list[str]:
     return [re.sub(r"\\(.)", r"\1", m) for m in re.findall(r'"((?:[^"\\]|\\.)*)"', items)]
 
 
-def toggle_field(toggles: dict[str, dict | None], check: dict):
+def toggle_field(control: dict | None, check: dict):
     """What a toggle check compares, or None while the control or its value is not there."""
-    return (toggles.get(check["label"]) or {}).get(check.get("field", "value"))
+    return (control or {}).get(check.get("field", "value"))
 
 
 def item_disabled(live_path: list[str], message: str) -> bool:
@@ -770,15 +770,14 @@ class Sweep:
         if kind == "toggle":
             label = c["label"]
             end = time.time() + 3
-            got = None
+            was, got = before["toggles"].get(label), None
             while time.time() < end:
                 got = app.toggles().get(label)
-                b = before["toggles"].get(label)
-                old, new = toggle_field(before["toggles"], c), toggle_field({label: got}, c)
+                old, new = toggle_field(was, c), toggle_field(got, c)
                 if old is not None and new is not None and old != new:
-                    return "pass", f"{label}: {b} -> {got}"
+                    return "pass", f"{label}: {was} -> {got}"
                 time.sleep(0.3)
-            return "fail", f"{label}: {before['toggles'].get(label)} -> {got}"
+            return "fail", f"{label}: {was} -> {got}"
         if kind == "enabled":
             got = app.toggles()
             bad = {k: (got.get(k) or {}).get("enabled") for k, v in c["states"].items()
@@ -1032,7 +1031,7 @@ class Sweep:
             wanted = [c for c in checks if c["kind"] == "toggle"]
             before["toggles"] = app.toggles()
             end = time.time() + 5
-            while any(toggle_field(before["toggles"], c) is None for c in wanted) and time.time() < end:
+            while any(toggle_field(before["toggles"].get(c["label"]), c) is None for c in wanted) and time.time() < end:
                 time.sleep(0.3)  # the accessibility tree can still be incomplete
                 before["toggles"] = app.toggles()
         if kinds & {"pixels", "dialog"} and not ctx.baseline_shot:

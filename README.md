@@ -15,8 +15,8 @@ as Notepad++ does.
 
 Beta 13 says so when it cannot sign `shortcuts.xml`, instead of leaving macros and Run commands
 blocked without a reason. Beta 12 moved to Zed 1.33 and current dependencies.
-[Its measurements](docs/specs/perf-hillclimb/beta-12.md), with typing lag and a sweep of every menu
-command, and those of earlier betas are in [docs/specs/perf-hillclimb](docs/specs/perf-hillclimb).
+[Its measurements](docs/specs/perf-hillclimb/beta-12.md), with typing lag and a sweep of the 480
+menu commands, and those of earlier betas are in [docs/specs/perf-hillclimb](docs/specs/perf-hillclimb).
 The [formal model inventory](docs/formal/README.md) lists the workflows and their assumptions.
 
 ## What Tessera does (`1.0.0-beta.13`)

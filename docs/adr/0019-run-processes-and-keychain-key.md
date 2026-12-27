@@ -44,11 +44,11 @@ builder; no test starts Terminal or any other program.
 
 **Keychain key.** Tessera's HMAC key is 32 random bytes from the system's secure generator, created
 on first use and stored as one generic Keychain item through GPUI's credential API
-(`cx.write_credentials`, `gpui/src/app.rs:1907`), named for Tessera and its settings folder, so two
+(`cx.write_credentials`, `gpui/src/app.rs:2168`), named for Tessera and its settings folder, so two
 settings folders (`-settingsDir`) have two keys. The HMAC itself is computed as Notepad++ computes
 it (HMAC-SHA256, lowercase hex, `hmac` and `sha2` crates) and stored where Notepad++ stores it,
 `config.xml` `shortcutsXmlHMAC`, so `config.xml` keeps its layout. Reading the key never prompts at
-launch: it is read on the first macro or Run command. A missing or unreadable key counts as an
+launch: it is read on the first saved macro, Run command, write or Validate. A missing or unreadable key counts as an
 untrusted file (the user validates again), never as trusted, and a write or Validate that could not
 sign says so. Tests never touch the login Keychain: GPUI's test platform stores nothing.
 
