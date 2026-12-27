@@ -1281,6 +1281,7 @@ mod tests {
 
         super::super::edit::tests::send("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", &workspace, cx);
         assert_eq!(trust(cx), Trust::Trusted);
+        assert!(!cx.has_pending_prompt(), "silent on success");
         let stored = cx.update(|_, cx| {
             cx.global::<crate::preferences::Preferences>()
                 .config
@@ -1308,6 +1309,140 @@ mod tests {
         cx.simulate_prompt_answer("OK");
         assert_eq!(trust(cx), Trust::Tampered);
         assert!(host.spawned.borrow().is_empty() && host.opened.borrow().is_empty());
+    }
+
+    /// SHORT-TRUST-1: a file Tessera could not sign is reported, by a write and by Validate, and a
+    /// refused key trusts nothing. Notepad++'s key, the `MachineGuid`, is never refused.
+    #[gpui::test]
+    async fn a_file_that_could_not_be_signed_is_reported(cx: &mut TestAppContext) {
+        use crate::user_shortcuts::Trust;
+        use gpui::AppContext as _;
+        let (window, workspace, _) = super::super::edit::tests::editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| crate::user_shortcuts::refuse_key(cx));
+        let folder = cx.update(|_, cx| cx.global::<crate::themes::Themes>().folder.clone());
+        let reported = |why: &str, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let (_, detail) = cx.pending_prompt().expect("a report");
+            assert!(detail.contains(why), "{detail}");
+            cx.simulate_prompt_answer("OK");
+            cx.run_until_parked();
+            assert!(!cx.has_pending_prompt(), "one report");
+        };
+        let config = folder.join("config.xml");
+        let unsigned = || {
+            let kept = std::fs::read_to_string(&config).unwrap_or_default();
+            assert!(!kept.contains("shortcutsXmlHMAC"), "{kept}");
+        };
+        let validate = |cx: &mut VisualTestContext| {
+            super::super::edit::tests::send("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", &workspace, cx)
+        };
+
+        // The shipped file runs without a signature, so there is nothing to report.
+        validate(cx);
+        assert!(!cx.has_pending_prompt(), "nothing is blocked");
+        assert_eq!(trust(cx), Trust::Trusted);
+
+        // For the same reason the first write gets as far as signing.
+        workspace.update_in(cx, |_, window, cx| {
+            crate::user_shortcuts::change(
+                |shortcuts| shortcuts.macros.clear(),
+                |_, _, _| {},
+                window,
+                cx,
+            )
+        });
+        reported("access refused", cx);
+        let kept = std::fs::read_to_string(folder.join("shortcuts.xml")).expect("kept");
+        assert!(
+            kept.contains("<Macros") && !kept.contains("<Macro "),
+            "{kept}"
+        );
+        assert_eq!(trust(cx), Trust::Missing);
+        unsigned();
+
+        validate(cx);
+        reported("access refused", cx);
+        assert_eq!(trust(cx), Trust::Missing);
+        unsigned();
+
+        // Its window closes while the Keychain decides: another editor window says it, and a
+        // window of any other kind does not.
+        cx.add_empty_window();
+        let (project, app_state) = workspace.read_with(cx, |workspace, _| {
+            (workspace.project().clone(), workspace.app_state().clone())
+        });
+        let second = cx.add_window(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(None, project, app_state, window, cx));
+            workspace::MultiWorkspace::new(workspace, window, cx)
+        });
+        for (window, reports) in [(window, true), (second, false)] {
+            window
+                .update(cx, |multi, window, cx| {
+                    multi.workspace().clone().update(cx, |_, cx| {
+                        crate::user_shortcuts::validate(window, cx).detach_and_log_err(cx)
+                    });
+                    window.remove_window();
+                })
+                .expect("open");
+            if reports {
+                reported("access refused", cx);
+            }
+        }
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "no editor window is left");
+    }
+
+    /// CFG-DEV-3: signing is no change by the user, so a `config.xml` Tessera could not read is
+    /// kept, and the signature it could not take is reported.
+    #[gpui::test]
+    async fn signing_keeps_an_unreadable_config(cx: &mut TestAppContext) {
+        let (window, workspace, _) = super::super::edit::tests::editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let folder = cx.update(|_, cx| cx.global::<crate::themes::Themes>().folder.clone());
+        let broken = "<NotepadPlus><GUIConfigs>";
+        std::fs::write(folder.join("config.xml"), broken).expect("write");
+        std::fs::write(folder.join("shortcuts.xml"), with_command("/usr/bin/true")).expect("write");
+        cx.update(|_, cx| {
+            crate::preferences::init(cx);
+            crate::user_shortcuts::set_key(&[4u8; 32], cx);
+        });
+        super::super::edit::tests::send("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", &workspace, cx);
+        let (_, detail) = cx.pending_prompt().expect("a report");
+        assert!(detail.contains("config.xml"), "{detail}");
+        cx.simulate_prompt_answer("OK");
+        assert_eq!(trust(cx), crate::user_shortcuts::Trust::Trusted);
+        assert_eq!(
+            std::fs::read_to_string(folder.join("config.xml")).expect("config.xml"),
+            broken
+        );
+    }
+
+    /// SHORT-TRUST-1: a signing that ends after a later one began does not replace its signature.
+    #[gpui::test]
+    async fn the_last_signing_counts(cx: &mut TestAppContext) {
+        let (window, workspace, _) = super::super::edit::tests::editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| crate::user_shortcuts::set_key(&[4u8; 32], cx));
+        let file = cx.update(|_, cx| {
+            cx.global::<crate::themes::Themes>()
+                .folder
+                .join("shortcuts.xml")
+        });
+        let mut validate = |command: &str| {
+            let (open, gate) = futures::channel::oneshot::channel();
+            std::fs::write(&file, with_command(command)).expect("write");
+            cx.update(|_, cx| crate::user_shortcuts::gate_key(gate, cx));
+            super::super::edit::tests::send("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", &workspace, cx);
+            open
+        };
+        let first = validate("/usr/bin/true");
+        let second = validate("/usr/bin/false");
+        for open in [second, first] {
+            open.send(()).ok();
+            cx.run_until_parked();
+        }
+        assert_eq!(trust(cx), crate::user_shortcuts::Trust::Trusted);
     }
 
     /// Run › Run... (`RunDlg.cpp:394-457`): typing and Save... run nothing; Save... appends the

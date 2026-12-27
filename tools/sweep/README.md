@@ -9,7 +9,7 @@ Notepad++ v8.9.9 semantics.
 
 ## Requirements
 
-- macOS with `cua-driver` on `PATH`, granted Accessibility and Screen Recording.
+- macOS with `cua-driver` on `PATH` (last checked with 0.78.0), granted Accessibility and Screen Recording.
 - The bundle's `Contents/MacOS/tessera-cli`. The harness uses it to open fixtures, read buffer
   text, move the caret and run setup commands. It reaches the instance through
   `TESSERA_DATA_DIR`.
@@ -29,7 +29,8 @@ python3 -I tools/sweep/sweep.py run --app <Tessera.app> \
 - `--menu Edit` limits the run to rows whose menu starts with `Edit`.
 - `--root` defaults to `~/Library/Developer/Tessera/sweep`.
 
-A full run takes about two hours, because most commands start a fresh instance.
+A full run takes between half an hour (an idle M4 Mac mini) and two hours, because most commands start a
+fresh instance.
 
 ## Output
 
@@ -132,7 +133,8 @@ performed, and the sweep checks that both are disabled.
 - **System Open and Save panels.** These panels are drawn out of process. A Save panel first
   shows an untitled placeholder window and then its titled `Save` window, so the dialog check
   waits 1.5 s and photographs the tallest new window.
-  - Escape sent to the panel's window does not close it. The harness presses Cancel instead.
+  - Escape sent to the panel's window does not close it. The harness presses Cancel instead,
+    found by its identifier because its label follows the system language.
   - Walking the panel's accessibility tree takes about 3 s, longer than cua-driver's 1 s default.
     Button lookups therefore pass `query`, `max_elements` 5000 and `timeout_ms` 15000.
   - The Open panel stays untitled, and its screenshot is the main window's.
@@ -140,6 +142,8 @@ performed, and the sweep checks that both are disabled.
   - The harness never captures the whole display, because that would record other apps.
 - **cua-driver tokens.** Element tokens are valid only inside a named cua-driver `session`, so
   `get_window_state` and `click` share the `tessera-sweep` session.
+- **Closed menus are not listed.** `get_window_state` returns only the menu bar's titles, so each menu
+  level is read from the refusal `invoke_menu` gives for an item that is not there.
 - **First-start timing.** Right after the first launch, a menu command sometimes has no effect.
   The retry covers this, and the run lists every retried id.
 - **Not driven.** Tessera-only power tools under `Tools › Tessera` are not in the Notepad++

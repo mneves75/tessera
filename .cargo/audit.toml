@@ -1,10 +1,11 @@
 # cargo audit's configuration, read from the repository root (tools/check-advisories.sh).
 # Each id here has a row and a verdict in docs/security/dependency-advisories.md; a new advisory
-# gets its row there before its id goes here. Only "not built", "not reachable" and "out of
-# scope" verdicts are ignored.
+# gets its row there before its id goes here. Only "not built", "not reachable", "out of scope"
+# and "low impact" verdicts are ignored.
 
 [advisories]
 ignore = [
     "RUSTSEC-2026-0459",  # out of scope (O1): libsqlite3-sys, Zed's own database
     "RUSTSEC-2026-0253",  # not reachable: lru, keys cannot panic on drop
+    "RUSTSEC-2026-0724",  # low impact: zbus 5.19.0, Agents Notes on Linux; the 6.x copy is fixed
 ]

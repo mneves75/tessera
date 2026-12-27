@@ -90,6 +90,12 @@ impl Preferences {
         known
     }
 
+    /// A value Tessera keeps for itself. It is no change by the user, so a file Tessera could not
+    /// read stays as it is (CFG-DEV-3).
+    pub(crate) fn record(&mut self, entry: &str, attr: Option<&str>, raw: &str) {
+        self.config.set(entry, attr, raw);
+    }
+
     /// The style engine reads the live overrides. Ordinary preference saves retain the values
     /// from before this preview until the Style Configurator's Save & Close commits them.
     pub(crate) fn preview_style_override(&mut self, attr: &'static str, raw: &str) -> bool {

@@ -5399,7 +5399,8 @@
     "IDM_EXECUTE_VALIDATE_SHORTCUTSXML": {
       "checks": [
         {
-          "kind": "dialog"
+          "kind": "alive",
+          "why": "silent on success (NppCommands.cpp:2958-2971); the sweep's shortcuts.xml is the shipped one, which needs no signature, so a refused Keychain key opens no dialog"
         }
       ]
     },

@@ -2,6 +2,32 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.0.0-beta.13 — 2026-12-27
+
+### Fixed
+
+- **Validate shortcuts.xml** now says why when it cannot validate the file. If macOS refused access to
+  the Keychain, it did nothing and only wrote to the log, and macros and Run commands stayed blocked.
+  Saving a macro, a shortcut or a Run command reports it too, as does a `config.xml` that cannot be
+  written, which could block them again at the next start.
+- Signing `shortcuts.xml` no longer replaces a `config.xml` that Tessera could not read.
+
+### Security
+
+- **Agents Notes for Linux:** `zbus` moves to 6.9.0, which fixes RUSTSEC-2026-0724, a message that cuts a
+  program off from D-Bus. GPUI also uses the 5.x series, which has no fix. There the worst case is a frame
+  rate that ignores the power mode; no note is affected
+  ([verdict](docs/security/dependency-advisories.md)).
+
+### Development
+
+- The menu sweep works with the current `cua-driver`, and no longer needs a Mac in English. It went
+  through beta 12's 480 commands: 453 behaved as they should, 23 are left out on purpose, 4 show no
+  result it can see and none failed ([results](docs/specs/perf-hillclimb/beta-12.md)). Typing and
+  scrolling lag are measured there too.
+- `./init.sh` ends when nobody reads its output any more, instead of hanging.
+- A `fast-release` Cargo profile makes repeated local builds quicker. Releases do not use it.
+
 ## 1.0.0-beta.12 — 2026-12-22
 
 ### Fixed

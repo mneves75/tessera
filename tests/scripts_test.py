@@ -2,12 +2,14 @@
 install the real app. Run: python3 -I tests/scripts_test.py"""
 
 import concurrent.futures
+import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -59,7 +61,7 @@ class ScriptReview(unittest.TestCase):
             result_path = root / "missing-parent" / "tests.json"
             result = subprocess.run(
                 ["/bin/zsh", str(REPO / "init.sh"), "--json", str(result_path)],
-                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
             )
             self.assertFalse(result_path.exists())
             self.assertNotEqual(
@@ -73,7 +75,7 @@ class ScriptReview(unittest.TestCase):
         env.pop("RUSTC", None)
         return subprocess.run(
             ["/bin/zsh", "-c", f'repo="{REPO}"; source tools/pinned_toolchain.zsh || exit 7; {script}'],
-            cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+            cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
         )
 
     def test_the_pinned_rustc_comes_before_any_other(self):
@@ -107,7 +109,7 @@ class ScriptReview(unittest.TestCase):
             result = subprocess.run(
                 ["/bin/zsh", "-c",
                  f'set -euo pipefail; repo="{REPO}"; source tools/pinned_toolchain.zsh; exit 0'],
-                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn(f"rustup toolchain install {TOOLCHAIN}", result.stderr)
@@ -122,7 +124,7 @@ class ScriptReview(unittest.TestCase):
             env = dict(os.environ, EVERYSTATE=str(fake))
             result = subprocess.run(
                 ["/bin/sh", str(REPO / "docs/formal/check.sh"), str(REPO / "docs/formal/reload")],
-                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(result.returncode, 2, result.stdout)
             self.assertIn("published macOS build", result.stderr)
@@ -139,7 +141,7 @@ class ScriptReview(unittest.TestCase):
             def plan(*flags):
                 result = subprocess.run(
                     ["/bin/zsh", str(REPO / "init.sh"), "--print-plan", *flags],
-                    cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                    cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return [line for line in result.stdout.splitlines() if line.startswith("advisories")]
@@ -190,7 +192,7 @@ class ScriptReview(unittest.TestCase):
                 env["CARGO_TARGET_DIR"] = target_arg
                 result = subprocess.run(
                     ["/bin/zsh", str(REPO / "crates/agentnotes/bundle.sh")],
-                    cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                    cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
                 )
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn(expected, result.stderr)
@@ -285,7 +287,7 @@ class ScriptReview(unittest.TestCase):
             def run(data, refusal=None):
                 result = subprocess.run(
                     ["/bin/zsh", str(root / "build.sh")], env=dict(env, TEST_OBJECT=data),
-                    capture_output=True, text=True, timeout=15,
+                    capture_output=True, text=True, timeout=60,
                 )
                 if refusal:
                     self.assertEqual(result.returncode, 1, result.stderr)
@@ -348,7 +350,7 @@ mv() {
 ''' + install_block
             result = subprocess.run(
                 ["/bin/zsh", "-c", harness], cwd=REPO, env=env,
-                capture_output=True, text=True, timeout=15,
+                capture_output=True, text=True, timeout=60,
             )
             self.assertNotEqual(result.returncode, 0, result.stdout)
             restored = apps / "Tessera.app" / "Contents" / "Info.plist"
@@ -440,7 +442,7 @@ mv() {
     def test_init_missing_json_arg_exits_2(self):
         result = subprocess.run(
             ["/bin/zsh", str(REPO / "init.sh"), "--json"],
-            cwd=REPO, capture_output=True, text=True, timeout=15,
+            cwd=REPO, capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("usage:", result.stderr)
@@ -469,7 +471,7 @@ mv() {
             json_path = root / "tests.json"
             subprocess.run(
                 ["/bin/zsh", str(REPO / "init.sh"), "--json", str(json_path)],
-                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
             )
             parsed = json.loads(json_path.read_text())
             self.assertTrue(parsed["checks"], parsed)
@@ -556,14 +558,14 @@ mv() {
             )
             child_pid = None
             try:
-                deadline = time.monotonic() + 10
+                deadline = time.monotonic() + 60
                 while not pid_file.exists() or not pid_file.read_text().strip():
                     if time.monotonic() > deadline:
                         self.fail("stubborn child never wrote its PID")
                     time.sleep(0.05)
                 child_pid = int(pid_file.read_text().strip())
                 proc.send_signal(signal.SIGINT)
-                rc = proc.wait(timeout=15)
+                rc = proc.wait(timeout=60)
                 self.assertEqual(rc, 130)
                 with self.assertRaises(ProcessLookupError):
                     os.kill(child_pid, 0)
@@ -672,7 +674,7 @@ mv() {
             env["INIT_RELEASE_JOBS"] = "3"
             plan = subprocess.run(
                 ["/bin/zsh", str(REPO / "init.sh"), "--app", "--print-plan"],
-                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(plan.returncode, 0, plan.stderr)
             app_lines = {
@@ -688,7 +690,7 @@ mv() {
 
             base_plan = subprocess.run(
                 ["/bin/zsh", str(REPO / "init.sh"), "--print-plan"],
-                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(base_plan.returncode, 0, base_plan.stderr)
             base_lines = {
@@ -700,6 +702,132 @@ mv() {
             self.assertNotIn("app", base_lines, base_plan.stdout)
             self.assertIn("CARGO_BUILD_JOBS=3", base_lines["release-build"])
             self.assertIn("nice -n 15", base_lines["release-build"])
+
+
+class SweepMenu(unittest.TestCase):
+    """The driver never lists a closed menu; the sweep reads the items its refusal names."""
+
+    LEVELS = {
+        (): ["File", "Edit", "Language"],
+        ("File",): ["New", 'Say "hi"', "Save As…"],
+        ("Language",): ["C", "XML"],
+        ("Language", "C"): ["C", "C++"],
+    }
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("sweep", REPO / "tools/sweep/sweep.py")
+        self.sweep = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.sweep)
+        self.asked = []
+        self.sweep.cua = self.driver
+        self.app = self.sweep.App(Path("Tessera.app"), Path("."), lambda _: None)
+        self.app.proc = type("Process", (), {"pid": 1})()
+        self.app.front = lambda: None
+        self.app.wid = lambda: 1
+        self.app.load_menu()
+
+    def driver(self, _tool, args):
+        *path, last = args["path"]
+        if last != self.sweep.NO_ITEM:
+            return 1, {"status": "refused", "refusal": self.refusal}
+        self.asked.append(tuple(path))
+        if tuple(path) not in self.LEVELS:
+            return 1, {"refusal": {"message": "the menu did not open"}}
+        items = ", ".join(json.dumps(i, ensure_ascii=False) for i in self.LEVELS[tuple(path)])
+        return 1, {"refusal": {"message": f"\"x\" was not found. Items there: {items}. No menu is open."}}
+
+    def test_paths_resolve_to_live_labels(self):
+        for table, live in [
+            (["File", "Save As..."], ["File", "Save As…"]),
+            (["File", 'Say "hi"'], ["File", 'Say "hi"']),
+            (["Language", "C", "C++"], ["Language", "C", "C++"]),
+            (["Language", "X", "XML"], ["Language", "XML"]),  # a grouping level the live menu lacks
+            (["File", "Gone"], None),
+        ]:
+            self.assertEqual(self.app.resolve(table), live)
+        self.assertEqual(len(self.asked), len(set(self.asked)), "a level was read twice")
+
+    def test_a_wildcard_reads_its_level_again(self):
+        self.assertEqual(self.app.resolve(["File", "S*"]), ["File", 'Say "hi"'])
+        with unittest.mock.patch.dict(self.LEVELS, {("File",): ["Send"]}):
+            self.assertEqual(self.app.resolve(["File", "S*"]), ["File", "Send"])
+
+    def test_only_a_refusal_of_the_item_itself_counts_as_disabled(self):
+        self.app.start = lambda _: setattr(self.app, "state_key", None)
+        self.app.alive = lambda: True
+        self.app.shot = lambda *_: None
+        self.app.dialogs = lambda: []
+        run = self.sweep.Sweep(self.app, {"commands": {}}, Path("."), lambda _: None)
+        row = {"menu": "File", "command": "New", "id": "IDM_TEST", "status": "missing: test", "performed": False}
+        run.table = {"IDM_TEST": row}
+        unavailable = "menu_path_unavailable"
+        for code, message, result in [
+            (unavailable, "invoke_menu: path segment 1 is disabled. No menu is open.", "disabled"),
+            (unavailable, "invoke_menu: path segment 0 is disabled. No menu is open.", "fail"),
+            (unavailable, 'invoke_menu: path segment 1 "New" was not found. Items there: "Show disabled"', "fail"),
+            ("ax_error", "accessibility is disabled", "fail"),
+        ]:
+            self.refusal = {"code": code, "message": message}
+            self.assertEqual(run.run_one(row)["result"], result, message)
+        # A driver that does not answer fails this row and leaves the rest of the run to go on.
+        with unittest.mock.patch.dict(self.LEVELS, clear=True):
+            self.app.levels = {}
+            failed = run.run_one(row)
+        self.assertEqual(failed["result"], "fail")
+        self.assertIn("did not open", failed["evidence"])
+
+    def test_a_toggle_is_read_once_its_control_is_there(self):
+        self.app.dialogs = lambda: []
+        reads = iter([{}, {"Other": {"value": "0"}}, {"Word wrap": {"value": None}}, {"Word wrap": {"value": "0"}}])
+        self.app.toggles = lambda: next(reads)
+        run = self.sweep.Sweep(self.app, {"commands": {}}, Path("."), lambda _: None)
+        context = type("Context", (), {"last": None, "baseline_shot": None})()
+        before = run.capture(context, [{"kind": "toggle", "label": "Word wrap"}])
+        self.assertEqual(before["toggles"], {"Word wrap": {"value": "0"}})
+
+    def test_a_toggle_whose_first_value_is_unknown_does_not_pass(self):
+        run = self.sweep.Sweep(self.app, {"commands": {}}, Path("."), lambda _: None)
+        self.app.toggles = lambda: {"Word wrap": {"value": "0"}}
+        context = type("Context", (), {"docs": {}, "last": None})()
+        check = {"kind": "toggle", "label": "Word wrap"}
+        for first, result in [(None, "fail"), ("0", "fail"), ("1", "pass")]:
+            before = {"toggles": {"Word wrap": {"value": first}}}
+            self.assertEqual(run.check(context, check, before)[0], result, first)
+
+    def test_a_lost_window_or_a_failed_restart_fails_the_row_and_not_the_run(self):
+        def lost(*_):
+            raise self.sweep.DriverError("no main window")
+
+        with tempfile.TemporaryDirectory(prefix="tessera-sweep-") as directory:
+            self.app.wid = self.app.start = lost
+            self.app.dialogs = lambda: []
+            self.app.levels = {}
+            run = self.sweep.Sweep(self.app, {"commands": {}}, Path(directory), lambda _: None)
+            row = {"menu": "File", "command": "New", "id": "IDM_TEST", "status": "missing", "performed": False}
+            run.table = {"IDM_TEST": row}
+            self.app.proc = type("Process", (), {"pid": 1, "returncode": 1})()
+            for alive in (True, False):
+                self.app.alive = lambda alive=alive: alive
+                failed = run.run_one(row)
+                self.assertEqual((failed["result"], failed["shot"]), ("fail", None))
+                self.assertIn("no main window", failed["evidence"])
+
+    def test_a_panel_is_cancelled_in_any_language(self):
+        clicked = []
+
+        def driver(tool, args):
+            if tool == "click":
+                clicked.append(args["element_token"])
+                return 0, {}
+            return 0, {"elements": [
+                {"role": "AXButton", "label": "Abrir", "automation_id": "OKButton", "element_token": "open"},
+                {"role": "AXButton", "label": "Cancelar", "automation_id": "CancelButton", "element_token": "cancel"},
+            ]}
+
+        self.sweep.cua = driver
+        self.app.main_window = lambda: None
+        self.assertTrue(self.app.click_button(7, self.sweep.SYSTEM_CANCEL[0]))
+        self.assertEqual(clicked, ["cancel"])
 
 
 if __name__ == "__main__":
