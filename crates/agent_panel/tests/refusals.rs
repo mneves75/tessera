@@ -227,10 +227,10 @@ async fn client_refuses_fs_and_terminal_requests_from_a_sandboxed_agent(
         #[cfg(target_os = "linux")]
         {
             assert_eq!(log_line(&log, "tcp"), "reached");
-            if agent_panel::sandbox::scopes_abstract_sockets() {
+            if agent_panel::sandbox::scopes_abstract_sockets().expect("Landlock's version") {
                 assert_eq!(log_line(&log, "abstract"), libc::EPERM.to_string());
             } else {
-                eprintln!("skipping: this kernel cannot scope abstract sockets");
+                eprintln!("skipping: this system cannot scope abstract sockets");
             }
         }
 

@@ -15,7 +15,8 @@ Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versionin
 ### Agents Notes
 
 - **Linux:** a sandboxed agent no longer reaches the abstract Unix sockets of other programs. This
-  needs Linux 6.12 or later; on an older kernel the agent runs as before and the log says so.
+  needs Linux 6.12 or later with Landlock turned on; without it the agent runs as before and the log
+  says so. With it, agents need a `bwrap` that works without setuid.
 
 ## 1.0.0-beta.1 — 2026-12-27
 
