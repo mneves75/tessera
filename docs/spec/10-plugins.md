@@ -274,7 +274,8 @@ unless the user approves that one action. ADR 0020's authority table is normativ
   settings or view state, or act on app-wide state (macros, the Shortcut Mapper).
 
 There is no call that writes a file: a plugin changes a document, which reaches disk through
-`safe_save` when the user saves. Tests: `host_calls_are_answered_and_unknown_ones_refused`,
+`safe_save` when the user saves, or at quit as a new file when it is untitled (MAC-QUIT-1). Tests:
+`host_calls_are_answered_and_unknown_ones_refused`,
 `opening_and_reading_a_file_needs_the_user`, `plugins_run_only_in_memory_commands`,
 `a_plugin_inserts_the_customized_date`,
 `the_plugin_command_list_is_in_memory_only`, `a_recreated_slot_is_a_new_run`,
