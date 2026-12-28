@@ -30,7 +30,9 @@
   and retention. Rescue payloads are outside Notepad++'s session and backup files
   ([MAC-RESCUE-1](../spec/12-macos-integration.md#mac-rescue-1--keep-discarded-untitled-text-for-a-while-m7)).
 - **Untitled documents saved at quit**, in the folder Preferences › Default Directory names, else
-  `~/Documents/Tessera`: ordinary files, as Save As makes them, kept until the user deletes them.
+  `~/Documents/Tessera`: ordinary files with Save As's mode (0644 under umask 0022, and 0755 for a
+  folder it makes), kept until the user deletes them. An existing folder keeps its permissions, so
+  other users may read the files where the folders above and the mode let them.
   macOS syncs `~/Documents` to iCloud when the user turned that on. The Tessera Preferences page
   turns this off
   ([MAC-QUIT-1](../spec/12-macos-integration.md#mac-quit-1--save-untitled-documents-at-quit)).

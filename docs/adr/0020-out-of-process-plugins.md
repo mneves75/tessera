@@ -96,7 +96,7 @@ plugin. A run is one start, with an id never reused.
 |---|---|---|
 | `getCurrentPath` | the active document's path, or an untitled tab's name | a path only for one of its documents, else refused as `getText` is; a tab with no file gives its name |
 | `getText`, `getSelection` | read the active document | one of its documents, else refused |
-| `setSelection`, `replaceSelection` | change the selection or the text in memory, one undo step | one of its documents; saving stays the user's action |
+| `setSelection`, `replaceSelection` | change the selection or the text in memory, one undo step | one of its documents; no call saves, but quit writes an untitled document as a new file (MAC-QUIT-1) |
 | `openFile` | open any file Tessera can, and read it | a prompt naming the plugin by its folder and the resolved path: Allow once (this run gets the document that open reaches, even one another run opened), Allow for this session (the path, this run), or Deny; an answer that comes after the asking run stopped opens nothing; a file of `sessionExt` or `workspaceExt` opens as a document, never loading the files it lists |
 | `menuCommand` | run a menu command | only an allowlist of commands that edit, select in or fold the active document in memory, on one of its documents, run on that editor entity and never on whatever has focus; saves, renames, Trash, reload, clipboard, other programs and URLs, settings and any app-wide or view toggle (whitespace, end of line, wrap, zoom), tab moves, Plugins Admin, closes and quit are refused by name |
 | `showMessage` | show a prompt | answered at once; titled by Tessera, `Message from plugin "<folder>"`; the plugin's title and text only as secondary text, cleaned of control, format and separator characters (bidi overrides, line breaks) and capped at 64 and 1,024 characters; one dialog per run at a time, another call refused while it is open |
@@ -132,7 +132,8 @@ plugin. A run is one start, with an id never reused.
   and a regular file swapped in then is read into memory before the refusal closes it; no plugin
   is granted it. Such a process already has the user's file access. Zed's `Fs` takes paths, so the
   open cannot be bound to the checked descriptor without patching Zed's buffer loading.
-- A plugin's edit in memory reaches disk when the user saves; the user sees it in the document and
+- A plugin's edit in memory reaches disk when the user saves, or at quit when the document is untitled
+  (MAC-QUIT-1: a new file in the default folder, unasked); the user sees it in the document and
   can undo it, but may not notice it.
 - Another program running as the user can change a plugin's private copy or its interpreter: the
   start check catches it at the next start, not while the plugin runs, and a swap in the moment
