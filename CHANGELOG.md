@@ -2,6 +2,22 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Tessera
+
+- **Quitting saves untitled documents.** Each one with text becomes a file in `Documents/Tessera`, or
+  in the folder chosen in **Preferences › Default Directory**, and the next launch reopens it when
+  Tessera remembers the session. Tessera never replaces a file already there, and asks about a
+  document it cannot save. Changed files that have a path are still asked about. **Preferences ›
+  Tessera** turns this off.
+
+### Agents Notes
+
+- **Linux:** a sandboxed agent no longer reaches the abstract Unix sockets of other programs. This
+  needs Linux 6.12 or later with Landlock turned on; without it the agent runs as before and the log
+  says so. With it, agents need a `bwrap` that works without setuid.
+
 ## 1.0.0-beta.1 — 2026-12-27
 
 The first public beta of **Tessera** (a macOS editor compatible with Notepad++ v8.9.9), **Agents

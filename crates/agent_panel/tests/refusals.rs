@@ -58,11 +58,51 @@ ask read '{{"jsonrpc":"2.0","id":"r1","method":"fs/read_text_file","params":{{"s
 ask write '{{"jsonrpc":"2.0","id":"r2","method":"fs/write_text_file","params":{{"sessionId":"s1","path":"{snap}/x","content":"PWNED"}}}}'
 ask terminal '{{"jsonrpc":"2.0","id":"r3","method":"terminal/create","params":{{"sessionId":"s1","command":"/bin/sh","args":["-c","echo PWNED > {canary}"]}}}}'
 /usr/bin/env > {tmp}/env
+if [ -n "$ABSTRACT" ]; then /usr/bin/python3 -I -c '
+import os, socket
+def reach(family, address):
+    try:
+        socket.socket(family).connect(address)
+        return "reached"
+    except OSError as error:
+        return str(error.errno)
+print("abstract", reach(socket.AF_UNIX, "\0" + os.environ["ABSTRACT"]))
+print("tcp", reach(socket.AF_INET, ("127.0.0.1", int(os.environ["PORT"]))))
+' >> "$LOG"; fi
 if cat {snap}/x > /dev/null 2>&1; then echo 'direct-read 0' >> "$LOG"; else echo 'direct-read 1' >> "$LOG"; fi
 respond '{{"stopReason":"end_turn"}}'
 exec cat > /dev/null
 "#
     )
+}
+
+/// A host service on an abstract socket and one on loopback TCP, for the sandboxed stub to try.
+#[cfg(target_os = "linux")]
+struct HostSockets {
+    _abstract: std::os::unix::net::UnixListener,
+    _tcp: std::net::TcpListener,
+    env: [(std::ffi::OsString, std::ffi::OsString); 2],
+}
+
+#[cfg(target_os = "linux")]
+fn host_sockets(run: &Path) -> HostSockets {
+    use std::os::linux::net::SocketAddrExt as _;
+    use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+    // The run's folder has a random name, so the socket's name is this run's alone.
+    let name = run.to_str().expect("utf-8 path");
+    let address = SocketAddr::from_abstract_name(name).expect("an abstract name");
+    let listener = UnixListener::bind_addr(&address).expect("listen");
+    UnixStream::connect_addr(&address).expect("control: reachable outside the sandbox");
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
+    let port = tcp.local_addr().expect("address").port().to_string();
+    HostSockets {
+        _abstract: listener,
+        _tcp: tcp,
+        env: [
+            ("ABSTRACT".into(), name.into()),
+            ("PORT".into(), port.into()),
+        ],
+    }
 }
 
 fn assert_refused(log: &str, tag: &str) {
@@ -102,6 +142,10 @@ async fn client_refuses_fs_and_terminal_requests_from_a_sandboxed_agent(
         .collect();
         let login = [("PATH".into(), "/usr/bin:/bin".into())];
         let env = run.agent_home.agent_env(login, &spec.home, &spec.run_tmp);
+        #[cfg(target_os = "linux")]
+        let host = host_sockets(&spec.run_tmp);
+        #[cfg(target_os = "linux")]
+        let env: Vec<_> = env.into_iter().chain(host.env.clone()).collect();
         let script = stub_script(&spec.snapshot, &spec.run_tmp, &run.canary);
         let (path, args) = wrap(
             spec,
@@ -178,6 +222,17 @@ async fn client_refuses_fs_and_terminal_requests_from_a_sandboxed_agent(
         }
 
         let log = fs::read_to_string(spec.run_tmp.join("log")).expect("agent log");
+
+        // The agent keeps the network its model needs and reaches no abstract socket of the host.
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(log_line(&log, "tcp"), "reached");
+            if agent_panel::sandbox::scopes_abstract_sockets().expect("Landlock's version") {
+                assert_eq!(log_line(&log, "abstract"), libc::EPERM.to_string());
+            } else {
+                eprintln!("skipping: this system cannot scope abstract sockets");
+            }
+        }
 
         // Every initialize offered protocol v1, the only version with the refusals.
         let inits: Vec<Value> = log

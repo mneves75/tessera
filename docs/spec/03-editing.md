@@ -941,7 +941,8 @@ anything is closed. Tessera's settings keep `session.restore_unsaved_buffers` of
 restore is not used.
 
 Tessera since Wave A (`crate::lifecycle::quit`): snapshot mode is off by default (config.md
-CFG-DEV-6), so quit collects the session (`NppBigSwitch.cpp:2955`), asks Close All's questions
+CFG-DEV-6), so quit saves untitled documents to the default folder
+([MAC-QUIT-1](12-macos-integration.md#mac-quit-1--save-untitled-documents-at-quit)), collects the session (`NppBigSwitch.cpp:2955`), asks Close All's questions
 over every window and closes every tab (`:2964`, fix P), and writes `session.xml` once they are
 answered (`:3031`), when *Remember current session* is
 on and `-nosession` was not given. In snapshot mode it snapshots, reads every payload back,

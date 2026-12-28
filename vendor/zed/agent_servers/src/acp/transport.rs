@@ -98,6 +98,9 @@ pub(super) fn spawn_stdio(
     }) {
         child.current_dir(cwd);
     }
+    if let Some(before_spawn) = crate::BEFORE_SPAWN.get() {
+        before_spawn(&mut child);
+    }
     let mut child = Child::spawn(child, Stdio::piped(), Stdio::piped(), Stdio::piped())?;
 
     let stdout = child.stdout.take().context("Failed to take stdout")?;

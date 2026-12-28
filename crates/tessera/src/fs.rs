@@ -339,7 +339,13 @@ impl Door {
                 // The write is decided; the one-rule checker plays another program here.
                 #[cfg(test)]
                 gate::between();
-                if let Some((destination, display_target)) = backup {
+                if ticket.create_only() {
+                    // A new file replaces none, so there is nothing to back up.
+                    match safe_save::create_atomically(path, bytes, &binding) {
+                        Ok(written) => written.binding,
+                        Err(error) => return WriteOutcome::Refused(Refused::Writer(error)),
+                    }
+                } else if let Some((destination, display_target)) = backup {
                     match safe_save::write_atomically_with_backup(
                         path,
                         bytes,

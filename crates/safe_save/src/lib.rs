@@ -1270,7 +1270,31 @@ pub fn write_atomically_checking_revision(
     binding: &FileBinding,
     revision: Option<FileRevision>,
 ) -> Result<Saved, SaveError> {
-    resolve_and_write(path, bytes, binding, revision, &mut Seams::default())
+    let publish = Publish::Save;
+    resolve_and_write(
+        path,
+        bytes,
+        binding,
+        revision,
+        publish,
+        &mut Seams::default(),
+    )
+}
+
+/// Writes `bytes` as a new file bound by `binding` to no file, and never over another: refused
+/// ([`NO_EXCLUSIVE_CREATE`]) on a volume where [`write_atomically`] would check and then rename.
+pub fn create_atomically(
+    path: &Path,
+    bytes: &[u8],
+    binding: &FileBinding,
+) -> Result<Saved, SaveError> {
+    if !matches!(binding, FileBinding::Absent { .. }) {
+        return Err(SaveError::FileChangedOnDisk {
+            path: path.to_path_buf(),
+        });
+    }
+    let publish = Publish::Create;
+    resolve_and_write(path, bytes, binding, None, publish, &mut Seams::default())
 }
 
 /// Where a backup copy goes relative to the validated source folder, or in a custom directory.
@@ -1765,7 +1789,7 @@ pub(crate) fn write_atomically_with(
     binding: &FileBinding,
     seams: &mut Seams<'_>,
 ) -> Result<Saved, SaveError> {
-    resolve_and_write(path, bytes, binding, None, seams)
+    resolve_and_write(path, bytes, binding, None, Publish::Save, seams)
 }
 
 fn resolve_and_write(
@@ -1773,6 +1797,7 @@ fn resolve_and_write(
     bytes: &[u8],
     binding: &FileBinding,
     revision: Option<FileRevision>,
+    publish: Publish,
     seams: &mut Seams<'_>,
 ) -> Result<Saved, SaveError> {
     seams
@@ -1789,15 +1814,7 @@ fn resolve_and_write(
             write_failed(path, code)
         }
     })?;
-    write_into(
-        path,
-        &folder,
-        bytes,
-        binding,
-        revision,
-        Publish::Save,
-        seams,
-    )
+    write_into(path, &folder, bytes, binding, revision, publish, seams)
 }
 
 struct ValidatedTarget {
@@ -3528,6 +3545,36 @@ mod regression_tests {
             "failed document staging must never destroy the previous backup"
         );
         assert_eq!(std::fs::read(&file).expect("doc preserved"), b"current");
+    }
+
+    /// On a volume without the exclusive rename a create-only write is refused, so a file another
+    /// program puts at the name in between stays. `write_atomically` would check and rename there.
+    #[test]
+    fn a_create_only_write_never_falls_back_to_a_plain_rename() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = std::fs::canonicalize(dir.path())
+            .expect("real")
+            .join("new.txt");
+        let absent = FileBinding::destination(&file).expect("free");
+        let write = |publish| {
+            let mut hook = |step: Step| match step {
+                Step::Swap => Err(libc::ENOTSUP),
+                _ => Ok(()),
+            };
+            let mut seams = Seams {
+                step: Some(&mut hook),
+                ..Seams::default()
+            };
+            resolve_and_write(&file, b"mine", &absent, None, publish, &mut seams)
+        };
+        let refused = write(Publish::Create).expect_err("refused").to_string();
+        assert!(refused.contains(NO_EXCLUSIVE_CREATE), "{refused}");
+        assert!(!file.exists());
+        write(Publish::Save).expect("control: the plain rename");
+
+        std::fs::write(&file, b"theirs").expect("another program");
+        create_atomically(&file, b"mine", &absent).expect_err("a file is there");
+        assert_eq!(std::fs::read(&file).expect("kept"), b"theirs");
     }
 
     #[test]

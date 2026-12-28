@@ -16,6 +16,20 @@ index 20fbafc..6403ba1 100644
          match AcpV2Connection::stdio(
              agent_id.clone(),
              project.clone(),
+diff --git a/src/acp/transport.rs b/src/acp/transport.rs
+index 418344a..c398994 100644
+--- a/src/acp/transport.rs
++++ b/src/acp/transport.rs
+@@ -98,6 +98,9 @@ pub(super) fn spawn_stdio(
+     }) {
+         child.current_dir(cwd);
+     }
++    if let Some(before_spawn) = crate::BEFORE_SPAWN.get() {
++        before_spawn(&mut child);
++    }
+     let mut child = Child::spawn(child, Stdio::piped(), Stdio::piped(), Stdio::piped())?;
+ 
+     let stdout = child.stdout.take().context("Failed to take stdout")?;
 diff --git a/src/acp/v1.rs b/src/acp/v1.rs
 index ac3c7d4..e1a049e 100644
 --- a/src/acp/v1.rs
@@ -206,10 +220,10 @@ index f406d89..8647a05 100644
                              acp::InitializeResponse::new(
                                  ProtocolVersion::V2,
 diff --git a/src/agent_servers.rs b/src/agent_servers.rs
-index f5b7eb8..25ddc07 100644
+index f5b7eb8..231c931 100644
 --- a/src/agent_servers.rs
 +++ b/src/agent_servers.rs
-@@ -24,7 +24,7 @@ pub use acp::test_support::{
+@@ -24,10 +24,15 @@ pub use acp::test_support::{
  };
  pub use acp::{
      AcpConnection, AcpDebugMessage, AcpDebugMessageContent, AcpDebugMessageDirection,
@@ -218,3 +232,11 @@ index f5b7eb8..25ddc07 100644
      GEMINI_TERMINAL_AUTH_METHOD_ID, v2_terminal_client_builder,
  };
  
++/// Runs on every local agent's command just before it starts. The app that sandboxes agents sets
++/// it to confine the process in ways its arguments cannot express.
++pub static BEFORE_SPAWN: std::sync::OnceLock<fn(&mut std::process::Command)> =
++    std::sync::OnceLock::new();
++
+ pub struct AgentServerDelegate {
+     store: Entity<AgentServerStore>,
+     new_version_available: Option<watch::Sender<Option<String>>>,

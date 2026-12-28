@@ -1,7 +1,8 @@
 # ADR 0015 — Close, quit and external change on Zed (M2)
 
 Status: accepted, 2026-11-16 (M2 ticket 0, [plan](../specs/m2-lifecycle/plan.md)); decision 2
-revised 2026-11-19 (snapshots off by default, launch restore). The mechanisms
+revised 2026-11-19 (snapshots off by default, launch restore) and 2026-12-27 (untitled documents
+saved at quit). The mechanisms
 marked (R) were read in Zed v1.28.1 (`e8bc16a`), not run; ticket 2's probes test them before any
 ticket builds on them, and a failing probe selects the fallback below.
 
@@ -29,9 +30,11 @@ questions, wording and reloads:
    reload. Cancel stops. Dirty means `Buffer::has_unsaved_edits()` (`buffer.rs:2518`). State rules
    (payload deletion, recent files) hang on `pane::Event::RemovedItem` (`pane.rs:336`).
 2. **Quit** (`NppBigSwitch.cpp:2927–3041`, `crate::lifecycle::quit`). Snapshot mode is off by
-   default (owner decision 2026-11-19, config.md CFG-DEV-6), so quit asks about every unsaved
-   document: the session is collected first, Tessera's Close All sequence asks Notepad++'s
-   questions over every window and closes every tab (decision 3), Zed's close sequence follows,
+   default (owner decision 2026-11-19, config.md CFG-DEV-6), so quit first saves
+   each untitled document with text as a new file in the default folder (owner decision 2026-12-27,
+   MAC-QUIT-1, `crate::quit_saves`). It then collects the session, Tessera's Close All sequence
+   asks Notepad++'s questions about every document still unsaved, over every window, and closes
+   every tab (decision 3), Zed's close sequence follows,
    and `session.xml` is written once both agreed, when *Remember current session* is on. With
    snapshots on (`config.xml`'s `isSnapshotMode="yes"`), quit snapshots every dirty document
    changed since its payload (SES-EX-3), reads each payload back, writes `session.xml` and asks
@@ -69,8 +72,9 @@ questions, wording and reloads:
   prompt builder.
 - Zed's `session.restore_unsaved_buffers` stays off. Tessera's own session and snapshots are the
   only restore, at launch when *Remember current session* is on and `-nosession` was not given.
-- The default keeps every quit question. A user who turns snapshots on trades them for restore at
-  launch, as in Notepad++.
+- The default keeps the quit question for every changed file, and for an untitled document that
+  could not be saved. A user who turns snapshots on trades them for restore at launch, as in
+  Notepad++.
 - The tab close button stays and asks Notepad++'s question (plan open question 7).
 
 ## Rejected
