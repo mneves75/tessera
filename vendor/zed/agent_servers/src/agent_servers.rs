@@ -28,6 +28,11 @@ pub use acp::{
     GEMINI_TERMINAL_AUTH_METHOD_ID, v2_terminal_client_builder,
 };
 
+/// Runs on every local agent's command just before it starts. The app that sandboxes agents sets
+/// it to confine the process in ways its arguments cannot express.
+pub static BEFORE_SPAWN: std::sync::OnceLock<fn(&mut std::process::Command)> =
+    std::sync::OnceLock::new();
+
 pub struct AgentServerDelegate {
     store: Entity<AgentServerStore>,
     new_version_available: Option<watch::Sender<Option<String>>>,

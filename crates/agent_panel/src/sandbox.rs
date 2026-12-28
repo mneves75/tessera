@@ -945,10 +945,97 @@ pub fn wrap(
         // `linux_argv` starts with the bare name `bwrap`; the absolute path above replaces it.
         argv.extend(linux_argv(spec)?.into_iter().skip(1));
         argv.push("--".into());
+        #[cfg(target_os = "linux")]
+        agent_servers::BEFORE_SPAWN.get_or_init(|| scope_abstract_sockets);
     }
     argv.push(program.into());
     argv.extend(args.iter().cloned());
     Ok((PathBuf::from("/usr/bin/env"), argv))
+}
+
+/// Landlock's first ABI that can scope abstract sockets (Linux 6.12).
+#[cfg(target_os = "linux")]
+const LANDLOCK_SCOPE_ABI: libc::c_long = 6;
+
+/// `struct landlock_ruleset_attr` (`linux/landlock.h`), up to `scoped`.
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct LandlockRuleset {
+    handled_access_fs: u64,
+    handled_access_net: u64,
+    scoped: u64,
+}
+
+/// Whether this kernel can keep an agent from the host's abstract sockets.
+#[cfg(target_os = "linux")]
+pub fn scopes_abstract_sockets() -> bool {
+    // SAFETY: a null ruleset of size 0 with this flag (LANDLOCK_CREATE_RULESET_VERSION) only asks
+    // for the ABI version.
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<LandlockRuleset>(),
+            0_usize,
+            1_u32,
+        )
+    };
+    abi >= LANDLOCK_SCOPE_ABI
+}
+
+/// Keeps `command` and all it starts from every abstract Unix socket outside it. The agent shares
+/// the host's network namespace to reach its model, and abstract sockets (an X server's, a session
+/// bus's) live there with no file `bwrap` could leave out. Landlock's scope refuses them and leaves
+/// TCP alone; it handles no file access, so `bwrap` can still mount. A kernel without it runs the
+/// agent as before, with a warning. When the kernel has it and refuses it, the agent does not start.
+#[cfg(target_os = "linux")]
+fn scope_abstract_sockets(command: &mut std::process::Command) {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    use std::os::unix::process::CommandExt as _;
+
+    if !scopes_abstract_sockets() {
+        log::warn!("this kernel cannot keep an agent from the host's abstract sockets");
+        return;
+    }
+    let ruleset = LandlockRuleset {
+        handled_access_fs: 0,
+        handled_access_net: 0,
+        scoped: 1, // LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET
+    };
+    // SAFETY: `ruleset` is a valid `landlock_ruleset_attr` of the size given, read by the call.
+    let created = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            &raw const ruleset,
+            std::mem::size_of::<LandlockRuleset>(),
+            0_u32,
+        )
+    };
+    let created = match i32::try_from(created) {
+        // SAFETY: the call returned a new close-on-exec descriptor that nothing else owns.
+        Ok(fd) if fd >= 0 => Ok(unsafe { OwnedFd::from_raw_fd(fd) }),
+        _ => Err(std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EINVAL)),
+    };
+    let enforce = move || {
+        let ruleset = created
+            .as_ref()
+            .map_err(|code| std::io::Error::from_raw_os_error(*code))?;
+        // SAFETY: both calls take plain integers and touch no memory of this process.
+        let refused = unsafe {
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                || libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0_u32) != 0
+        };
+        if refused {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    // SAFETY: `enforce` runs between fork and exec and only makes system calls; it allocates
+    // nothing and takes no lock.
+    unsafe {
+        command.pre_exec(enforce);
+    }
 }
 
 pub fn linux_argv(spec: &SandboxSpec) -> Result<Vec<OsString>, SandboxError> {
