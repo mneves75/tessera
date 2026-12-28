@@ -3,7 +3,8 @@
 Implement the document-facing half of MAC-INT-1 in Tessera's main app. Get Front Document Text
 returns the front editor's current text with its line endings and any unsaved edits. Set Front
 Document Text replaces the same editor's text in one undo step. It keeps the document's existing
-encoding and remains unsaved until the user saves. An identical value leaves the document alone.
+encoding and leaves the edit unsaved. An untitled document may be saved at quit without a question
+(MAC-QUIT-1). An identical value leaves the document alone.
 The underlying operation follows Notepad++'s `SCI_SETTEXT` transaction
 (`scintilla/src/Editor.cxx:6302–6313` at v8.9.9).
 
