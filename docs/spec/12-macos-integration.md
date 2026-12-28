@@ -652,21 +652,26 @@ untitled ones first, so quit does not ask about them and they reopen as files (o
   which is Quit. Closing a tab, Close All and closing one window of several ask as before.
 - Each untitled document with unsaved text becomes a new file in the default folder: Preferences ›
   Default Directory's own folder while that option is chosen and the folder exists (`openSaveDir` 2,
-  FILE-DIR-1), else `~/Documents/Tessera`, made when missing. A run with `TESSERA_DATA_DIR` uses
-  that folder's `Documents`.
+  FILE-DIR-1), else `~/Documents/Tessera`, made when missing. A folder in Tessera's settings folder
+  is never used, since quit writes `session.xml` there. A run with `TESSERA_DATA_DIR` uses that
+  folder's `Documents`.
 - The file is named after the tab, with `.txt` when the name has no extension (`new 1.txt`). A taken
-  name gets the time, as Notepad++ names a backup (`new 1@2026-12-27_204100.txt`). The save only
-  creates: it never replaces a file, and goes through the same writer and checks as Save As.
-- The session is collected after these saves, so it names the files and the next launch opens them.
-- A document that cannot be saved (the folder refuses it, characters its encoding cannot hold with
-  MAC-SAVE-1's warning on, a read-only document) stays unsaved and is asked about (VIEW-QUIT-1). A
+  name gets the time, as Notepad++ names a backup (`new 1@2026-12-27_204100.txt`). The save goes
+  through Save As's writer and checks and only creates: a volume without the exclusive rename, where
+  it could replace another program's file, refuses it (`a_create_only_write_never_falls_back_to_a_plain_rename`).
+- The session is collected after these saves, so it names the files, and the next launch opens them
+  when *Remember current session* is on.
+- A document that cannot be saved (the folder or volume refuses it, its file would not open as the
+  same text, it is read-only) stays unsaved and is asked about (VIEW-QUIT-1). A
   file with a path of its own is always asked about: Tessera does not overwrite it unasked.
 - Files saved before the user cancels the quit stay, and their tabs show them.
 - In snapshot mode drafts are kept in `backup/` and nothing is saved here, unless quit cannot trust a
   payload and would ask.
 - Tests: `quit_saves_untitled_documents_in_the_default_folder`,
   `quit_asks_about_an_untitled_document_it_cannot_save`,
-  `quit_saves_untitled_documents_as_the_preferences_say`.
+  `quit_saves_untitled_documents_as_the_preferences_say`,
+  `quit_never_saves_a_document_among_the_settings`,
+  `quit_asks_about_an_untitled_document_that_would_not_read_back`.
 
 ## BBEdit-inspired power tools (0.5.0, `MAC-NAV-1` – `MAC-ERG-1`)
 

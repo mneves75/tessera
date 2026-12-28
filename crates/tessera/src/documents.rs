@@ -203,6 +203,8 @@ struct ApprovedSaveAs {
     revision: Option<SaveRevision>,
     allow_loss: bool,
     pending: Option<PendingFormat>,
+    /// No user approved this path: the write may only create it.
+    create_only: bool,
 }
 
 /// The nearest folder above a Save As destination that existed when its panel returned, by
@@ -328,6 +330,8 @@ pub struct Ticket {
     /// A Save As whose folder did not exist when its panel returned: the folder above it that
     /// did, which the write makes the rest under.
     unmade: Option<Unmade>,
+    /// The write may only create its file ([`Documents::approve_new`]).
+    create_only: bool,
     /// Format/EOL change to commit only once `door.write` lands on disk.
     pending: Option<PendingFormat>,
     /// Live format epoch when the ticket was prepared; prevents a delayed write from overwriting
@@ -360,6 +364,11 @@ impl Ticket {
             save_revision::Check::Bound => binding.revision(),
             save_revision::Check::Approved(revision) => Some(revision),
         }
+    }
+
+    /// Whether the write may only create its file.
+    pub(crate) fn create_only(&self) -> bool {
+        self.create_only
     }
 
     /// The folder a Save As into folders not made yet makes them under ([`Unmade::make`]).
@@ -1608,6 +1617,7 @@ impl Documents {
                 revision: None,
                 allow_loss: false,
                 pending: None,
+                create_only: true,
             };
             self.lock().approved.insert(buffer, approved);
         }
@@ -1623,6 +1633,7 @@ impl Documents {
             revision: None,
             allow_loss: false,
             pending: None,
+            create_only: false,
         };
         self.lock().approved.insert(buffer, approved);
     }
@@ -1679,6 +1690,7 @@ impl Documents {
         // another file) is refused. A Save As writes where the panel's destination was.
         let mut allow_loss = false;
         let mut pending = None;
+        let mut create_only = false;
         let (base, unmade) = if save_as {
             // The destination as the panel returned it, which it must still be: the user approved
             // replacing that file, or writing where there was none (Codex review of e49ba0b, P1).
@@ -1692,6 +1704,7 @@ impl Documents {
             }
             allow_loss = approved.allow_loss;
             pending = approved.pending;
+            create_only = approved.create_only;
             let now = FileBinding::destination(path);
             match &approved.destination {
                 Approved::Entry(approved) => {
@@ -1770,6 +1783,7 @@ impl Documents {
             base,
             revision_check,
             unmade,
+            create_only,
             pending,
             format_epoch,
             abandoned: Arc::default(),
@@ -4286,6 +4300,7 @@ async fn item_save_path(
                     revision: Some(revision),
                     allow_loss,
                     pending,
+                    create_only: false,
                 },
             );
             true

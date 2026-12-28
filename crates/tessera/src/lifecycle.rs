@@ -195,6 +195,12 @@ pub fn set_no_session(no_session: bool, cx: &App) {
     }
 }
 
+/// The folder of `session.xml`, `backup/` and the other settings files of this run.
+pub(crate) fn settings_folder(cx: &App) -> Option<PathBuf> {
+    let global = cx.try_global::<GlobalLifecycle>()?;
+    Some(global.0.root.path().to_path_buf())
+}
+
 /// Whether this run is under `-nosession`, its own or a later launch's, or "Don't Reopen
 /// Documents" (MAC-LAUNCH-1); false before [`init`].
 pub fn no_session(cx: &App) -> bool {
@@ -3555,6 +3561,51 @@ mod tests {
             b"text\n"
         );
         assert!(!unused.exists());
+    }
+
+    /// The settings folder is never the default folder, even through a link: quit writes
+    /// `session.xml` there over a document saved under that name.
+    #[gpui::test]
+    async fn quit_never_saves_a_document_among_the_settings(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"a\n")], cx).await;
+        let documents = rig.paths[0].with_file_name("documents");
+        untitled_folder(documents.clone(), cx);
+        let link = rig.paths[0].with_file_name("link");
+        std::os::unix::fs::symlink(rig.settings.path(), &link).expect("link");
+        prefer(
+            "openSaveDir",
+            Some("defaultDirPath"),
+            &link.to_string_lossy(),
+            cx,
+        );
+        prefer("openSaveDir", Some("value"), "2", cx);
+        let buffer = draft("mine\n", cx).await;
+        cx.update(|cx| {
+            let documents = crate::documents::global(cx).expect("documents");
+            documents.rename_tab(buffer.entity_id(), "session.xml");
+        });
+        let (quits, asked) = answered(cx.update(quit), &[], cx);
+        assert!(quits && asked.is_empty(), "{asked:?}");
+        assert_eq!(
+            std::fs::read(documents.join("session.xml")).expect("saved"),
+            b"mine\n"
+        );
+        assert_eq!(rig.session().main_view.files.len(), 2);
+    }
+
+    /// An untitled document whose file would open as other text is asked about, not saved.
+    #[gpui::test]
+    async fn quit_asks_about_an_untitled_document_that_would_not_read_back(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = rig(&[("a.txt", b"a\n")], cx).await;
+        let folder = rig.paths[0].with_file_name("documents");
+        untitled_folder(folder.clone(), cx);
+        draft("\u{FEFF}text\n", cx).await;
+        let (quits, asked) = answered(cx.update(quit), &["Cancel"], cx);
+        assert!(!quits);
+        assert_eq!(asked, [save_file(Path::new("new 1"))]);
+        assert!(!folder.exists());
     }
 
     /// Yes on a document `fileSave` refuses, here a read-only one, says so in Notepad++'s words

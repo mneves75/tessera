@@ -7,9 +7,10 @@ Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versionin
 ### Tessera
 
 - **Quitting saves untitled documents.** Each one with text becomes a file in `Documents/Tessera`, or
-  in the folder chosen in **Preferences › Default Directory**, and reopens from there. Tessera never
-  replaces a file already there, and asks about a document it cannot save. Changed files that have a
-  path are still asked about. **Preferences › Tessera** turns this off.
+  in the folder chosen in **Preferences › Default Directory**, and the next launch reopens it when
+  Tessera remembers the session. Tessera never replaces a file already there, and asks about a
+  document it cannot save. Changed files that have a path are still asked about. **Preferences ›
+  Tessera** turns this off.
 
 ### Agents Notes
 

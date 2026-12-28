@@ -72,8 +72,9 @@ questions, wording and reloads:
   prompt builder.
 - Zed's `session.restore_unsaved_buffers` stays off. Tessera's own session and snapshots are the
   only restore, at launch when *Remember current session* is on and `-nosession` was not given.
-- The default keeps every quit question. A user who turns snapshots on trades them for restore at
-  launch, as in Notepad++.
+- The default keeps the quit question for every changed file, and for an untitled document that
+  could not be saved. A user who turns snapshots on trades them for restore at launch, as in
+  Notepad++.
 - The tab close button stays and asks Notepad++'s question (plan open question 7).
 
 ## Rejected

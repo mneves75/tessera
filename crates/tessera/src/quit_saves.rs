@@ -7,10 +7,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context as _, ensure};
+use anyhow::Context as _;
 use editor::Editor;
 use gpui::{App, AsyncApp, AsyncWindowContext, Entity, Global, WindowHandle};
 use language::Buffer;
+use npp_core::doc::{self, Encoding, Format};
 use npp_core::snapshot::{LocalTime, payload_name};
 use project::{Project, ProjectPath};
 use workspace::{MultiWorkspace, item::ItemHandle};
@@ -61,7 +62,8 @@ pub(crate) async fn save_untitled(windows: &[WindowHandle<MultiWorkspace>], cx: 
 }
 
 /// Preferences › Default Directory's own folder (`openSaveDir` 2) while it exists, else
-/// [`DocumentsFolder`]; none with the setting off.
+/// [`DocumentsFolder`]; none with the setting off. The settings folder and those in it are never
+/// used: Tessera writes `session.xml` and others there, over a document of the same name.
 fn default_folder(cx: &App) -> Option<PathBuf> {
     if !crate::tessera_defaults::SAVE_UNTITLED_AT_QUIT.get(cx) {
         return None;
@@ -71,12 +73,34 @@ fn default_folder(cx: &App) -> Option<PathBuf> {
     let chosen = (config.value("openSaveDir", Some("value")) == Some("2"))
         .then(|| {
             let folder = config.value("openSaveDir", Some("defaultDirPath"))?;
-            npp_core::doc::open_save_folder("2", folder, "", |name| std::env::var(name).ok())
+            doc::open_save_folder("2", folder, "", |name| std::env::var(name).ok())
         })
         .flatten()
         .map(PathBuf::from)
-        .filter(|folder| folder.is_absolute() && folder.is_dir());
+        .filter(|folder| folder.is_absolute() && folder.is_dir())
+        .filter(|folder| {
+            crate::lifecycle::settings_folder(cx)
+                .is_none_or(|settings| !is_within(folder, &settings))
+        });
     Some(chosen.unwrap_or(documents))
+}
+
+/// Whether `folder` is `outer` or in it, by the folders themselves, however each is spelled.
+fn is_within(folder: &Path, outer: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let identity = |path: &Path| {
+        let found = std::fs::metadata(path).ok()?;
+        Some((found.dev(), found.ino()))
+    };
+    let Some(outer) = identity(outer) else {
+        return false;
+    };
+    // A folder that cannot be resolved is not used either.
+    std::fs::canonicalize(folder).map_or(true, |folder| {
+        folder
+            .ancestors()
+            .any(|above| identity(above) == Some(outer))
+    })
 }
 
 fn untitled(multi: &MultiWorkspace, cx: &App) -> Vec<Untitled> {
@@ -132,15 +156,30 @@ async fn save(
         .context("no documents")?;
     let title = documents.untitled_title(&buffer).context("no title")?;
     let now = crate::lifecycle::local_time()?;
+    let (snapshot, format) = cx.update(|_, cx| {
+        let format = documents
+            .format_of(&buffer, cx)
+            .and_then(|(format, _)| format);
+        (buffer.read(cx).text_snapshot(), format)
+    })?;
+    let format = format.context("no format")?;
+    let checked = snapshot.clone();
     // The first look at a folder in Documents may wait for macOS to ask the user.
-    let path = smol::unblock(move || new_path(&folder, &title, now)).await;
+    let path = smol::unblock(move || {
+        reads_back(&checked.text(), &format).then(|| new_path(&folder, &title, now))
+    })
+    .await
+    .context("its file would not read back as its text")?;
     let (worktree, relative) = project
         .update(cx, |project, cx| {
             project.find_or_create_worktree(&path, true, cx)
         })
         .await?;
     let saved = cx.update(|window, cx| {
-        if !unsaved(&buffer, cx) || !documents.approve_new(buffer.entity_id(), &path) {
+        if !unsaved(&buffer, cx)
+            || buffer.read(cx).version() != *snapshot.version()
+            || !documents.approve_new(buffer.entity_id(), &path)
+        {
             return None;
         }
         let to = ProjectPath {
@@ -150,16 +189,26 @@ async fn save(
         Some(item.save_as(project.clone(), to, window, cx))
     })?;
     saved
-        .with_context(|| format!("{} cannot be created", path.display()))?
-        .await?;
-    ensure!(path.is_file(), "{} was not created", path.display());
-    Ok(())
+        .with_context(|| format!("{} cannot be created now", path.display()))?
+        .await
+}
+
+/// Whether a file of `text` in `format` opens as the same text: not one its encoding cannot hold,
+/// a leading U+FEFF that would open as a BOM, or UTF-16 that no BOM announces and none can detect.
+fn reads_back(text: &str, format: &Format) -> bool {
+    let encoding = format
+        .code_page
+        .map_or(Encoding::Undecided, Encoding::CodePage);
+    doc::encode(text, format)
+        .ok()
+        .and_then(|bytes| doc::decode(&bytes, encoding).ok())
+        .is_some_and(|(back, _)| back == text)
 }
 
 /// A file of `title`'s name in `folder` that is not there yet: `.txt` unless the title has an
 /// extension, and with the time, as Notepad++ names a backup, when that name is taken.
 fn new_path(folder: &Path, title: &str, now: LocalTime) -> PathBuf {
-    let title = npp_core::doc::content_tab_name(title);
+    let title = doc::content_tab_name(title);
     let title = title.trim_matches(['.', ' ']);
     let (stem, extension) = title
         .rsplit_once('.')

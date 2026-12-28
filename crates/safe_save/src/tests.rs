@@ -919,6 +919,7 @@ fn a_swap_that_takes_out_a_newer_revision_of_the_same_file_is_undone() {
         b"mine\n",
         &binding,
         binding.revision(),
+        Publish::Save,
         &mut Seams {
             step: Some(&mut hook),
             ..Seams::default()
