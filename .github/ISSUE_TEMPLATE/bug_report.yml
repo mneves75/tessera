@@ -18,7 +18,7 @@ body:
     attributes:
       label: Version
       description: Version shown in About or commit SHA
-      placeholder: "1.0.0-beta.1"
+      placeholder: "1.0.0-beta.2"
     validations:
       required: true
   - type: input

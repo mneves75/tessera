@@ -58,7 +58,7 @@ No fix is pending for these; they leave with a Zed bump. No locked version is ya
 
 ## Record
 
-- Date: 2026-12-27, for 1.0.0-beta.1.
+- Date: 2026-12-27, for 1.0.0-beta.2.
 - Command: cargo audit --file Cargo.lock --no-fetch. 0 unignored vulnerabilities and 8 allowed
   warnings, all unmaintained, among 1,287 locked packages. Without the ignore list it reports only
   the three rows above and those eight.
