@@ -3591,6 +3591,41 @@ mod tests {
             b"mine\n"
         );
         assert_eq!(rig.session().main_view.files.len(), 2);
+
+        // `-settingsDir=` may name the fallback too, or a folder above it not made yet.
+        let settings = rig.settings.path().to_path_buf();
+        for folder in [settings.clone(), settings.join("new")] {
+            untitled_folder(folder, cx);
+            let buffer = draft("mine\n", cx).await;
+            let (quits, asked) = answered(cx.update(quit), &["Cancel"], cx);
+            assert!(!quits);
+            assert_eq!(asked.len(), 1, "{asked:?}");
+            assert!(buffer.read_with(cx, |buffer, _| buffer.has_unsaved_edits()));
+            let (quits, _) = answered(cx.update(quit), &["No"], cx);
+            assert!(quits);
+        }
+    }
+
+    /// A file holds only its bytes, so a plain open of them decides: a character the first block
+    /// cuts (ENC-EX-5) is no reason to ask, and Windows-1252 text whose bytes are UTF-8 is one.
+    #[test]
+    fn a_plain_open_decides_whether_an_untitled_document_reads_back() {
+        use npp_core::doc::{Encoding, Format};
+        let plain = crate::documents::load_options(Encoding::Undecided);
+        let utf8 = npp_core::doc::load("\u{e9}\n".as_bytes(), &plain)
+            .expect("UTF-8")
+            .format;
+        let ansi = Format {
+            code_page: plain.default_code_page.into(),
+            ..utf8.clone()
+        };
+        let cut = format!("{}\u{1F600}\n", "a".repeat(131_075));
+        assert!(crate::quit_saves::reads_back(&cut, &utf8, &plain));
+        assert!(!crate::quit_saves::reads_back(
+            "\u{c3}\u{a9}\n",
+            &ansi,
+            &plain
+        ));
     }
 
     /// An untitled document whose file would open as other text is asked about, not saved.

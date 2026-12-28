@@ -11,7 +11,7 @@ use anyhow::Context as _;
 use editor::Editor;
 use gpui::{App, AsyncApp, AsyncWindowContext, Entity, Global, WindowHandle};
 use language::Buffer;
-use npp_core::doc::{self, Encoding, Format};
+use npp_core::doc::{self, Encoding, Format, LoadOptions};
 use npp_core::snapshot::{LocalTime, payload_name};
 use project::{Project, ProjectPath};
 use workspace::{MultiWorkspace, item::ItemHandle};
@@ -63,12 +63,14 @@ pub(crate) async fn save_untitled(windows: &[WindowHandle<MultiWorkspace>], cx: 
 
 /// Preferences › Default Directory's own folder (`openSaveDir` 2) while it exists, else
 /// [`DocumentsFolder`]; none with the setting off. The settings folder and those in it are never
-/// used: Tessera writes `session.xml` and others there, over a document of the same name.
+/// used, not even as [`DocumentsFolder`] (`-settingsDir=` may name it): Tessera writes
+/// `session.xml` and others there, over a document of the same name.
 fn default_folder(cx: &App) -> Option<PathBuf> {
     if !crate::tessera_defaults::SAVE_UNTITLED_AT_QUIT.get(cx) {
         return None;
     }
     let documents = cx.try_global::<DocumentsFolder>()?.0.clone();
+    let settings = crate::lifecycle::settings_folder(cx)?;
     let config = &cx.try_global::<crate::preferences::Preferences>()?.config;
     let chosen = (config.value("openSaveDir", Some("value")) == Some("2"))
         .then(|| {
@@ -77,30 +79,33 @@ fn default_folder(cx: &App) -> Option<PathBuf> {
         })
         .flatten()
         .map(PathBuf::from)
-        .filter(|folder| folder.is_absolute() && folder.is_dir())
-        .filter(|folder| {
-            crate::lifecycle::settings_folder(cx)
-                .is_none_or(|settings| !is_within(folder, &settings))
-        });
-    Some(chosen.unwrap_or(documents))
+        .filter(|folder| folder.is_absolute() && folder.is_dir());
+    chosen
+        .into_iter()
+        .chain([documents])
+        .find(|folder| !is_within(folder, &settings))
 }
 
-/// Whether `folder` is `outer` or in it, by the folders themselves, however each is spelled.
+/// Whether `folder` is `outer` or in it, by the folders themselves, however each is spelled. Of a
+/// folder not made yet, the nearest one above it that exists decides.
 fn is_within(folder: &Path, outer: &Path) -> bool {
     use std::os::unix::fs::MetadataExt as _;
     let identity = |path: &Path| {
         let found = std::fs::metadata(path).ok()?;
         Some((found.dev(), found.ino()))
     };
+    // Unknown counts as within: such a folder is not used.
     let Some(outer) = identity(outer) else {
-        return false;
+        return true;
     };
-    // A folder that cannot be resolved is not used either.
-    std::fs::canonicalize(folder).map_or(true, |folder| {
-        folder
-            .ancestors()
-            .any(|above| identity(above) == Some(outer))
-    })
+    folder
+        .ancestors()
+        .find_map(|above| std::fs::canonicalize(above).ok())
+        .is_none_or(|folder| {
+            folder
+                .ancestors()
+                .any(|above| identity(above) == Some(outer))
+        })
 }
 
 fn untitled(multi: &MultiWorkspace, cx: &App) -> Vec<Untitled> {
@@ -164,9 +169,10 @@ async fn save(
     })?;
     let format = format.context("no format")?;
     let checked = snapshot.clone();
+    let plain_open = documents.load_options(Encoding::Undecided);
     // The first look at a folder in Documents may wait for macOS to ask the user.
     let path = smol::unblock(move || {
-        reads_back(&checked.text(), &format).then(|| new_path(&folder, &title, now))
+        reads_back(&checked.text(), &format, &plain_open).then(|| new_path(&folder, &title, now))
     })
     .await
     .context("its file would not read back as its text")?;
@@ -193,16 +199,14 @@ async fn save(
         .await
 }
 
-/// Whether a file of `text` in `format` opens as the same text: not one its encoding cannot hold,
-/// a leading U+FEFF that would open as a BOM, or UTF-16 that no BOM announces and none can detect.
-fn reads_back(text: &str, format: &Format) -> bool {
-    let encoding = format
-        .code_page
-        .map_or(Encoding::Undecided, Encoding::CodePage);
+/// Whether a file of `text` in `format` opens as the same text with `plain_open`, which knows only
+/// its bytes: not one its encoding cannot hold, a leading U+FEFF that would open as a BOM, or bytes
+/// that detection takes for another encoding.
+pub(crate) fn reads_back(text: &str, format: &Format, plain_open: &LoadOptions) -> bool {
     doc::encode(text, format)
         .ok()
-        .and_then(|bytes| doc::decode(&bytes, encoding).ok())
-        .is_some_and(|(back, _)| back == text)
+        .and_then(|bytes| doc::load(&bytes, plain_open).ok())
+        .is_some_and(|loaded| loaded.text == text)
 }
 
 /// A file of `title`'s name in `folder` that is not there yet: `.txt` unless the title has an

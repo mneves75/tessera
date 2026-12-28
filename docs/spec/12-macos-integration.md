@@ -652,8 +652,9 @@ untitled ones first, so quit does not ask about them and they reopen as files (o
   which is Quit. Closing a tab, Close All and closing one window of several ask as before.
 - Each untitled document with unsaved text becomes a new file in the default folder: Preferences ›
   Default Directory's own folder while that option is chosen and the folder exists (`openSaveDir` 2,
-  FILE-DIR-1), else `~/Documents/Tessera`, made when missing. A folder in Tessera's settings folder
-  is never used, since quit writes `session.xml` there. A run with `TESSERA_DATA_DIR` uses that
+  FILE-DIR-1), else `~/Documents/Tessera`, made when missing. Tessera's settings folder and those in it
+  are never used, not even as that fallback, since quit writes `session.xml` there; with neither folder
+  usable, quit asks. A run with `TESSERA_DATA_DIR` uses that
   folder's `Documents`.
 - The file is named after the tab, with `.txt` when the name has no extension (`new 1.txt`). A taken
   name gets the time, as Notepad++ names a backup (`new 1@2026-12-27_204100.txt`). The save goes
@@ -669,6 +670,7 @@ untitled ones first, so quit does not ask about them and they reopen as files (o
   payload and would ask.
 - Tests: `quit_saves_untitled_documents_in_the_default_folder`,
   `quit_asks_about_an_untitled_document_it_cannot_save`,
+  `a_plain_open_decides_whether_an_untitled_document_reads_back`,
   `quit_saves_untitled_documents_as_the_preferences_say`,
   `quit_never_saves_a_document_among_the_settings`,
   `quit_asks_about_an_untitled_document_that_would_not_read_back`.
