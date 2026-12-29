@@ -29,6 +29,10 @@ struct EditorScreen: View {
     @State private var canRedo = false
     @State private var saveFeedbackTrigger = 0
     @State private var saveFailureTrigger = 0
+    @State private var isSaving = false
+    @State private var showSaveError = false
+    @State private var editConfirmation = 0
+    @State private var replacementTaskID: UUID?
 
     // Inline Boost Find & Replace state
     @State private var findPattern = ""
@@ -89,6 +93,7 @@ struct EditorScreen: View {
                     currentMatchIndex: currentMatchIndex,
                     truncated: findTruncated,
                     isRunning: activeFindTask != nil || model.isBackgroundOperationRunning,
+                    isReplacing: activeFindTask != nil && replacementTaskID == activeFindTaskID,
                     isReadOnly: isEditingDisabled,
                     onFindMatches: { runInlineSearch() },
                     onPreviousMatch: { stepMatch(delta: -1) },
@@ -222,17 +227,12 @@ struct EditorScreen: View {
         .onChange(of: findDotMatchesNewline) { resetSearchMatches() }
         .onChange(of: model.revision) { resetSearchMatches() }
         .onChange(of: model.syncedLoadGeneration) { resetSearchMatches() }
+        .onChange(of: model.issue?.message) { _, message in
+            if message != nil { statusBanner = nil }
+        }
         .onDisappear {
             activeFindTask?.cancel()
             activeFindTask = nil
-        }
-        .task(id: statusBannerSequence) {
-            guard let message = statusBanner else { return }
-            AccessibilityNotification.Announcement(message).post()
-            // About three seconds, longer for the few multi-clause messages.
-            try? await Task.sleep(for: .seconds(max(3, Double(message.count) / 15)))
-            guard !Task.isCancelled else { return }
-            statusBanner = nil
         }
         .onChange(of: findError) { _, message in
             if let message {
@@ -240,7 +240,12 @@ struct EditorScreen: View {
             }
         }
         .sensoryFeedback(.success, trigger: saveFeedbackTrigger)
+        .sensoryFeedback(.impact(weight: .light), trigger: editConfirmation)
         .sensoryFeedback(.error, trigger: saveFailureTrigger)
+        .alert("Couldn’t Save Document", isPresented: $showSaveError) {
+            Button("Try Again") { saveNow() }
+            Button("Cancel", role: .cancel) {}
+        }
         .navigationTitle(documentTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -319,7 +324,7 @@ struct EditorScreen: View {
                     Button("Save Now", systemImage: "square.and.arrow.down") {
                         saveNow()
                     }
-                    .disabled(isEditingDisabled)
+                    .disabled(isEditingDisabled || isSaving)
                     Button("Save UTF-8 Copy…", systemImage: "square.and.arrow.up.on.square") {
                         onExportUtf8Copy()
                     }
@@ -331,16 +336,10 @@ struct EditorScreen: View {
                 Button(action: onSaveAndClose) {
                     // The spinner takes the label's place, so the toolbar keeps its layout.
                     Text("Done")
-                        .opacity(model.isClosing ? 0 : 1)
-                        .overlay {
-                            if model.isClosing {
-                                ProgressView()
-                                    .controlSize(.small)
-                            }
-                        }
+                        .delayedProgress(model.isClosing || isSaving)
                 }
-                .disabled(model.isClosing)
-                .accessibilityLabel(model.isClosing ? "Saving and closing" : "Done")
+                .disabled(model.isClosing || isSaving)
+                .accessibilityLabel(model.isClosing ? "Saving and closing" : (isSaving ? "Saving" : "Done"))
             }
         }
         .sheet(isPresented: $showAllMatchesSheet) {
@@ -425,11 +424,16 @@ struct EditorScreen: View {
                 StatusFeedbackBanner(message: statusBanner) {
                     self.statusBanner = nil
                 }
+                .id(statusBannerSequence)
             }
         }
     }
 
     private func showStatus(_ message: String) {
+        guard model.issue == nil else {
+            AccessibilityNotification.Announcement(message).post()
+            return
+        }
         statusBanner = message
         statusBannerSequence &+= 1
     }
@@ -544,6 +548,7 @@ struct EditorScreen: View {
 
             Button("Close Document", action: onSaveAndClose)
                 .keyboardShortcut("w", modifiers: .command)
+                .disabled(isSaving)
         }
         .opacity(0)
         .frame(width: 0, height: 0)
@@ -558,9 +563,12 @@ struct EditorScreen: View {
 
     @MainActor
     private func saveNow() {
-        guard !isEditingDisabled else { return }
+        guard !isEditingDisabled, !isSaving else { return }
+        statusBanner = nil
+        isSaving = true
         let box = SendableDocumentBox(value: document)
         Task { @MainActor in
+            defer { isSaving = false }
             let doc = box.value
             let ok = await doc.save(to: doc.fileURL, for: .forOverwriting)
             doc.syncFromState()
@@ -569,6 +577,7 @@ struct EditorScreen: View {
                 showStatus("Saved.")
             } else {
                 saveFailureTrigger += 1
+                if model.issue == nil { showSaveError = true }
             }
         }
     }
@@ -599,8 +608,11 @@ struct EditorScreen: View {
     }
 
     private func resetSearchMatches() {
-        activeFindTask?.cancel()
-        activeFindTask = nil
+        // A replacement must finish its revision check and explain a discarded result.
+        if replacementTaskID != activeFindTaskID {
+            activeFindTask?.cancel()
+            activeFindTask = nil
+        }
         findMatches = []
         findTruncated = false
         currentMatchIndex = 0
@@ -617,6 +629,10 @@ struct EditorScreen: View {
 
     private func runInlineSearch() {
         guard !findPattern.isEmpty else { return }
+        guard activeFindTask == nil, !model.isBackgroundOperationRunning else {
+            findError = "Previous document operation is still finishing."
+            return
+        }
         let source = model.text
         let pat = findPattern
         let mc = findMatchCase
@@ -626,7 +642,6 @@ struct EditorScreen: View {
         let targetRevision = model.revision
         let targetGeneration = model.syncedLoadGeneration
 
-        activeFindTask?.cancel()
         let taskID = UUID()
         activeFindTaskID = taskID
         activeFindTask = Task {
@@ -679,7 +694,9 @@ struct EditorScreen: View {
     }
 
     private func runInlineReplaceAll() {
-        guard !isEditingDisabled, !findPattern.isEmpty else { return }
+        guard !isEditingDisabled, !findPattern.isEmpty, activeFindTask == nil,
+              !model.isBackgroundOperationRunning else { return }
+        findError = nil
         let source = model.text
         let pat = findPattern
         let rep = findReplacement
@@ -691,8 +708,8 @@ struct EditorScreen: View {
         let targetRevision = model.revision
         let targetGeneration = model.syncedLoadGeneration
 
-        activeFindTask?.cancel()
         let taskID = UUID()
+        replacementTaskID = taskID
         activeFindTaskID = taskID
         activeFindTask = Task {
             defer {
@@ -716,8 +733,8 @@ struct EditorScreen: View {
                     findError = "Previous document operation is still finishing."
                     return
                 }
-                guard !Task.isCancelled,
-                      pat == findPattern,
+                guard !Task.isCancelled else { return }
+                guard pat == findPattern,
                       rep == findReplacement,
                       mc == findMatchCase,
                       dot == findDotMatchesNewline,
@@ -736,6 +753,7 @@ struct EditorScreen: View {
                     expectedRevision: targetRevision
                 ) {
                 case .applied:
+                    editConfirmation &+= 1
                     findMatches = []
                     findError = nil
                     showStatus(

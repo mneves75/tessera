@@ -108,8 +108,7 @@ struct EditorTelemetryBar: View {
                 Button("Line Numbers", systemImage: "list.number") {
                     showLineNumbers.toggle()
                 }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
+                .buttonStyle(TesseraIconButtonStyle())
                 .foregroundStyle(showLineNumbers ? TesseraTheme.accent : .secondary)
                 .frame(width: 44, height: 44)
                 .hoverEffect(.highlight)
@@ -117,8 +116,7 @@ struct EditorTelemetryBar: View {
                 Button("Word Wrap", systemImage: wrapLines ? "text.word.spacing" : "arrow.left.and.right.text.vertical") {
                     wrapLines.toggle()
                 }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
+                .buttonStyle(TesseraIconButtonStyle())
                 .foregroundStyle(wrapLines ? TesseraTheme.accent : .secondary)
                 .frame(width: 44, height: 44)
                 .hoverEffect(.highlight)

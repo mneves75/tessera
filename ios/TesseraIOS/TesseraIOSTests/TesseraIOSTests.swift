@@ -2089,6 +2089,57 @@ final class TesseraIOSTests: XCTestCase {
     }
 
     @MainActor
+    func testDelayedProgressSkipsFastWorkAndAppearsForSlowWork() async throws {
+        struct Probe: ProgressViewStyle {
+            let appeared: () -> Void
+            func makeBody(configuration: Configuration) -> some View {
+                Color.clear.onAppear(perform: appeared)
+            }
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        var appearances = 0
+        func label(_ running: Bool) -> some View {
+            Text("Replace All").delayedProgress(running)
+                .progressViewStyle(Probe { appearances += 1 })
+        }
+        let host = UIHostingController(rootView: label(true))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        host.rootView = label(false)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(appearances, 0)
+        host.rootView = label(true)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(appearances, 1)
+    }
+
+    @MainActor
+    func testFindAndReplaceKeepTheirSizeDuringOperations() {
+        for width in [320.0, 390.0, 1024.0] {
+            for typeSize in [DynamicTypeSize.large, .accessibility3] {
+                func size(running: Bool, replacing: Bool) -> CGSize {
+                    let bar = InlineFindBar(
+                        pattern: .constant("alpha"), replacement: .constant("beta"),
+                        matchCase: .constant(false), dotMatchesNewline: .constant(false),
+                        showReplaceRow: .constant(true), matches: [], currentMatchIndex: 0,
+                        truncated: false, isRunning: running, isReplacing: replacing, isReadOnly: false,
+                        onFindMatches: {}, onPreviousMatch: {}, onNextMatch: {},
+                        onReplaceAll: {}, onOpenAllMatches: {}, onClose: {}
+                    ).dynamicTypeSize(typeSize)
+                    return UIHostingController(rootView: bar).sizeThatFits(in: CGSize(width: width, height: 1000))
+                }
+                let idle = size(running: false, replacing: false)
+                XCTAssertEqual(size(running: true, replacing: false), idle)
+                XCTAssertEqual(size(running: true, replacing: true), idle)
+            }
+        }
+    }
+
+    @MainActor
     func testEditorBarsKeepTheirSizeAsCountsAndWrappingChange() {
         for width in [320.0, 390.0, 1024.0] {
             for typeSize in [DynamicTypeSize.large, .accessibility3] {

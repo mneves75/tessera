@@ -11,6 +11,7 @@ struct InlineFindBar: View {
     let currentMatchIndex: Int
     let truncated: Bool
     let isRunning: Bool
+    let isReplacing: Bool
     let isReadOnly: Bool
 
     let onFindMatches: () -> Void
@@ -71,10 +72,15 @@ struct InlineFindBar: View {
                         .frame(minHeight: 44)
                         .background { fieldChrome }
 
-                    Button("Replace All", action: onReplaceAll)
-                        .font(.caption.weight(.semibold))
-                        .buttonStyle(TesseraChipButtonStyle(emphasis: .prominent))
-                        .disabled(pattern.isEmpty || isReadOnly || isRunning)
+                    Button(action: onReplaceAll) {
+                        Text("Replace All")
+                            .font(.caption.weight(.semibold))
+                            .delayedProgress(isReplacing)
+                            .tint(TesseraTheme.elevated)
+                    }
+                    .accessibilityLabel(isReplacing ? "Replacing matches" : "Replace All")
+                    .buttonStyle(TesseraChipButtonStyle(emphasis: .prominent))
+                    .disabled(pattern.isEmpty || isReadOnly || isRunning)
                 }
             }
         }
@@ -195,18 +201,12 @@ struct InlineFindBar: View {
         Button(action: onFindMatches) {
             Text("Find")
                 .font(.caption.weight(.semibold))
-                .opacity(isRunning ? 0 : 1)
-                .overlay {
-                    if isRunning {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(TesseraTheme.elevated)
-                    }
-                }
+                .delayedProgress(isRunning && !isReplacing)
+                .tint(TesseraTheme.elevated)
         }
         .buttonStyle(TesseraChipButtonStyle(emphasis: .prominent))
         .disabled(pattern.isEmpty || isRunning)
-        .accessibilityLabel(isRunning ? "Searching" : "Find")
+        .accessibilityLabel(isRunning && !isReplacing ? "Searching" : "Find")
     }
 
     // Reserve the widest expected value so results arriving or clearing never resize the bar.
