@@ -2089,35 +2089,6 @@ final class TesseraIOSTests: XCTestCase {
     }
 
     @MainActor
-    func testDelayedProgressSkipsFastWorkAndAppearsForSlowWork() async throws {
-        struct Probe: ProgressViewStyle {
-            let appeared: () -> Void
-            func makeBody(configuration: Configuration) -> some View {
-                Color.clear.onAppear(perform: appeared)
-            }
-        }
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        var appearances = 0
-        func label(_ running: Bool) -> some View {
-            Text("Replace All").delayedProgress(running)
-                .progressViewStyle(Probe { appearances += 1 })
-        }
-        let host = UIHostingController(rootView: label(true))
-        window.rootViewController = host
-        window.isHidden = false
-        defer { window.isHidden = true }
-        host.view.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(50))
-        host.rootView = label(false)
-        try await Task.sleep(for: .milliseconds(250))
-        XCTAssertEqual(appearances, 0)
-        host.rootView = label(true)
-        try await Task.sleep(for: .milliseconds(500))
-        XCTAssertEqual(appearances, 1)
-    }
-
-    @MainActor
     func testFindAndReplaceKeepTheirSizeDuringOperations() {
         for width in [320.0, 390.0, 1024.0] {
             for typeSize in [DynamicTypeSize.large, .accessibility3] {

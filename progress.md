@@ -5,7 +5,9 @@ What is being worked on now. The release is in [CHANGELOG.md](CHANGELOG.md), and
 
 ## 1.0.0-beta.3
 
-TesseraIOS 1.0.0 (9) keeps editor controls stable while saving, searching and replacing.
+TesseraIOS 1.0.0 (10) keeps editor controls stable while saving, searching and replacing.
+Build 9 passed 77 simulator tests and launched on an iPhone. Build 10 expands the search counter
+to 10,000 matches and puts the full 44-point touch area inside each status button.
 The repository tag and App Store distribution have separate version numbers and approval steps.
 
 The menu sweep and the lag check last ran on development build beta 12

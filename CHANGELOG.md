@@ -2,9 +2,9 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
-## 1.0.0-beta.3 — 2026-12-29
+## 1.0.0-beta.3 — 2026-12-30
 
-### Tessera on iPhone and iPad — 1.0.0 (9)
+### Tessera on iPhone and iPad — 1.0.0 (10)
 
 - Save Now and ⌘S ignore repeated requests while a manual save is running. When a save
   fails without a document-specific error, the editor offers a retry.

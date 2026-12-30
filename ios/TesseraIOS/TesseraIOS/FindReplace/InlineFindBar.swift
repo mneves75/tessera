@@ -141,14 +141,14 @@ struct InlineFindBar: View {
 
     private var matchCounter: some View {
         reserved(
-            "000/000+",
+            "00000/00000+",
             displaying: matches.isEmpty ? "" : "\(currentMatchIndex + 1)/\(matches.count)\(truncated ? "+" : "")",
             alignment: .trailing
         )
         .font(.caption.monospaced())
         .monospacedDigit()
         .foregroundStyle(.secondary)
-        .accessibilityLabel("Match \(currentMatchIndex + 1) of \(matches.count)\(truncated ? " or more" : "")")
+        .accessibilityLabel(matches.isEmpty ? "" : "Match \(currentMatchIndex + 1) of \(matches.count)\(truncated ? " or more" : "")")
         .accessibilityHidden(matches.isEmpty)
     }
 
