@@ -744,6 +744,7 @@ struct EditorScreen: View {
                     return
                 }
                 guard result.count > 0 || result.truncated else {
+                    findError = nil
                     showStatus("Replaced 0 matches.")
                     return
                 }
