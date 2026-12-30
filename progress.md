@@ -6,8 +6,10 @@ What is being worked on now. The release is in [CHANGELOG.md](CHANGELOG.md), and
 ## 1.0.0-beta.3
 
 TesseraIOS 1.0.0 (10) keeps editor controls stable while saving, searching and replacing.
-Build 9 passed 77 simulator tests and launched on an iPhone. Build 10 expands the search counter
-to 10,000 matches and puts the full 44-point touch area inside each status button.
+Build 10 passed 76 tests on the iOS 27.3 simulator. With Reduce Motion on, the navigation buttons
+stayed in place at zero, two and over 10,000 matches. Both status buttons measured 44 points high.
+The signed build installed on an iPhone. The device was locked at launch, so the last confirmed
+launch on hardware is still build 9.
 The repository tag and App Store distribution have separate version numbers and approval steps.
 
 The menu sweep and the lag check last ran on development build beta 12
