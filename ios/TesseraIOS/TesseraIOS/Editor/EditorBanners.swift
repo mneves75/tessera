@@ -61,6 +61,12 @@ struct ErrorBanner: View {
 struct StatusFeedbackBanner: View {
     let message: String
     let onDismiss: () -> Void
+    @State private var hovering = false
+    private enum Element: Hashable { case message, dismiss }
+    @AccessibilityFocusState private var focused: Element?
+    @FocusState private var dismissFocused: Bool
+
+    private var paused: Bool { hovering || focused != nil || dismissFocused }
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -73,13 +79,24 @@ struct StatusFeedbackBanner: View {
                 .font(.footnote)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityFocused($focused, equals: .message)
             Button("Dismiss Status", systemImage: "xmark", action: onDismiss)
                 .buttonStyle(TesseraIconButtonStyle())
+                .accessibilityFocused($focused, equals: .dismiss)
+                .focused($dismissFocused)
         }
         .padding(.leading, 14)
         .padding(.trailing, 4)
         .padding(.vertical, 4)
         .bannerSurface(tint: TesseraTheme.emeraldSuccess.opacity(0.10))
+        .onHover { hovering = $0 }
+        .onAppear { AccessibilityNotification.Announcement(message).post() }
+        .task(id: paused) {
+            guard !paused else { return }
+            try? await Task.sleep(for: .seconds(max(3, Double(message.count) / 15)))
+            guard !Task.isCancelled else { return }
+            onDismiss()
+        }
     }
 }
 

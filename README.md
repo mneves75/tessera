@@ -1,4 +1,4 @@
-# Tessera (`1.0.0-beta.2`)
+# Tessera (`1.0.0-beta.3`)
 
 A native macOS text editor compatible with Notepad++ v8.9.9 (working name; GPL-3.0-or-later),
 together with **Agents Notes**, a cross-platform (macOS & Linux) Markdown notes app built on the
@@ -10,7 +10,7 @@ crates (**v1.33.0**), with Notepad++'s menu bar and behavior on top, and opt-in 
 user-defined languages, shortcuts, macros and sessions, and edits, searches and converts encodings
 as Notepad++ does.
 
-> **Status:** `1.0.0-beta.2` — feature-complete public beta. See [CHANGELOG.md](CHANGELOG.md) and
+> **Status:** `1.0.0-beta.3` — feature-complete public beta. See [CHANGELOG.md](CHANGELOG.md) and
 > [docs/SECURITY.md](docs/SECURITY.md) for verified boundaries and known residuals.
 
 Measurements are in [docs/specs/perf-hillclimb](docs/specs/perf-hillclimb), named after the
@@ -18,7 +18,7 @@ development build they were made on.
 [The latest](docs/specs/perf-hillclimb/beta-12.md) has typing lag and a sweep of the 480 menu commands.
 The [formal model inventory](docs/formal/README.md) lists the workflows and their assumptions.
 
-## What Tessera does (`1.0.0-beta.2`)
+## What Tessera does (`1.0.0-beta.3`)
 
 - **Commands:** 478 of Notepad++'s 480 main-menu commands are performed (57 by a Zed action, 421
   by Tessera code that follows Notepad++'s source). `View › View Current File in › IE` is adapted
@@ -61,7 +61,15 @@ The [formal model inventory](docs/formal/README.md) lists the workflows and thei
 - **Local by default:** editing and search stay completely local. Asking `pi` or an ACP agent,
   opening a link, or launching a user command are the only actions that can reach external services.
 
-## Agents Notes (`1.0.0-beta.2`)
+## Tessera on iPhone and iPad
+
+Open a text document in Files. Use **Editor Tools → Find & Replace** to preview matches or
+replace them. If the document changes during replacement, Tessera discards the stale result.
+Use **Undo** to reverse an applied edit. **Save Now** and ⌘S share one save operation at a time.
+When a save fails, check the error before retrying. **Reduce Motion** keeps press feedback
+without scaling controls.
+
+## Agents Notes (`1.0.0-beta.3`)
 
 `crates/agentnotes` is the companion app in this workspace for **macOS and Linux**: a Markdown
 notes app on Tessera's engine with MiaoYan's library, editor and preview, Tessera's search and text

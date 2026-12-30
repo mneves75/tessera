@@ -121,9 +121,10 @@ struct DocumentInspectorView: View {
                     // under a finger when background work starts or ends.
                     HStack(spacing: 8) {
                         Text("Line Operations")
-                        ProgressView()
-                            .controlSize(.small)
-                            .opacity(isRunning ? 1 : 0)
+                        Color.clear
+                            .frame(width: 20, height: 20)
+                            .delayedProgress(isRunning)
+                            .accessibilityElement()
                             .accessibilityLabel("Operation in progress")
                             .accessibilityHidden(!isRunning)
                     }
@@ -169,6 +170,9 @@ struct DocumentInspectorView: View {
             } message: {
                 Text("Undecodable bytes from the original file were replaced when loading.")
             }
+            .onChange(of: transformError) { _, message in
+                if let message { AccessibilityNotification.Announcement(message).post() }
+            }
             .onDisappear {
                 activeTask?.cancel()
                 activeTask = nil
@@ -188,7 +192,7 @@ struct DocumentInspectorView: View {
         let currentEol = eol
         let currentExceptions = exceptions
         let targetRevision = documentRevision
-        activeTask?.cancel()
+        transformError = nil
         let taskID = UUID()
         activeTaskID = taskID
         activeTask = Task {

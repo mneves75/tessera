@@ -2,6 +2,18 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.0.0-beta.3 — 2026-12-30
+
+### Tessera on iPhone and iPad — 1.0.0 (10)
+
+- Save Now and ⌘S ignore repeated requests while a manual save is running. When a save
+  fails without a document-specific error, the editor offers a retry.
+- Find, Replace All, line operations and Done reserve space for progress. Quick actions
+  finish without flashing a spinner. Replace All reports discarded results when text changes.
+- Buttons keep their touch targets during presses. Reduce Motion turns off scaling.
+  Status messages stay visible while hovered or focused, and a successful replacement
+  gives light tactile feedback on supported devices.
+
 ## 1.0.0-beta.2 — 2026-12-28
 
 ### Tessera

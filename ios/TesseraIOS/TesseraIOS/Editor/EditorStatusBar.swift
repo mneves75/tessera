@@ -68,9 +68,10 @@ struct EditorTelemetryBar: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
                 .background(TesseraTheme.gutter, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(minHeight: 44)
         .fixedSize()
         .disabled(isClosing)
         .accessibilityLabel("Line \(cursorLine), Column \(cursorColumn)")
@@ -108,8 +109,7 @@ struct EditorTelemetryBar: View {
                 Button("Line Numbers", systemImage: "list.number") {
                     showLineNumbers.toggle()
                 }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
+                .buttonStyle(TesseraIconButtonStyle())
                 .foregroundStyle(showLineNumbers ? TesseraTheme.accent : .secondary)
                 .frame(width: 44, height: 44)
                 .hoverEffect(.highlight)
@@ -117,8 +117,7 @@ struct EditorTelemetryBar: View {
                 Button("Word Wrap", systemImage: wrapLines ? "text.word.spacing" : "arrow.left.and.right.text.vertical") {
                     wrapLines.toggle()
                 }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
+                .buttonStyle(TesseraIconButtonStyle())
                 .foregroundStyle(wrapLines ? TesseraTheme.accent : .secondary)
                 .frame(width: 44, height: 44)
                 .hoverEffect(.highlight)
@@ -153,9 +152,10 @@ struct EditorTelemetryBar: View {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(hasMixedEols ? TesseraTheme.amberWarning.opacity(0.6) : TesseraTheme.hairline, lineWidth: 1)
             }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(minHeight: 44)
         .fixedSize()
         .disabled(isClosing)
         .accessibilityLabel(hasMixedEols ? "Encoding \(encoding), mixed line endings defaulting to \(eol)" : "Encoding \(encoding), line ending \(eol)")

@@ -2089,6 +2089,28 @@ final class TesseraIOSTests: XCTestCase {
     }
 
     @MainActor
+    func testFindAndReplaceKeepTheirSizeDuringOperations() {
+        for width in [320.0, 390.0, 1024.0] {
+            for typeSize in [DynamicTypeSize.large, .accessibility3] {
+                func size(running: Bool, replacing: Bool) -> CGSize {
+                    let bar = InlineFindBar(
+                        pattern: .constant("alpha"), replacement: .constant("beta"),
+                        matchCase: .constant(false), dotMatchesNewline: .constant(false),
+                        showReplaceRow: .constant(true), matches: [], currentMatchIndex: 0,
+                        truncated: false, isRunning: running, isReplacing: replacing, isReadOnly: false,
+                        onFindMatches: {}, onPreviousMatch: {}, onNextMatch: {},
+                        onReplaceAll: {}, onOpenAllMatches: {}, onClose: {}
+                    ).dynamicTypeSize(typeSize)
+                    return UIHostingController(rootView: bar).sizeThatFits(in: CGSize(width: width, height: 1000))
+                }
+                let idle = size(running: false, replacing: false)
+                XCTAssertEqual(size(running: true, replacing: false), idle)
+                XCTAssertEqual(size(running: true, replacing: true), idle)
+            }
+        }
+    }
+
+    @MainActor
     func testEditorBarsKeepTheirSizeAsCountsAndWrappingChange() {
         for width in [320.0, 390.0, 1024.0] {
             for typeSize in [DynamicTypeSize.large, .accessibility3] {

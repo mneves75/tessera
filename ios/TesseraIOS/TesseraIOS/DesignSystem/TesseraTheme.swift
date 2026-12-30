@@ -29,6 +29,51 @@ enum TesseraTheme {
     }
 }
 
+private struct TactilePress: ViewModifier {
+    let pressed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var enabled
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(pressed && enabled && !reduceMotion ? 0.97 : 1)
+            .opacity(enabled ? (pressed ? 0.68 : 1) : 0.4)
+            .animation(reduceMotion ? nil : .easeOut(duration: pressed ? 0.08 : 0.14), value: pressed)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+    }
+}
+
+private struct DelayedProgress: ViewModifier {
+    let running: Bool
+    @State private var visible = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(running && visible ? 0 : 1)
+            .overlay {
+                if running && visible {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                }
+            }
+            .onChange(of: running) { _, active in
+                if !active { visible = false }
+            }
+            .task(id: running) {
+                guard running else { return }
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled else { return }
+                visible = true
+            }
+    }
+}
+
+extension View {
+    func delayedProgress(_ running: Bool) -> some View {
+        modifier(DelayedProgress(running: running))
+    }
+}
+
 /// Compact rounded chip whose tappable area is at least 44 × 44 pt, matching the status bar chips.
 struct TesseraChipButtonStyle: ButtonStyle {
     enum Emphasis {
@@ -38,8 +83,6 @@ struct TesseraChipButtonStyle: ButtonStyle {
     }
 
     var emphasis: Emphasis = .standard
-
-    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -56,9 +99,7 @@ struct TesseraChipButtonStyle: ButtonStyle {
                 case .prominent: EmptyView()
                 }
             }
-            .opacity(isEnabled ? (configuration.isPressed ? 0.55 : 1) : 0.4)
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
+            .modifier(TactilePress(pressed: configuration.isPressed))
     }
 
     private var background: Color {
@@ -72,14 +113,10 @@ struct TesseraChipButtonStyle: ButtonStyle {
 
 /// Borderless icon button with a 44 × 44 pt tappable area.
 struct TesseraIconButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .labelStyle(.iconOnly)
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
-            .opacity(isEnabled ? (configuration.isPressed ? 0.5 : 1) : 0.35)
+            .modifier(TactilePress(pressed: configuration.isPressed))
     }
 }
 
