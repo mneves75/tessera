@@ -7,5 +7,5 @@
 ignore = [
     "RUSTSEC-2026-0459",  # out of scope (O1): libsqlite3-sys, Zed's own database
     "RUSTSEC-2026-0253",  # not reachable: lru, keys cannot panic on drop
-    "RUSTSEC-2026-0724",  # low impact: zbus 5.19.0, Agents Notes on Linux; the 6.x copy is fixed
+    "RUSTSEC-2026-0740",  # low impact: zbus 6.9.0, Agents Notes on Linux; the 5.x copy is fixed at 5.19.2
 ]
