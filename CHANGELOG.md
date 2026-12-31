@@ -2,9 +2,9 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
-## 1.0.0-beta.3 — 2026-12-30
+## 1.0.0-beta.3 — 2026-12-31
 
-### Tessera on iPhone and iPad — 1.0.0 (10)
+### Tessera on iPhone and iPad — 1.0.0 (11)
 
 - Save Now and ⌘S ignore repeated requests while a manual save is running. When a save
   fails without a document-specific error, the editor offers a retry.
@@ -13,6 +13,16 @@ Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versionin
 - Buttons keep their touch targets during presses. Reduce Motion turns off scaling.
   Status messages stay visible while hovered or focused, and a successful replacement
   gives light tactile feedback on supported devices.
+- The app's bundle ID is now `com.mvneves.tessera`; `com.tessera.ios` belongs to another developer
+  team. iOS installs it beside a build with the old ID.
+- The app now carries a privacy manifest: no tracking, no collected data, and file timestamps read
+  only for the documents you open.
+
+### Dependencies
+
+- `tiny_http` 0.12.2, `zbus` 5.19.2 and `zvariant` 5.15.2 fix the security advisories published on
+  2026-12-29. One is left, in the `zbus` 6.9.0 that only Agents Notes for Linux uses
+  ([triage](docs/security/dependency-advisories.md)).
 
 ## 1.0.0-beta.2 — 2026-12-28
 

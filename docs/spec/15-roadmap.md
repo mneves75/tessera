@@ -23,7 +23,7 @@ command of v8.9.9's main menu, performed or shown disabled.
 The conformance oracle ([14-conformance.md](14-conformance.md)) is built during M1 and grows with
 each milestone.
 
-## State (`1.0.0-beta.3`, 2026-12-29)
+## State (`1.0.0-beta.3`, 2026-12-31)
 
 All milestones M0–M9, macOS power tools, Agents Notes (macOS & Linux), TesseraIOS & AgentNotesIOS (`iPhone`/`iPad`),
 and sandboxed ACP agents ship on **Zed v1.33.0** and **Rust 1.100.0**.
