@@ -260,6 +260,9 @@ struct EditorScreen: View {
                         textViewBox.textView?.undoManager?.redo()
                     }
                     .disabled(!canRedo || isEditingDisabled)
+                } label: {
+                    // iPhone collapses the group into one menu button, blank without this label.
+                    Label("Undo and Redo", systemImage: "arrow.uturn.backward")
                 }
                 .labelStyle(.iconOnly)
             }

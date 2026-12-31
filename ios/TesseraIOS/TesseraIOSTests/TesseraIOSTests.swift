@@ -2111,6 +2111,36 @@ final class TesseraIOSTests: XCTestCase {
     }
 
     @MainActor
+    func testStatusBarFitsEveryIPhoneWidthWithoutScrolling() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        func scrolls(_ view: UIView) -> Bool {
+            view is UIScrollView || view.subviews.contains(where: scrolls)
+        }
+        func bar(encoding: String, eol: String, width: Double) -> UIView {
+            let host = UIHostingController(rootView: EditorTelemetryBar(
+                cursorLine: 500_001, cursorColumn: 120,
+                stats: TextStats(lines: 500_001, words: 8_388_608, chars: 16_777_216, bytes: 16_777_216),
+                encoding: encoding, eol: eol, hasMixedEols: false,
+                wrapLines: .constant(true), showLineNumbers: .constant(true), isClosing: false,
+                onOpenInspector: {}, onOpenGoToLine: {}
+            ).dynamicTypeSize(.large))
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: width, height: 100)
+            window.rootViewController = host
+            window.isHidden = false
+            window.layoutIfNeeded()
+            window.isHidden = true
+            return window
+        }
+        for width in [375.0, 390.0, 402.0, 440.0] {
+            XCTAssertFalse(scrolls(bar(encoding: "UTF-8", eol: "LF", width: width)), "UTF-8 at \(width)")
+            XCTAssertFalse(scrolls(bar(encoding: "Windows-1252", eol: "CRLF", width: width)), "Windows-1252 at \(width)")
+        }
+        // The check itself must be able to fail: this encoding name cannot fit.
+        XCTAssertTrue(scrolls(bar(encoding: String(repeating: "W", count: 60), eol: "CRLF", width: 375)))
+    }
+
+    @MainActor
     func testEditorBarsKeepTheirSizeAsCountsAndWrappingChange() {
         for width in [320.0, 390.0, 1024.0] {
             for typeSize in [DynamicTypeSize.large, .accessibility3] {

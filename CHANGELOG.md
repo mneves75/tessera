@@ -2,6 +2,14 @@
 
 Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Tessera on iPhone and iPad — 1.0.0 (12)
+
+- On iPhone, the Undo and Redo button shows its icon and has a VoiceOver name. It was blank.
+- On iPhone, the status bar shows the whole encoding and line-ending button instead of cutting it
+  off. Line and size counts are in the Document Inspector.
+
 ## 1.0.0-beta.3 — 2026-12-31
 
 ### Tessera on iPhone and iPad — 1.0.0 (11)
