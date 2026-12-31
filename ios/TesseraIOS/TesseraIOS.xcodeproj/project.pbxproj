@@ -17,6 +17,7 @@
 		9800DCBF51E9F6736051FF17 /* DocumentBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D1B47003B13846231ECCC4B /* DocumentBrowserView.swift */; };
 		9CA6DADD1E379D57EF8BEBC5 /* DocumentInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA68C878A24559988FE082AE /* DocumentInspectorView.swift */; };
 		9F1B8C50E9A1A08077FC5099 /* TesseraBoundDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A8870B059B7A9D3ED45582A /* TesseraBoundDocument.swift */; };
+		B363014C086DA0DFE6D69C4B /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 4663BE9435B27ABA9EC4009E /* PrivacyInfo.xcprivacy */; };
 		BBC72178D1EF33FDEAA62DBE /* EditorScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1ECE0E8A3A1EBD436E3022FD /* EditorScreen.swift */; };
 		DD8E8433C09F8F660BBE55BF /* TesseraTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1CBD71FD0B2251AB321EA0D /* TesseraTheme.swift */; };
 		DFACCAA4B89FA076EFBBAAE8 /* EditorStatusBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6616813FB11531412703C81B /* EditorStatusBar.swift */; };
@@ -40,6 +41,7 @@
 		1ECE0E8A3A1EBD436E3022FD /* EditorScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorScreen.swift; sourceTree = "<group>"; };
 		2B567325196531DA4B9D42D0 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		448ABDBDFB5BFB4E7F3296BD /* TesseraIOSTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = TesseraIOSTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		4663BE9435B27ABA9EC4009E /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		4D1B47003B13846231ECCC4B /* DocumentBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentBrowserView.swift; sourceTree = "<group>"; };
 		4F43D040448479EF1D85DDB8 /* TesseraBridgingHeader.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TesseraBridgingHeader.h; sourceTree = "<group>"; };
 		57A48E3610FBF7905F4A70E5 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -74,6 +76,7 @@
 				85E714B47370818BC38CB02D /* AppIcon.icon */,
 				2B567325196531DA4B9D42D0 /* Assets.xcassets */,
 				57A48E3610FBF7905F4A70E5 /* Info.plist */,
+				4663BE9435B27ABA9EC4009E /* PrivacyInfo.xcprivacy */,
 				8A8870B059B7A9D3ED45582A /* TesseraBoundDocument.swift */,
 				4F43D040448479EF1D85DDB8 /* TesseraBridgingHeader.h */,
 				A79F4689D1F2E0789D52F1FA /* TesseraCoreBridge.swift */,
@@ -223,6 +226,7 @@
 			files = (
 				0AA8A3CD489DDD698442FAFF /* AppIcon.icon in Resources */,
 				F44799D1AEAE4357AD49301B /* Assets.xcassets in Resources */,
+				B363014C086DA0DFE6D69C4B /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -306,7 +310,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGNING_ALLOWED = NO;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 11;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -363,7 +367,7 @@
 					"-framework",
 					CoreFoundation,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.tessera.ios;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mvneves.tessera;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = TesseraIOS/TesseraBridgingHeader.h;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -399,7 +403,7 @@
 					"-framework",
 					CoreFoundation,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.tessera.ios;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mvneves.tessera;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = TesseraIOS/TesseraBridgingHeader.h;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -447,7 +451,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGNING_ALLOWED = NO;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 11;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -494,7 +498,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.tessera.ios.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mvneves.tessera.tests;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/TesseraIOS.app/TesseraIOS";
@@ -511,7 +515,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.tessera.ios.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mvneves.tessera.tests;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/TesseraIOS.app/TesseraIOS";
