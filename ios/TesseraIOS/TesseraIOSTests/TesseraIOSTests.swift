@@ -2850,9 +2850,9 @@ final class TesseraIOSTests: XCTestCase {
     }
 
     @MainActor
-    private func makeEmptyRepresentable() -> TesseraTextView {
+    private func makeEmptyRepresentable(text: String = "") -> TesseraTextView {
         TesseraTextView(
-            text: "",
+            text: text,
             revision: 0,
             loadGeneration: 0,
             eolEpoch: 0,
@@ -2866,6 +2866,55 @@ final class TesseraIOSTests: XCTestCase {
             onConsumeBulkEdit: { _ in },
             onFallbackTextChange: { _, _ in }
         )
+    }
+
+    @MainActor
+    func testFindAndGoToLineUpdateTheShownCursorLine() async throws {
+        final class Requests: ObservableObject {
+            @Published var scroll: TextRangeScrollRequest?
+        }
+        final class Shown { var line = 0 }
+        struct Host: View {
+            @ObservedObject var requests: Requests
+            let shown: Shown
+            let base: TesseraTextView
+            @State private var cursorLine = 1
+
+            var body: some View {
+                shown.line = cursorLine
+                var editor = base
+                editor.scrollToRangeRequest = requests.scroll
+                editor.onCursorChange = { line, _ in cursorLine = line }
+                return VStack {
+                    editor
+                    Text("\(cursorLine)")
+                }
+            }
+        }
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let requests = Requests()
+        let shown = Shown()
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: Host(
+            requests: requests, shown: shown, base: makeEmptyRepresentable(text: "one\ntwo\nthree\nfour")
+        ))
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        func waitForLine(_ line: Int) async throws {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while shown.line != line && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(shown.line, line)
+        }
+        // "two" is on line 2 and "three" on line 3, as Find and Go to Line request them.
+        try await Task.sleep(for: .milliseconds(200))
+        requests.scroll = TextRangeScrollRequest(id: 1, range: NSRange(location: 4, length: 3))
+        try await waitForLine(2)
+        requests.scroll = TextRangeScrollRequest(id: 2, range: NSRange(location: 8, length: 5))
+        try await waitForLine(3)
     }
 
     @MainActor

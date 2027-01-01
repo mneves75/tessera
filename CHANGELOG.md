@@ -9,6 +9,8 @@ Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versionin
 - On iPhone, the Undo and Redo button shows its icon and has a VoiceOver name. It was blank.
 - On iPhone, the status bar shows the whole encoding and line-ending button instead of cutting it
   off. Line and size counts are in the Document Inspector.
+- The status bar follows the cursor after Find, Replace All and Go to Line. It kept the old line and
+  column.
 
 ## 1.0.0-beta.3 — 2026-12-31
 

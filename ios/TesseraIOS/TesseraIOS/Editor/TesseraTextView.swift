@@ -426,6 +426,8 @@ struct TesseraTextView: UIViewRepresentable {
     func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.textView = uiView
+        context.coordinator.isUpdatingView = true
+        defer { context.coordinator.isUpdatingView = false }
         if uiView.isEditable != isEditable {
             uiView.isEditable = isEditable
         }
@@ -532,6 +534,8 @@ struct TesseraTextView: UIViewRepresentable {
         /// Set when the view may hold text the model never accepted, so the next update compares
         /// even though the revision did not move.
         var needsTextReconcile = false
+        /// True inside `updateUIView`, where SwiftUI drops the state changes callbacks make.
+        var isUpdatingView = false
         private var topOverlayInset: CGFloat = 0
 
         init(parent: TesseraTextView) {
@@ -593,6 +597,14 @@ struct TesseraTextView: UIViewRepresentable {
             if pasteAware.gutterView.activeLineNumber != pos.line {
                 pasteAware.gutterView.activeLineNumber = pos.line
                 pasteAware.gutterView.setNeedsDisplay()
+            }
+            guard !isUpdatingView else {
+                // Report after the update, with the position the view has by then.
+                Task { @MainActor [weak self, weak view] in
+                    guard let self, let view else { return }
+                    self.emitTelemetry(from: view)
+                }
+                return
             }
             parent.onCursorChange?(pos.line, pos.column)
             let canUndo = view.undoManager?.canUndo ?? false
