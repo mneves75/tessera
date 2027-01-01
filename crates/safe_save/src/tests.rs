@@ -2376,8 +2376,33 @@ fn enc_save_1_3_the_staged_bytes_live_in_a_private_directory() {
     assert_eq!(read(&document), "bytes\n");
 }
 
-/// K2: a volume without ACLs (FAT, ExFAT: `acl_set_fd` answers ENOTSUP) inherits nothing, so the
-/// save goes on there; any other refusal stops the save before a byte is written.
+/// K2: an iOS sandbox refusal is safe only when the descriptor proves the ACL is absent.
+#[cfg(target_os = "macos")]
+#[test]
+fn k2_ios_staging_accepts_only_eperm_with_a_proven_absent_acl() {
+    use std::os::fd::AsRawFd;
+
+    let dir = temp();
+    let path = write(dir.path(), "stage", "");
+    let file = fs::File::open(&path).expect("open");
+    let fd = file.as_raw_fd();
+    let denied = |_, _| libc::EPERM;
+    assert_eq!(sys::clear_ios_staging_acl(fd, &denied), Ok(()));
+    assert_eq!(sys::clear_ios_staging_acl(-1, &denied), Err(libc::EPERM));
+    assert_eq!(
+        sys::clear_ios_staging_acl(fd, &|_, _| libc::EIO),
+        Err(libc::EIO)
+    );
+    assert_eq!(sys::clear_acl(fd, &denied), Err(libc::EPERM));
+
+    add_acl("everyone deny execute", &path);
+    assert_eq!(sys::clear_ios_staging_acl(fd, &denied), Err(libc::EPERM));
+    give_read(&path);
+    assert_eq!(sys::clear_ios_staging_acl(fd, &denied), Err(libc::EPERM));
+}
+
+/// K2: a volume without ACLs (FAT, ExFAT: `acl_set_fd` answers ENOTSUP) inherits nothing.
+/// An unverified refusal stops the save before a byte is written.
 #[test]
 fn k2_clearing_the_acl_is_skipped_only_where_acls_are_not_supported() {
     let fat = Path::new("/fat/doc.txt");

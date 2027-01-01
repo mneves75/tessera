@@ -4,6 +4,11 @@ Notable changes to Tessera and Agents Notes. Versions follow [Semantic Versionin
 
 ## Unreleased
 
+### Tessera on iPhone and iPad — 1.0.0 (13)
+
+- Fixed a permissions error on physical devices that could prevent New Text File from
+  opening the editor or stop an edited document from saving.
+
 ### Tessera on iPhone and iPad — 1.0.0 (12)
 
 - On iPhone, the Undo and Redo button shows its icon and has a VoiceOver name. It was blank.
