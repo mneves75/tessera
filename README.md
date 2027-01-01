@@ -68,6 +68,7 @@ replace them. If the document changes during replacement, Tessera discards the s
 Use **Undo** to reverse an applied edit. **Save Now** and ⌘S share one save operation at a time.
 When a save fails, check the error before retrying. **Reduce Motion** keeps press feedback
 without scaling controls.
+The app collects no data ([privacy policy](PRIVACY.md)).
 
 ## Agents Notes (`1.0.0-beta.3`)
 

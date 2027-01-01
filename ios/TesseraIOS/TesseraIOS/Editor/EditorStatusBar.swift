@@ -26,8 +26,9 @@ struct EditorTelemetryBar: View {
             ViewThatFits(in: .horizontal) {
                 regularLayout
                 compactLayout
+                phoneLayout
                 ScrollView(.horizontal, showsIndicators: false) {
-                    compactLayout
+                    phoneLayout
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -54,6 +55,15 @@ struct EditorTelemetryBar: View {
                 .font(.caption.monospaced())
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            formatChip
+        }
+    }
+
+    // iPhones have no room for the reserved counts beside both chips; the inspector shows them.
+    private var phoneLayout: some View {
+        HStack(spacing: 8) {
+            cursorChip
             Spacer(minLength: 4)
             formatChip
         }
