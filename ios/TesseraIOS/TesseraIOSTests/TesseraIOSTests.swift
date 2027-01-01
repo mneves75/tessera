@@ -224,13 +224,17 @@ final class TesseraIOSTests: XCTestCase {
     }
 
     @MainActor
-    func testSafeSaveBoundWriteDetectsExternalReplacement() throws {
+    func testSafeSaveCreatesEmptyFileOverwritesAndRejectsExternalReplacement() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let fileURL = dir.appendingPathComponent("bound.txt")
-        try Data("original\n".utf8).write(to: fileURL)
+        // Match New Text File before exercising the editor's bound overwrite.
+        _ = try TesseraCoreBridge.writeBound(
+            url: fileURL, binding: nil, text: "", encoding: "UTF-8", eol: "LF"
+        )
+        XCTAssertEqual(try Data(contentsOf: fileURL), Data())
 
         let doc = TesseraBoundDocument(fileURL: fileURL)
         try doc.read(from: fileURL)

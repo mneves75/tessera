@@ -3207,14 +3207,18 @@ fn create_staged_file(
 
 /// A directory's inheritable ACL entries are copied onto every new item, and they grant access
 /// beside the mode: an empty ACL removes them (hardening K2). A volume without ACLs (FAT, ExFAT)
-/// answers ENOTSUP: nothing was inherited, so the save goes on. `set_acl` (0 or an errno) lets a
-/// test reach the refusals a local volume never gives.
+/// answers ENOTSUP: nothing was inherited, so the save goes on. On iOS only, a denied clear
+/// can also proceed if the same staging descriptor proves no ACL exists.
 fn clear_inherited_acl(
     descriptor: c_int,
     path: &Path,
     set_acl: &dyn Fn(c_int, sys::Acl) -> c_int,
 ) -> Result<(), SaveError> {
-    sys::clear_acl(descriptor, set_acl).map_err(|code| write_failed(path, code))
+    #[cfg(not(target_os = "ios"))]
+    use sys::clear_acl;
+    #[cfg(target_os = "ios")]
+    use sys::clear_ios_staging_acl as clear_acl;
+    clear_acl(descriptor, set_acl).map_err(|code| write_failed(path, code))
 }
 
 /// Writes every byte to `descriptor`, retrying interrupted writes. A zero result is a failure.

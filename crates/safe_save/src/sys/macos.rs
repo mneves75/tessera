@@ -378,6 +378,30 @@ pub(crate) fn still_holds(
     Ok(true)
 }
 
+/// The iOS sandbox can deny clearing the ACL on a new staging item even when it has none.
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn clear_ios_staging_acl(
+    descriptor: c_int,
+    set_acl: &dyn Fn(c_int, Acl) -> c_int,
+) -> Result<(), c_int> {
+    let result = clear_acl(descriptor, set_acl);
+    if result != Err(libc::EPERM) {
+        return result;
+    }
+    // SAFETY: the query borrows the same descriptor and returns an owned ACL or NULL.
+    let acl = unsafe { acl_get_fd_np(descriptor, ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        return if errno() == libc::ENOENT {
+            Ok(())
+        } else {
+            result
+        };
+    }
+    // SAFETY: the query above returned this non-null ACL. It is freed once.
+    unsafe { acl_free(acl) };
+    result
+}
+
 /// An empty ACL put on `descriptor` through `set_acl` (the real one is [`set_acl_fd`]), which
 /// drops every entry it inherited or was given (`chmod -N`). A volume without ACLs (ENOTSUP) has
 /// none to drop; any other failure is the errno.

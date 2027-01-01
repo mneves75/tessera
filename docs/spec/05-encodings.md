@@ -158,6 +158,10 @@ place. Tessera never does:
    is this user's directory and empty, and clear its ACL before anything is created in it (a directory's
    inheritable ACL entries would otherwise grant access beside the mode; hardening K2). Create
    `doc` in it with `O_CREAT | O_EXCL | O_NOFOLLOW`, clear its ACL, write the bytes, `fsync`.
+   On iOS the sandbox can deny setting an empty ACL even on a private item. For either
+   descriptor, accept `EPERM` from that operation only when `acl_get_fd_np` on the same
+   descriptor reports `ENOENT` (no extended ACL). An existing ACL or any other query
+   failure stops the save before writing document bytes.
 4. Give the staged file the original's group (where the user belongs to it; otherwise it keeps the
    folder's group and keeps only the owner's permission bits), permission bits, ACL
    (inherited entries included), extended attributes, hidden and no-dump flags, and creation date. Its modification time is the

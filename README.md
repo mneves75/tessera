@@ -63,7 +63,8 @@ The [formal model inventory](docs/formal/README.md) lists the workflows and thei
 
 ## Tessera on iPhone and iPad
 
-Open a text document in Files. Use **Editor Tools → Find & Replace** to preview matches or
+In the document browser, open a text file or tap **New Text File** in a writable folder.
+Use **Editor Tools → Find & Replace** to preview matches or
 replace them. If the document changes during replacement, Tessera discards the stale result.
 Use **Undo** to reverse an applied edit. **Save Now** and ⌘S share one save operation at a time.
 When a save fails, check the error before retrying. **Reduce Motion** keeps press feedback

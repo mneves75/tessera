@@ -15,7 +15,10 @@ the privacy manifest, the supported orientations and the export-compliance answe
 code is build 10's. It passed the same 76 tests, installed on the iPhone and is on TestFlight.
 Taking the App Store screenshots showed a blank Undo and Redo button and a cut-off status bar on
 iPhone, both there since beta 1, and a status bar that kept the old cursor position after Find.
-Build 12 fixes all three, and is the one for App Review.
+Build 12 fixes all three. Testing it on an iPhone exposed a permissions failure when creating
+or saving a document. Build 13 checks whether the temporary file or folder already has no
+extended ACL when the iOS sandbox refuses to clear it. The writer still stops on an existing
+ACL or an inconclusive check.
 The repository tag and App Store distribution have separate version numbers and approval steps.
 
 The menu sweep and the lag check last ran on development build beta 12
