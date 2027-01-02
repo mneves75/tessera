@@ -620,14 +620,11 @@ fn prescan(text: &[u8], max_attributes: usize, max_depth: usize) -> Result<(), F
     let mut total_attributes = 0usize;
     let mut namespaces = 0usize;
     let skip_to = |from: usize, end: &[u8]| {
-        text[from..]
-            .windows(end.len())
-            .position(|w| w == end)
-            .map_or(text.len(), |at| from + at + end.len())
+        memchr::memmem::find(&text[from..], end).map_or(text.len(), |at| from + at + end.len())
     };
     let mut depth = 0usize;
     let mut i = 0;
-    while let Some(at) = text[i..].iter().position(|&b| b == b'<') {
+    while let Some(at) = memchr::memchr(b'<', &text[i..]) {
         i += at;
         let rest = &text[i..];
         if rest.starts_with(b"<!--") {

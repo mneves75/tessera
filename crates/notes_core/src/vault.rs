@@ -1,6 +1,8 @@
 use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -144,11 +146,10 @@ fn join(folder: &str, name: &str) -> String {
     }
 }
 
-struct ScanTask {
+struct DirNote {
     path: String,
     folder: String,
     name: String,
-    found: fs::Metadata,
     created: Option<SystemTime>,
 }
 
@@ -171,14 +172,47 @@ impl Vault {
         &self.root
     }
 
-    /// The note files under the root, unread. Links are never followed, so a link loop ends.
-    fn walk(&self) -> Result<(Vec<ScanTask>, Vec<Skipped>), VaultError> {
-        let mut tasks = Vec::new();
-        let mut skipped = Vec::new();
-        let mut folders = vec![String::new()];
-        let mut imported_created = crate::import::created_by_path(&self.root);
-        while let Some(folder) = folders.pop() {
-            let entries = match fs::read_dir(self.root.join(&folder)) {
+    /// Walks directories incrementally through descriptor-relative `Folder` handles so only the
+    /// active ancestor chain stays open (never unvisited or completed siblings). Links are never
+    /// followed, so a link loop ends and enumeration/size checks stay bound to the opened folder.
+    fn walk_incremental_from(
+        &self,
+        root_dir: Arc<safe_save::Folder>,
+        imported_created: &mut HashMap<String, SystemTime>,
+        skipped: &mut Vec<Skipped>,
+        mut on_dir: impl FnMut(&Arc<safe_save::Folder>, Vec<DirNote>),
+    ) -> Result<(), VaultError> {
+        struct DirFrame {
+            dir: Arc<safe_save::Folder>,
+            subdirs: Vec<(String, OsString)>,
+        }
+
+        let mut stack: Vec<DirFrame> = Vec::new();
+        let mut current = Some((String::new(), root_dir));
+        while let Some((folder, dir)) = current.take().or_else(|| {
+            while let Some(top) = stack.last_mut() {
+                if let Some((sub_path, sub_name)) = top.subdirs.pop() {
+                    let parent = Arc::clone(&top.dir);
+                    if top.subdirs.is_empty() {
+                        stack.pop();
+                    }
+                    match parent.real_sub_folder(&sub_name) {
+                        Ok(Some(sub)) => return Some((sub_path, sub)),
+                        Ok(None) => continue,
+                        Err(error) => {
+                            skipped.push(Skipped {
+                                path: sub_path,
+                                reason: SkipReason::Unreadable(error.to_string()),
+                            });
+                            continue;
+                        }
+                    }
+                }
+                stack.pop();
+            }
+            None
+        }) {
+            let entries = match dir.entries_no_follow() {
                 Ok(entries) => entries,
                 Err(error) if folder.is_empty() => {
                     return Err(VaultError::Refused {
@@ -194,30 +228,39 @@ impl Vault {
                     continue;
                 }
             };
-            for entry in entries.flatten() {
-                let Ok(kind) = entry.file_type() else {
-                    continue;
-                };
-                let os_name = entry.file_name();
-                if kind.is_symlink() || os_name.as_encoded_bytes().first() == Some(&b'.') {
+            let mut subdirs = Vec::new();
+            let mut notes = Vec::new();
+            for entry in entries {
+                if entry.link || entry.name.as_encoded_bytes().first() == Some(&b'.') {
                     continue;
                 }
-                let Some(name) = os_name.to_str() else {
+                let Some(name) = entry.name.to_str() else {
                     skipped.push(Skipped {
-                        path: join(&folder, &os_name.to_string_lossy()),
+                        path: join(&folder, &entry.name.to_string_lossy()),
                         reason: SkipReason::NotUtf8Name,
                     });
                     continue;
                 };
                 let path = join(&folder, name);
-                if kind.is_dir() {
+                if let Some(reason) = entry.stat_error {
+                    let reserved = (folder.is_empty() && is_trash_folder(name))
+                        || ASSET_FOLDERS.contains(&name);
+                    if !reserved {
+                        skipped.push(Skipped {
+                            path,
+                            reason: SkipReason::Unreadable(reason),
+                        });
+                    }
+                    continue;
+                }
+                if entry.folder.is_some() {
                     // `Files/` is refused for new folders, but one that is there may hold notes.
                     let reserved = (folder.is_empty() && is_trash_folder(name))
                         || ASSET_FOLDERS.contains(&name);
                     if !reserved && name.len() <= MAX_NAME_BYTES {
-                        folders.push(path);
+                        subdirs.push((path, entry.name));
                     }
-                } else if kind.is_file() && has_note_extension(name) {
+                } else if entry.regular && has_note_extension(name) {
                     if name.len() > MAX_NAME_BYTES {
                         skipped.push(Skipped {
                             path,
@@ -225,35 +268,51 @@ impl Vault {
                         });
                         continue;
                     }
-                    match entry.metadata() {
-                        Ok(found) if found.len() > NOTE_READ_LIMIT => {
-                            skipped.push(Skipped {
-                                path,
-                                reason: SkipReason::TooLarge,
-                            });
-                        }
-                        Ok(found) => {
-                            let created = imported_created.remove(&path);
-                            tasks.push(ScanTask {
-                                path,
-                                folder: folder.clone(),
-                                name: name.to_owned(),
-                                found,
-                                created,
-                            });
-                        }
-                        Err(error) => {
-                            skipped.push(Skipped {
-                                path,
-                                reason: SkipReason::Unreadable(error.to_string()),
-                            });
-                        }
+                    if entry.size > NOTE_READ_LIMIT {
+                        skipped.push(Skipped {
+                            path,
+                            reason: SkipReason::TooLarge,
+                        });
+                        continue;
                     }
+                    let created = imported_created.remove(&path);
+                    notes.push(DirNote {
+                        path,
+                        folder: folder.clone(),
+                        name: name.to_owned(),
+                        created,
+                    });
                 }
             }
+            if !notes.is_empty() {
+                on_dir(&dir, notes);
+            }
+            if !subdirs.is_empty() {
+                stack.push(DirFrame { dir, subdirs });
+            }
         }
+        Ok(())
+    }
 
-        Ok((tasks, skipped))
+    /// Descriptor-relative verification that a relative note path resolves without symlinks,
+    /// fits within `NOTE_READ_LIMIT`, and contains valid UTF-8 (independent of `PATH_MAX`).
+    fn is_readable_note_relative(root_dir: &Arc<safe_save::Folder>, path: &str) -> bool {
+        let mut dir = Arc::clone(root_dir);
+        let mut parts = path.split('/').peekable();
+        while let Some(part) = parts.next() {
+            if parts.peek().is_some() {
+                match dir.real_sub_folder(OsStr::new(part)) {
+                    Ok(Some(sub)) => dir = sub,
+                    _ => return false,
+                }
+            } else {
+                return dir
+                    .read_at_most(OsStr::new(part), NOTE_READ_LIMIT)
+                    .ok()
+                    .is_some_and(|(bytes, _)| String::from_utf8(bytes).is_ok());
+            }
+        }
+        false
     }
 
     /// For each link, the note [`Index::resolve`](crate::Index::resolve) finds, from the names on
@@ -267,24 +326,40 @@ impl Vault {
             .iter()
             .map(|link| link.target.trim().to_lowercase())
             .collect();
-        let mut by_title: HashMap<&str, Vec<ScanTask>> = targets
+        let mut by_title: HashMap<&str, Vec<String>> = targets
             .iter()
             .map(|title| (title.as_str(), Vec::new()))
             .collect();
-        for task in self.walk()?.0 {
-            if let Some(named) = by_title.get_mut(title_of(&task.name).to_lowercase().as_str()) {
-                named.push(task);
-            }
-        }
+        let mut imported_created = HashMap::new();
+        let mut skipped = Vec::new();
+        let root_dir =
+            safe_save::Folder::open(&self.root).map_err(|error| VaultError::Refused {
+                path: self.root.display().to_string(),
+                reason: SkipReason::Unreadable(error.to_string()),
+            })?;
+        self.walk_incremental_from(
+            Arc::clone(&root_dir),
+            &mut imported_created,
+            &mut skipped,
+            |_dir, notes| {
+                for note in notes {
+                    if let Some(named) =
+                        by_title.get_mut(title_of(&note.name).to_lowercase().as_str())
+                    {
+                        named.push(note.path);
+                    }
+                }
+            },
+        )?;
         let found: HashMap<&str, String> = by_title
             .into_iter()
             .filter_map(|(title, mut named)| {
-                named.sort_by(|a, b| a.path.cmp(&b.path));
+                named.sort();
                 let ambiguous = named.len() > 1;
                 named
                     .into_iter()
-                    .find(|task| !ambiguous || self.load_task(task).is_ok())
-                    .map(|task| (title, task.path))
+                    .find(|path| !ambiguous || Self::is_readable_note_relative(&root_dir, path))
+                    .map(|path| (title, path))
             })
             .collect();
         Ok(targets
@@ -298,57 +373,76 @@ impl Vault {
         &self,
         map: impl Fn(Note, String) -> T + Sync,
     ) -> Result<(Vec<T>, Vec<Skipped>), VaultError> {
-        let (tasks, mut skipped) = self.walk()?;
-        let mut results = Vec::with_capacity(tasks.len());
-        if tasks.len() < 32 {
-            for task in &tasks {
-                match self.load_task(task) {
-                    Ok((note, body)) => results.push(map(note, body)),
-                    Err(reason) => skipped.push(Skipped {
-                        path: task.path.clone(),
-                        reason,
-                    }),
-                }
-            }
-        } else {
-            let workers = std::thread::available_parallelism()
-                .map_or(4, |n| n.get().clamp(2, 8))
-                .min(tasks.len());
-            let next = AtomicUsize::new(0);
-            let per_worker = std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(workers);
-                for _ in 0..workers {
-                    handles.push(scope.spawn(|| {
-                        let mut local_ok = Vec::new();
-                        let mut local_skipped = Vec::new();
-                        loop {
-                            let idx = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(task) = tasks.get(idx) else {
-                                break;
-                            };
-                            match self.load_task(task) {
-                                Ok((note, body)) => local_ok.push(map(note, body)),
-                                Err(reason) => local_skipped.push(Skipped {
-                                    path: task.path.clone(),
-                                    reason,
-                                }),
-                            }
+        let mut imported_created = crate::import::created_by_path(&self.root);
+        let mut walk_skipped = Vec::new();
+        let mut load_skipped = Vec::new();
+        let mut results = Vec::new();
+
+        // Process each directory's notes immediately while only the single active DFS ancestor
+        // chain is open, so deep multi-branch trees never multiply open descriptors across
+        // sibling branches.
+        let root_dir =
+            safe_save::Folder::open(&self.root).map_err(|error| VaultError::Refused {
+                path: self.root.display().to_string(),
+                reason: SkipReason::Unreadable(error.to_string()),
+            })?;
+        self.walk_incremental_from(
+            root_dir,
+            &mut imported_created,
+            &mut walk_skipped,
+            |dir, notes| {
+                if notes.len() < 32 {
+                    for note in notes {
+                        match Self::load_dir_note(dir, &note) {
+                            Ok((loaded, body)) => results.push(map(loaded, body)),
+                            Err(reason) => load_skipped.push(Skipped {
+                                path: note.path,
+                                reason,
+                            }),
                         }
-                        (local_ok, local_skipped)
-                    }));
+                    }
+                    return;
                 }
-                handles
-                    .into_iter()
-                    .map(|handle| handle.join().unwrap_or_default())
-                    .collect::<Vec<_>>()
-            });
-            for (local_ok, local_skipped) in per_worker {
-                results.extend(local_ok);
-                skipped.extend(local_skipped);
-            }
-        }
-        skipped.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok((results, skipped))
+                let workers = std::thread::available_parallelism()
+                    .map_or(4, |n| n.get().clamp(2, 8))
+                    .min(notes.len());
+                let next = AtomicUsize::new(0);
+                let per_worker = std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(workers);
+                    for _ in 0..workers {
+                        handles.push(scope.spawn(|| {
+                            let mut local_ok = Vec::new();
+                            let mut local_skipped = Vec::new();
+                            loop {
+                                let idx = next.fetch_add(1, Ordering::Relaxed);
+                                let Some(note) = notes.get(idx) else {
+                                    break;
+                                };
+                                match Self::load_dir_note(dir, note) {
+                                    Ok((loaded, body)) => local_ok.push(map(loaded, body)),
+                                    Err(reason) => local_skipped.push(Skipped {
+                                        path: note.path.clone(),
+                                        reason,
+                                    }),
+                                }
+                            }
+                            (local_ok, local_skipped)
+                        }));
+                    }
+                    handles
+                        .into_iter()
+                        .map(|handle| handle.join().unwrap_or_default())
+                        .collect::<Vec<_>>()
+                });
+                for (local_ok, local_skipped) in per_worker {
+                    results.extend(local_ok);
+                    load_skipped.extend(local_skipped);
+                }
+            },
+        )?;
+        walk_skipped.extend(load_skipped);
+        walk_skipped.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok((results, walk_skipped))
     }
 
     /// The note at `path` with its text, or `None` when no note is there (absent, a link, hidden,
@@ -395,13 +489,28 @@ impl Vault {
             })
     }
 
-    fn load_task(&self, task: &ScanTask) -> Result<(Note, String), SkipReason> {
-        self.load(
-            &task.path,
-            &task.folder,
-            &task.name,
-            &task.found,
-            task.created,
+    fn load_dir_note(
+        dir: &safe_save::Folder,
+        note: &DirNote,
+    ) -> Result<(Note, String), SkipReason> {
+        let (bytes, binding, file_created) = dir
+            .read_at_most_with_created(OsStr::new(&note.name), NOTE_READ_LIMIT)
+            .map_err(|error| {
+                let text = error.to_string();
+                if text.contains("larger than") {
+                    SkipReason::TooLarge
+                } else {
+                    SkipReason::Unreadable(text)
+                }
+            })?;
+        Self::finish_load(
+            &note.path,
+            &note.folder,
+            &note.name,
+            None,
+            note.created.or(file_created),
+            bytes,
+            binding,
         )
     }
 
@@ -420,6 +529,26 @@ impl Vault {
         let (bytes, binding) =
             safe_save::read_bound_at_most(&self.root.join(path), NOTE_READ_LIMIT)
                 .map_err(|error| SkipReason::Unreadable(error.to_string()))?;
+        Self::finish_load(
+            path,
+            folder,
+            name,
+            found.modified().ok(),
+            imported_created.or_else(|| found.created().ok()),
+            bytes,
+            binding,
+        )
+    }
+
+    fn finish_load(
+        path: &str,
+        folder: &str,
+        name: &str,
+        fallback_modified: Option<SystemTime>,
+        created: Option<SystemTime>,
+        bytes: Vec<u8>,
+        binding: safe_save::FileBinding,
+    ) -> Result<(Note, String), SkipReason> {
         let size = bytes.len() as u64;
         let mut text = String::from_utf8(bytes).map_err(|_| SkipReason::NotUtf8)?;
         if text.starts_with('\u{feff}') {
@@ -428,14 +557,14 @@ impl Vault {
         let modified = binding
             .revision()
             .and_then(|revision| revision.system_time())
-            .or_else(|| found.modified().ok())
+            .or(fallback_modified)
             .unwrap_or(UNIX_EPOCH);
         let note = Note {
             path: path.to_owned(),
             title: title_of(name).to_owned(),
             folder: folder.to_owned(),
             modified,
-            created: imported_created.or_else(|| found.created().ok()),
+            created,
             size,
         };
         Ok((note, text))

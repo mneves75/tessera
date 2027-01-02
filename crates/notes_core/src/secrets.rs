@@ -29,29 +29,44 @@ const GITHUB_PREFIXES: [&str; 5] = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"];
 /// A credential value shorter than this reads as prose or a placeholder.
 const MIN_CREDENTIAL_VALUE: usize = 6;
 
+fn kind_bit(kind: SecretKind) -> u8 {
+    match kind {
+        SecretKind::ApiKey => 1 << 0,
+        SecretKind::AwsAccessKey => 1 << 1,
+        SecretKind::GitHubToken => 1 << 2,
+        SecretKind::PrivateKey => 1 << 3,
+        SecretKind::Jwt => 1 << 4,
+        SecretKind::Credential => 1 << 5,
+    }
+}
+
 /// The likely secrets in `text`, at most one finding of each kind per line.
 pub fn scan_secrets(text: &str) -> Vec<SecretFinding> {
     let mut found = Vec::new();
     for (index, line) in text.lines().enumerate() {
-        let mut kinds: Vec<SecretKind> = line
-            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
-            .filter_map(|word| token_kind(word.trim_matches('.')))
-            .collect();
-        if line.contains("-----BEGIN") && line.contains("PRIVATE KEY-----") {
-            kinds.push(SecretKind::PrivateKey);
-        }
-        if has_credential(line) {
-            kinds.push(SecretKind::Credential);
-        }
-        let mut seen = Vec::new();
-        for kind in kinds {
-            if !seen.contains(&kind) {
-                seen.push(kind);
+        let mut seen = 0u8;
+        let mut record = |kind: SecretKind| {
+            let bit = kind_bit(kind);
+            if seen & bit == 0 {
+                seen |= bit;
                 found.push(SecretFinding {
                     kind,
                     line: index + 1,
                 });
             }
+        };
+        for word in
+            line.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+        {
+            if let Some(kind) = token_kind(word.trim_matches('.')) {
+                record(kind);
+            }
+        }
+        if line.contains("-----BEGIN") && line.contains("PRIVATE KEY-----") {
+            record(SecretKind::PrivateKey);
+        }
+        if has_credential(line) {
+            record(SecretKind::Credential);
         }
     }
     found
@@ -90,13 +105,17 @@ fn token_kind(word: &str) -> Option<SecretKind> {
     if github {
         return Some(SecretKind::GitHubToken);
     }
-    let parts: Vec<&str> = word.split('.').collect();
-    if parts.len() == 3
-        && parts[0].starts_with("eyJ")
-        && parts[1].starts_with("eyJ")
-        && parts.iter().all(|part| key_chars(part, 10))
-    {
-        return Some(SecretKind::Jwt);
+    if word.starts_with("eyJ") {
+        let mut parts = word.split('.');
+        if let (Some(p0), Some(p1), Some(p2), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+            && p1.starts_with("eyJ")
+            && key_chars(p0, 10)
+            && key_chars(p1, 10)
+            && key_chars(p2, 10)
+        {
+            return Some(SecretKind::Jwt);
+        }
     }
     None
 }
@@ -105,6 +124,9 @@ fn token_kind(word: &str) -> Option<SecretKind> {
 /// [`MIN_CREDENTIAL_VALUE`] characters. "a senha do wi-fi está no papel" has no separator, and
 /// "senha: está no papel" has a value with spaces: neither is flagged.
 fn has_credential(line: &str) -> bool {
+    if !line.as_bytes().iter().any(|&b| b == b':' || b == b'=') {
+        return false;
+    }
     let lower = line.to_lowercase();
     CREDENTIAL_WORDS.iter().any(|word| {
         lower.match_indices(word).any(|(at, _)| {

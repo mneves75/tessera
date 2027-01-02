@@ -536,6 +536,33 @@ fn gb18030_detected_as_936_is_reported_lossy() {
     assert!(!lossless);
 }
 
+#[test]
+fn invalid_utf8_near_32k_chunk_boundary_reports_exact_offset() {
+    // Regression: a valid 4-byte character ending at byte 32,767 followed by a stray continuation
+    // byte (0x80) at byte 32,767 must report offset 32,767 (or +3 with BOM), matching full-slice
+    // UTF-8 validation across every alignment around the 32 KiB chunk edge.
+    let bad_tail = [0xF0u8, 0x9F, 0x98, 0x80, 0x80, b'x'];
+    for pad in 32_760..=32_770 {
+        for bom in [&[][..], &[0xEF, 0xBB, 0xBF][..]] {
+            let mut bytes = Vec::with_capacity(bom.len() + pad + bad_tail.len());
+            bytes.extend_from_slice(bom);
+            bytes.resize(bom.len() + pad, b'a');
+            bytes.extend_from_slice(&bad_tail);
+            let want = bom.len()
+                + std::str::from_utf8(&bytes[bom.len()..])
+                    .expect_err("invalid utf8")
+                    .valid_up_to();
+            let err = npp_core::doc::decode(&bytes, Encoding::Utf8).expect_err("must reject");
+            assert_eq!(
+                err,
+                DecodeError::InvalidUtf8 { offset: want },
+                "pad={pad} bom={}",
+                bom.len()
+            );
+        }
+    }
+}
+
 /// Run with `cargo test --release -p npp_core --test load measure_documents -- --ignored --nocapture`.
 /// Use TESSERA_DOC_CASE to measure one fixture's peak RSS in a fresh process.
 #[test]

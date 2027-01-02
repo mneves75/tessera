@@ -220,49 +220,12 @@ fn in_folder(folder: &str, scope: Option<&str>) -> bool {
 }
 
 #[inline]
-fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    let nlen = needle.len();
-    if nlen == 0 {
-        return true;
-    }
-    if nlen > haystack.len() {
-        return false;
-    }
-    if nlen == 1 {
-        return haystack.contains(&needle[0]);
-    }
-    let first = needle[0];
-    let last_idx = nlen - 1;
-    let last = needle[last_idx];
-    let middle = &needle[1..last_idx];
-    let limit = haystack.len() - nlen;
-    let mut pos = 0;
-    while pos <= limit {
-        let Some(offset) = haystack[pos..=limit].iter().position(|&b| b == first) else {
-            return false;
-        };
-        let start = pos + offset;
-        if haystack[start + last_idx] == last && haystack[start + 1..start + last_idx] == *middle {
-            return true;
-        }
-        pos = start + 1;
-    }
-    false
-}
-
-#[inline]
-fn entry_matches(entry: &Entry, words: &[&str]) -> bool {
-    words.iter().all(|word| {
-        let needle = word.as_bytes();
-        // Delegate longer needles to Rust's guaranteed linear-time Two-Way `str::contains` so
-        // adversarial repetitive inputs cannot hit O(N*M) comparison behavior.
-        if needle.len() > 16 {
-            entry.folded_title.contains(word) || entry.folded_body.contains(word)
-        } else {
-            contains_bytes(entry.folded_title.as_bytes(), needle)
-                || contains_bytes(entry.folded_body.as_bytes(), needle)
-        }
-    })
+fn entry_matches(entry: &Entry, finders: &[memchr::memmem::Finder<'_>]) -> bool {
+    let title = entry.folded_title.as_bytes();
+    let body = entry.folded_body.as_bytes();
+    finders
+        .iter()
+        .all(|finder| finder.find(title).is_some() || finder.find(body).is_some())
 }
 
 impl Index {
@@ -274,6 +237,10 @@ impl Index {
         let folded = fold(query);
         let words: Vec<&str> = folded.split_whitespace().collect();
         let query_mask = (!words.is_empty()).then(|| QueryMask::from_words(&words));
+        let finders: Vec<memchr::memmem::Finder<'_>> = words
+            .iter()
+            .map(|word| memchr::memmem::Finder::new(word.as_bytes()))
+            .collect();
 
         let mut pinned_hits = Vec::new();
         let mut unpinned_hits = Vec::new();
@@ -289,7 +256,7 @@ impl Index {
             if !in_folder(&entry.note.folder, folder) {
                 continue;
             }
-            if !words.is_empty() && !entry_matches(entry, &words) {
+            if !finders.is_empty() && !entry_matches(entry, &finders) {
                 continue;
             }
             if has_pins && pins.contains(&entry.note.path) {

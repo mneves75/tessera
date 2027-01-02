@@ -325,6 +325,13 @@ fn is_text_unicode_statistics(bytes: &[u8]) -> bool {
 
 /// `Utf8_16_Read::utf8_7bits_8bits` (`Utf8_16.cpp:45-102`): a NUL or a bad sequence means 8 bits.
 fn utf8_7bits_8bits(bytes: &[u8]) -> UniMode {
+    if bytes.is_ascii() {
+        return if memchr::memchr(0, bytes).is_some() {
+            UniMode::Uni8Bit
+        } else {
+            UniMode::Uni7Bit
+        };
+    }
     let mut ascii_only = true;
     let mut index = 0;
     while index < bytes.len() {
@@ -355,10 +362,89 @@ fn utf8_7bits_8bits(bytes: &[u8]) -> UniMode {
     }
 }
 
-fn utf8(bytes: &[u8], base: usize) -> Result<String, DecodeError> {
-    String::from_utf8(bytes.to_vec()).map_err(|error| DecodeError::InvalidUtf8 {
-        offset: base + error.utf8_error().valid_up_to(),
-    })
+/// Validates UTF-8 and normalizes line breaks in one L1-cache-resident pass over `bytes`,
+/// avoiding a second copy and a second UTF-8 validation pass.
+fn decode_utf8_normalized(
+    bytes: &[u8],
+    base_offset: usize,
+    base: Eol,
+) -> Result<(String, Vec<(usize, Eol)>), DecodeError> {
+    const CHUNK: usize = 32 * 1024;
+    let mut out = String::with_capacity(bytes.len());
+    let mut exceptions = Vec::new();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let mut end = (pos + CHUNK).min(bytes.len());
+        // Never split a CR LF pair across chunks (`b'\r'` is ASCII, so it is always a valid
+        // UTF-8 boundary and never cuts a multi-byte sequence).
+        if end < bytes.len() && end > pos + 1 && bytes[end - 1] == b'\r' {
+            end -= 1;
+        }
+        let valid = match simdutf8::compat::from_utf8(&bytes[pos..end]) {
+            Ok(valid) => valid,
+            Err(error)
+                if end < bytes.len() && error.error_len().is_none() && error.valid_up_to() > 0 =>
+            {
+                // A valid multi-byte UTF-8 sequence straddles `end`; carry its prefix to the
+                // next iteration so full validation sees the complete sequence (and reports exact
+                // byte offsets on any trailing malformed byte).
+                end = pos + error.valid_up_to();
+                simdutf8::compat::from_utf8(&bytes[pos..end]).map_err(|err| {
+                    DecodeError::InvalidUtf8 {
+                        offset: base_offset + pos + err.valid_up_to(),
+                    }
+                })?
+            }
+            Err(error) => {
+                return Err(DecodeError::InvalidUtf8 {
+                    offset: base_offset + pos + error.valid_up_to(),
+                });
+            }
+        };
+        if base == Eol::Unix && memchr::memchr(b'\r', valid.as_bytes()).is_none() {
+            out.push_str(valid);
+        } else {
+            append_normalized(valid, base, &mut out, &mut exceptions);
+        }
+        pos = end;
+    }
+    Ok((out, exceptions))
+}
+
+fn append_normalized(text: &str, base: Eol, out: &mut String, exceptions: &mut Vec<(usize, Eol)>) {
+    let bytes = text.as_bytes();
+    let mut seg = 0;
+    let mut skip_nl = usize::MAX;
+    for at in memchr::memchr2_iter(b'\r', b'\n', bytes) {
+        if at == skip_nl {
+            continue;
+        }
+        out.push_str(&text[seg..at]);
+        if bytes[at] == b'\r' {
+            if bytes.get(at + 1) == Some(&b'\n') {
+                if base != Eol::Windows {
+                    exceptions.push((out.len(), Eol::Windows));
+                }
+                // Keep the `\n` at `at + 1` as the first byte of the next copied slice so each
+                // CRLF costs one `push_str` and zero extra `push('\n')`.
+                seg = at + 1;
+                skip_nl = at + 1;
+            } else {
+                if base != Eol::Mac {
+                    exceptions.push((out.len(), Eol::Mac));
+                }
+                out.push('\n');
+                seg = at + 1;
+            }
+        } else {
+            if base != Eol::Unix {
+                exceptions.push((out.len(), Eol::Unix));
+            }
+            // Keep the `\n` at `at` as the first byte of the next copied slice.
+            seg = at;
+        }
+    }
+    out.push_str(&text[seg..]);
 }
 
 /// `Utf16_Iter` (`Utf8_16.cpp:684-764`), refusing what it would drop or make invalid.
@@ -437,7 +523,7 @@ fn eol_mode(bytes: &[u8], mode: UniMode, code_page: Option<CodePage>) -> Option<
         if found.is_some() {
             return found;
         }
-        carry = code_page.map_or(0, |page| page.decode_chunk(block).1);
+        carry = code_page.map_or(0, |page| page.chunk_carry(block));
     }
     None
 }
@@ -449,20 +535,48 @@ fn eol_mode(bytes: &[u8], mode: UniMode, code_page: Option<CodePage>) -> Option<
 /// first-block check (`Buffer.cpp:2289-2291`). `Encoding::Undecided` lets `determine_encoding`
 /// decide over the first block, and bytes that are not Unicode are `DecodeError::NeedsCodePage`.
 pub fn decode(bytes: &[u8], encoding: Encoding) -> Result<(String, Format), DecodeError> {
-    let (converted, mode, code_page) = match bom_mode(bytes) {
-        UniMode::Utf8 => (utf8(&bytes[3..], 3)?, UniMode::Utf8, None),
-        UniMode::Utf16Be => (utf16(&bytes[2..], 2, true)?, UniMode::Utf16Be, None),
-        UniMode::Utf16Le => (utf16(&bytes[2..], 2, false)?, UniMode::Utf16Le, None),
+    decode_with_lossless(bytes, encoding).map(|(text, format, _)| (text, format))
+}
+
+fn decode_with_lossless(
+    bytes: &[u8],
+    encoding: Encoding,
+) -> Result<(String, Format, bool), DecodeError> {
+    let finish_utf8 = |slice: &[u8], base_offset: usize, mode: UniMode| {
+        let eol = eol_mode(bytes, mode, None);
+        let (text, exceptions) =
+            decode_utf8_normalized(slice, base_offset, eol.unwrap_or(Eol::Unix))?;
+        Ok((
+            text,
+            Format {
+                mode,
+                code_page: None,
+                eol,
+                exceptions,
+            },
+            true,
+        ))
+    };
+
+    let (converted, mode, code_page, lossless) = match bom_mode(bytes) {
+        UniMode::Utf8 => return finish_utf8(&bytes[3..], 3, UniMode::Utf8),
+        UniMode::Utf16Be => (utf16(&bytes[2..], 2, true)?, UniMode::Utf16Be, None, true),
+        UniMode::Utf16Le => (utf16(&bytes[2..], 2, false)?, UniMode::Utf16Le, None, true),
         _ => match encoding {
-            Encoding::CodePage(page) => (page.decode(bytes), UniMode::Utf8NoBom, Some(page)),
-            Encoding::Utf8 => (utf8(bytes, 0)?, UniMode::Utf8NoBom, None),
+            Encoding::CodePage(page) => {
+                let (converted, lossless) = page.decode_lossless(bytes);
+                (converted, UniMode::Utf8NoBom, Some(page), lossless)
+            }
+            Encoding::Utf8 => return finish_utf8(bytes, 0, UniMode::Utf8NoBom),
             Encoding::Undecided => {
                 match determine_encoding(&bytes[..bytes.len().min(BLOCK_SIZE)]) {
-                    UniMode::Utf16LeNoBom => (utf16(bytes, 0, false)?, UniMode::Utf16LeNoBom, None),
+                    UniMode::Utf16LeNoBom => {
+                        (utf16(bytes, 0, false)?, UniMode::Utf16LeNoBom, None, true)
+                    }
                     // Pure ASCII takes the system code page, 65001, which resolves to UTF-8 without
                     // BOM (`Buffer.cpp:2321-2322`, `1159-1175`); an empty file is UTF-8 (`2205`).
                     UniMode::Uni7Bit | UniMode::Utf8NoBom => {
-                        (utf8(bytes, 0)?, UniMode::Utf8NoBom, None)
+                        return finish_utf8(bytes, 0, UniMode::Utf8NoBom);
                     }
                     _ => return Err(DecodeError::NeedsCodePage),
                 }
@@ -478,45 +592,17 @@ pub fn decode(bytes: &[u8], encoding: Encoding) -> Result<(String, Format), Deco
         eol,
         exceptions,
     };
-    Ok((text, format))
+    Ok((text, format, lossless))
 }
 
 fn normalize_breaks(converted: String, base: Eol) -> (String, Vec<(usize, Eol)>) {
-    if base == Eol::Unix && !converted.contains('\r') {
+    if base == Eol::Unix && memchr::memchr(b'\r', converted.as_bytes()).is_none() {
         return (converted, Vec::new());
     }
-
-    // A break only ever shrinks or stays the same size. Compact in place,
-    // recording exceptions at their byte offsets in the normalized text.
-    let mut bytes = converted.into_bytes();
+    let mut out = String::with_capacity(converted.len());
     let mut exceptions = Vec::new();
-    let mut read = 0;
-    let mut write = 0;
-    while read < bytes.len() {
-        let byte = bytes[read];
-        read += 1;
-        let ending = match byte {
-            b'\r' if bytes.get(read) == Some(&b'\n') => {
-                read += 1;
-                Eol::Windows
-            }
-            b'\r' => Eol::Mac,
-            b'\n' => Eol::Unix,
-            _ => {
-                bytes[write] = byte;
-                write += 1;
-                continue;
-            }
-        };
-        if ending != base {
-            exceptions.push((write, ending));
-        }
-        bytes[write] = b'\n';
-        write += 1;
-    }
-    bytes.truncate(write);
-    let text = String::from_utf8(bytes).expect("only ASCII line endings changed");
-    (text, exceptions)
+    append_normalized(&converted, base, &mut out, &mut exceptions);
+    (out, exceptions)
 }
 
 /// The bytes `saveBuffer` writes for this LF-only text in this format.
@@ -531,17 +617,35 @@ fn expanded_text<'a>(
     format: &Format,
     mut record_pair: impl FnMut(usize),
 ) -> Result<Cow<'a, str>, EncodeError> {
-    if let Some(offset) = text.find('\r') {
+    let bytes = text.as_bytes();
+    if let Some(offset) = memchr::memchr(b'\r', bytes) {
         return Err(EncodeError::CarriageReturn { offset });
     }
     let base = format.eol.unwrap_or(Eol::Unix);
     if base == Eol::Unix && format.exceptions.is_empty() {
         return Ok(Cow::Borrowed(text));
     }
-    let mut expanded = String::with_capacity(text.len() + text.len() / 8);
+    let extra = if base == Eol::Windows {
+        text.len() / 16
+    } else {
+        format.exceptions.len()
+    };
+    let mut expanded = String::with_capacity(text.len() + extra);
+    if base == Eol::Windows && format.exceptions.is_empty() {
+        let mut start = 0;
+        for offset in memchr::memchr_iter(b'\n', bytes) {
+            record_pair(offset);
+            expanded.push_str(&text[start..offset]);
+            expanded.push('\r');
+            // Leave `\n` at `offset` to lead the next copied slice.
+            start = offset;
+        }
+        expanded.push_str(&text[start..]);
+        return Ok(Cow::Owned(expanded));
+    }
     let mut exceptions = format.exceptions.iter().peekable();
     let mut start = 0;
-    for (offset, _) in text.match_indices('\n') {
+    for offset in memchr::memchr_iter(b'\n', bytes) {
         expanded.push_str(&text[start..offset]);
         let ending = match exceptions.next_if(|&&(at, _)| at == offset) {
             Some(&(_, ending)) => ending,
@@ -552,11 +656,20 @@ fn expanded_text<'a>(
         {
             return Err(EncodeError::ExceptionNotABreak { offset: at });
         }
-        if ending == Eol::Windows {
-            record_pair(offset);
+        match ending {
+            Eol::Windows => {
+                record_pair(offset);
+                expanded.push('\r');
+                start = offset;
+            }
+            Eol::Unix => {
+                start = offset;
+            }
+            Eol::Mac => {
+                expanded.push('\r');
+                start = offset + 1;
+            }
         }
-        expanded.push_str(ending.as_str());
-        start = offset + 1;
     }
     expanded.push_str(&text[start..]);
     if let Some(&(offset, _)) = exceptions.next() {
@@ -575,14 +688,34 @@ fn encoded_bytes<'a>(text: &'a str, format: &Format) -> Result<Cow<'a, [u8]>, En
         return Ok(Cow::Owned(page.encode(&expanded)));
     }
     let utf16 = |bom: &[u8], big_endian: bool| {
-        let mut bytes = bom.to_vec();
-        for unit in expanded.encode_utf16() {
-            let pair = if big_endian {
-                unit.to_be_bytes()
+        let mut bytes = Vec::with_capacity(bom.len() + expanded.len() * 2);
+        bytes.extend_from_slice(bom);
+        let raw = expanded.as_bytes();
+        let mut i = 0;
+        while i < raw.len() {
+            let b = raw[i];
+            if b < 0x80 {
+                if big_endian {
+                    bytes.extend_from_slice(&[0, b]);
+                } else {
+                    bytes.extend_from_slice(&[b, 0]);
+                }
+                i += 1;
             } else {
-                unit.to_le_bytes()
-            };
-            bytes.extend_from_slice(&pair);
+                let Some(ch) = expanded[i..].chars().next() else {
+                    break;
+                };
+                i += ch.len_utf8();
+                let mut units = [0u16; 2];
+                for unit in ch.encode_utf16(&mut units) {
+                    let pair = if big_endian {
+                        unit.to_be_bytes()
+                    } else {
+                        unit.to_le_bytes()
+                    };
+                    bytes.extend_from_slice(&pair);
+                }
+            }
         }
         bytes
     };
@@ -768,8 +901,7 @@ fn cut_utf8_tail(block: &[u8]) -> usize {
 /// the same bytes, so the caller can keep such a file from being rewritten (data safety, as
 /// ENC-EX-7). It never changes the encoding chosen.
 pub fn load(bytes: &[u8], options: &LoadOptions) -> Result<Loaded, DecodeError> {
-    let (text, format) = decide(bytes, options)?;
-    let lossless = encoded_bytes(&text, &format).is_ok_and(|written| written == bytes);
+    let (text, format, lossless) = decide(bytes, options)?;
     Ok(Loaded {
         text,
         format,
@@ -786,11 +918,11 @@ pub struct Loaded {
     pub lossless: bool,
 }
 
-fn decide(bytes: &[u8], options: &LoadOptions) -> Result<(String, Format), DecodeError> {
+fn decide(bytes: &[u8], options: &LoadOptions) -> Result<(String, Format, bool), DecodeError> {
     let block = &bytes[..bytes.len().min(BLOCK_SIZE)];
     // Step 1, and an empty file, which is read before any detection (`Buffer.cpp:2244`).
     if block.is_empty() || bom_mode(block) != UniMode::Uni8Bit {
-        return decode(bytes, Encoding::Undecided);
+        return decode_with_lossless(bytes, Encoding::Undecided);
     }
     let tail = if bytes.len() > BLOCK_SIZE {
         cut_utf8_tail(block)
@@ -810,15 +942,15 @@ fn decide(bytes: &[u8], options: &LoadOptions) -> Result<(String, Format), Decod
         encoding => encoding,
     };
     if encoding != Encoding::Undecided {
-        return decode(bytes, encoding);
+        return decode_with_lossless(bytes, encoding);
     }
     // Step 3; the UTF-16 test cannot pass on a block whose prefix holds no NUL, so ENC-EX-5 only
     // changes the UTF-8 check's answer.
-    match decode(bytes, Encoding::Undecided) {
-        Err(DecodeError::NeedsCodePage) if cut => decode(bytes, Encoding::Utf8),
+    match decode_with_lossless(bytes, Encoding::Undecided) {
+        Err(DecodeError::NeedsCodePage) if cut => decode_with_lossless(bytes, Encoding::Utf8),
         // Step 4.
         Err(DecodeError::NeedsCodePage) => {
-            decode(bytes, Encoding::CodePage(options.default_code_page))
+            decode_with_lossless(bytes, Encoding::CodePage(options.default_code_page))
         }
         decided => decided,
     }

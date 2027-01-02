@@ -386,3 +386,20 @@ fn ansi_code_page_follows_the_language() {
     // macOS also writes the separator as an underscore, and case varies.
     assert_eq!(ansi_for_language("ZH_hant"), 950);
 }
+
+#[test]
+fn code_page_tables_preserve_crlf_bijection_and_sentinel() {
+    for cp in CodePage::all() {
+        let map = cp.0.wc_map();
+        assert!(!cp.is_lead_byte(b'\r'), "{} CR is lead", cp.number());
+        assert!(!cp.is_lead_byte(b'\n'), "{} LF is lead", cp.number());
+        assert_eq!(cp.single(b'\r'), Some(u16::from(b'\r')), "{}", cp.number());
+        assert_eq!(cp.single(b'\n'), Some(u16::from(b'\n')), "{}", cp.number());
+        assert_eq!(map[usize::from(b'\r')], u16::from(b'\r'), "{}", cp.number());
+        assert_eq!(map[usize::from(b'\n')], u16::from(b'\n'), "{}", cp.number());
+        for pair in cp.0.wc.as_chunks::<4>().0 {
+            let encoded = u16::from_le_bytes([pair[2], pair[3]]);
+            assert_ne!(encoded, NO_MAPPING, "{}", cp.number());
+        }
+    }
+}

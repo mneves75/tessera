@@ -1140,7 +1140,7 @@ pub(crate) fn find_all(
         match found.hits {
             Ok(hits) => searched.push(Searched {
                 name,
-                text: FoundText::View(found.view),
+                text: FoundText::Lines(found.lines),
                 hits,
                 document,
             }),

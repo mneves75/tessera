@@ -389,8 +389,13 @@ fn links_resolve_from_names_as_they_do_from_the_index() {
     ]);
     std::fs::create_dir_all(vault.root().join("c")).expect("folder");
     std::fs::write(vault.root().join("c/Dupla.md"), [0xff]).expect("not a note");
+    // Unique oversized note: excluded from Index and must also not resolve via resolve_links.
+    let large = std::fs::File::create(vault.root().join("Large.md")).expect("large note");
+    large
+        .set_len(crate::vault::NOTE_READ_LIMIT + 1)
+        .expect("sparse oversized note");
     let index = Index::build(&vault).expect("the index builds");
-    let links = parse_wikilinks("[[ALVO]] [[ação#x|y]] [[Fora]] [[Nada]] [[Dupla]]");
+    let links = parse_wikilinks("[[ALVO]] [[ação#x|y]] [[Fora]] [[Nada]] [[Dupla]] [[Large]]");
     let from_index: Vec<_> = links
         .iter()
         .map(|link| index.resolve(&link.target).map(|note| note.path.clone()))
@@ -402,10 +407,94 @@ fn links_resolve_from_names_as_they_do_from_the_index() {
             Some("Ação.md".to_owned()),
             None,
             None,
-            Some("d/Dupla.md".to_owned())
+            Some("d/Dupla.md".to_owned()),
+            None,
         ]
     );
     assert_eq!(vault.resolve_links(&links).expect("resolves"), from_index);
+}
+
+#[test]
+fn scanning_many_sibling_folders_keeps_open_descriptors_bounded() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for i in 0..320 {
+        let folder = dir.path().join(format!("dir-{i:03}"));
+        std::fs::create_dir(&folder).expect("subdir");
+        std::fs::write(
+            folder.join(format!("note-{i:03}.md")),
+            format!("# Note {i}\n"),
+        )
+        .expect("note");
+    }
+    let vault = Vault::open(dir.path()).expect("vault");
+    let open_fd_count = || {
+        std::fs::read_dir("/dev/fd")
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+    };
+    let baseline_fds = open_fd_count();
+    let peak_fds = std::sync::atomic::AtomicUsize::new(baseline_fds);
+    let (notes, skipped) = vault
+        .scan_map(|note, _body| {
+            let now = open_fd_count();
+            peak_fds.fetch_max(now, std::sync::atomic::Ordering::Relaxed);
+            note.path
+        })
+        .expect("scan succeeds");
+    assert!(skipped.is_empty(), "unexpected skipped: {skipped:?}");
+    assert_eq!(notes.len(), 320);
+    // Peak descriptors during scan must stay far below the 320 sibling directories.
+    let delta = peak_fds
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .saturating_sub(baseline_fds);
+    assert!(
+        delta < 64,
+        "expected bounded open FDs while scanning 320 sibling folders, saw +{delta}"
+    );
+}
+
+#[test]
+fn scanning_deep_multi_branch_tree_keeps_open_descriptors_bounded() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // 16 independent branches of depth 9 (144 nested directories total): holding multiple
+    // branches open at once would multiply depth * branches (~144 FDs), whereas processing each
+    // directory immediately keeps open FDs bounded by single-branch depth (~10 FDs).
+    for branch in 0..16 {
+        let mut path = dir.path().join(format!("b{branch:02}"));
+        for level in 1..9 {
+            path.push(format!("l{level}"));
+        }
+        std::fs::create_dir_all(&path).expect("nested branch");
+        std::fs::write(
+            path.join(format!("leaf-{branch:02}.md")),
+            format!("# Leaf {branch}\n"),
+        )
+        .expect("leaf note");
+    }
+    let vault = Vault::open(dir.path()).expect("vault");
+    let open_fd_count = || {
+        std::fs::read_dir("/dev/fd")
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+    };
+    let baseline_fds = open_fd_count();
+    let peak_fds = std::sync::atomic::AtomicUsize::new(baseline_fds);
+    let (notes, skipped) = vault
+        .scan_map(|note, _body| {
+            let now = open_fd_count();
+            peak_fds.fetch_max(now, std::sync::atomic::Ordering::Relaxed);
+            note.path
+        })
+        .expect("deep scan succeeds");
+    assert!(skipped.is_empty(), "unexpected skipped: {skipped:?}");
+    assert_eq!(notes.len(), 16);
+    let delta = peak_fds
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .saturating_sub(baseline_fds);
+    assert!(
+        delta < 32,
+        "expected single-branch FD depth bound on 16x9 tree, saw +{delta}"
+    );
 }
 
 #[test]

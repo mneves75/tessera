@@ -46,7 +46,7 @@ pub struct Columns {
 pub struct NotANumber(pub usize);
 
 /// `ISorter::getSortKey`, `Sorters.h:36-60`.
-fn sort_key(line: &[u16], columns: Columns) -> &[u16] {
+fn sort_key<T>(line: &[T], columns: Columns) -> &[T] {
     if columns.to == 0 {
         line
     } else if line.len() < columns.from || columns.from > columns.to {
@@ -59,6 +59,24 @@ fn sort_key(line: &[u16], columns: Columns) -> &[u16] {
     }
 }
 
+trait CodeUnit: Copy + Ord {
+    fn to_u16(self) -> u16;
+}
+
+impl CodeUnit for u8 {
+    #[inline]
+    fn to_u16(self) -> u16 {
+        u16::from(self)
+    }
+}
+
+impl CodeUnit for u16 {
+    #[inline]
+    fn to_u16(self) -> u16 {
+        self
+    }
+}
+
 /// The order Notepad++'s sorter of `kind` puts `lines` in: `order[i]` is the index of the line
 /// that goes `i`th. Only the decimal sorters can fail.
 pub fn sort_order(
@@ -67,9 +85,51 @@ pub fn sort_order(
     descending: bool,
     columns: Columns,
 ) -> Result<Vec<usize>, NotANumber> {
-    let units: Vec<Vec<u16>> = lines.iter().map(|l| l.encode_utf16().collect()).collect();
-    let keys: Vec<&[u16]> = units.iter().map(|u| sort_key(u, columns)).collect();
     let mut order: Vec<usize> = (0..lines.len()).collect();
+    match kind {
+        SortKind::Reverse => {
+            order.reverse();
+            return Ok(order);
+        }
+        SortKind::Random { seed } => {
+            shuffle(&mut order, seed);
+            return Ok(order);
+        }
+        _ => {}
+    }
+
+    // Pure-ASCII lines have identical UTF-8 and UTF-16 code units, lengths, and column offsets,
+    // so we can sort directly over borrowed byte slices with zero UTF-16 conversion or key copies.
+    if lines.iter().all(|l| l.is_ascii()) {
+        let keys: Vec<&[u8]> = lines
+            .iter()
+            .map(|l| sort_key(l.as_bytes(), columns))
+            .collect();
+        return sort_keys(&keys, order, kind, descending);
+    }
+
+    // Pack all UTF-16 code units into one flat buffer instead of one heap allocation per line.
+    let total_units: usize = lines.iter().map(|l| l.len()).sum();
+    let mut arena: Vec<u16> = Vec::with_capacity(total_units);
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(lines.len());
+    for &line in lines {
+        let start = arena.len();
+        arena.extend(line.encode_utf16());
+        spans.push((start, arena.len()));
+    }
+    let keys: Vec<&[u16]> = spans
+        .iter()
+        .map(|&(start, end)| sort_key(&arena[start..end], columns))
+        .collect();
+    sort_keys(&keys, order, kind, descending)
+}
+
+fn sort_keys<U: CodeUnit>(
+    keys: &[&[U]],
+    mut order: Vec<usize>,
+    kind: SortKind,
+    descending: bool,
+) -> Result<Vec<usize>, NotANumber> {
     let directed = |ordering: Ordering| {
         if descending {
             ordering.reverse()
@@ -78,7 +138,7 @@ pub fn sort_order(
         }
     };
     match kind {
-        SortKind::Reverse => order.reverse(),
+        SortKind::Reverse | SortKind::Random { .. } => unreachable!("handled before key encoding"),
         SortKind::Lexicographic => order.sort_by(|&a, &b| directed(keys[a].cmp(keys[b]))),
         SortKind::LexicographicIgnoreCase => {
             order.sort_by(|&a, &b| directed(ascii_lowercase_cmp(keys[a], keys[b])))
@@ -88,9 +148,8 @@ pub fn sort_order(
         }),
         SortKind::Length => order.sort_by(|&a, &b| directed(keys[a].len().cmp(&keys[b].len()))),
         SortKind::DecimalComma | SortKind::DecimalDot => {
-            order = decimal_order(&keys, kind == SortKind::DecimalComma, descending)?;
+            order = decimal_order(keys, kind == SortKind::DecimalComma, descending)?;
         }
-        SortKind::Random { seed } => shuffle(&mut order, seed),
     }
     Ok(order)
 }
@@ -142,20 +201,19 @@ fn shuffle(order: &mut [usize], seed: u64) {
 }
 
 /// `_wcsicmp` on `c_str()`: each key ends at its first NUL, and `A-Z` fold to lowercase.
-fn ascii_lowercase_cmp(a: &[u16], b: &[u16]) -> Ordering {
-    let lower = |unit: &u16| match *unit {
-        unit @ 0x41..=0x5A => unit + 0x20,
-        unit => unit,
+fn ascii_lowercase_cmp<U: CodeUnit>(a: &[U], b: &[U]) -> Ordering {
+    let lower = |unit: U| match unit.to_u16() {
+        u @ 0x41..=0x5A => u + 0x20,
+        u => u,
     };
-    let c_str = |s: &[u16]| {
-        s.iter()
-            .take_while(|unit| **unit != 0)
-            .map(lower)
-            .collect::<Vec<_>>()
-    };
-    c_str(a).cmp(&c_str(b))
+    a.iter()
+        .copied()
+        .take_while(|u| u.to_u16() != 0)
+        .map(lower)
+        .cmp(b.iter().copied().take_while(|u| u.to_u16() != 0).map(lower))
 }
 
+#[inline]
 fn is_digit(unit: u16) -> bool {
     (u16::from(b'0')..=u16::from(b'9')).contains(&unit)
 }
@@ -171,18 +229,19 @@ fn signum(ordering: Ordering) -> i64 {
     }
 }
 
-fn parse_signed_digit(slice: &[u16], idx: usize) -> (bool, i64) {
-    if is_digit(slice[idx]) {
+fn parse_signed_digit<U: CodeUnit>(slice: &[U], idx: usize) -> (bool, i64) {
+    let cur = slice[idx].to_u16();
+    if is_digit(cur) {
         return (true, 1);
     }
-    let neg = idx + 1 < slice.len() && slice[idx] == MINUS && is_digit(slice[idx + 1]);
+    let neg = idx + 1 < slice.len() && cur == MINUS && is_digit(slice[idx + 1].to_u16());
     (neg, -1)
 }
 
-fn compare_numbers(
-    a: &[u16],
+fn compare_numbers<U: CodeUnit>(
+    a: &[U],
     ai: &mut usize,
-    b: &[u16],
+    b: &[U],
     bi: &mut usize,
     a_sign: i64,
     b_sign: i64,
@@ -194,21 +253,21 @@ fn compare_numbers(
         *ai += 1;
         *bi += 1;
     }
-    let digits_end = |s: &[u16], from: usize| {
+    let digits_end = |s: &[U], from: usize| {
         s[from..]
             .iter()
-            .position(|u| !is_digit(*u))
+            .position(|u| !is_digit(u.to_u16()))
             .map_or(s.len(), |p| from + p)
     };
     let a_end = digits_end(a, *ai);
     let b_end = digits_end(b, *bi);
     let mut a_zeros = 0i64;
-    while *ai < a.len() && a[*ai] == ZERO {
+    while *ai < a.len() && a[*ai].to_u16() == ZERO {
         a_zeros += 1;
         *ai += 1;
     }
     let mut b_zeros = 0i64;
-    while *bi < b.len() && b[*bi] == ZERO {
+    while *bi < b.len() && b[*bi].to_u16() == ZERO {
         b_zeros += 1;
         *bi += 1;
     }
@@ -216,8 +275,8 @@ fn compare_numbers(
     if a_length != b_length {
         return signum(a_length.cmp(&b_length)) * a_sign;
     }
-    while *ai < a.len() && is_digit(a[*ai]) && *bi < b.len() && is_digit(b[*bi]) {
-        let diff = (i64::from(a[*ai]) - i64::from(b[*bi])) * a_sign;
+    while *ai < a.len() && is_digit(a[*ai].to_u16()) && *bi < b.len() && is_digit(b[*bi].to_u16()) {
+        let diff = (i64::from(a[*ai].to_u16()) - i64::from(b[*bi].to_u16())) * a_sign;
         *ai += 1;
         *bi += 1;
         if diff != 0 {
@@ -227,17 +286,20 @@ fn compare_numbers(
     b_zeros - a_zeros
 }
 
-fn compare_non_numbers(a: &[u16], ai: &mut usize, b: &[u16], bi: &mut usize) -> i64 {
-    if a[*ai] == MINUS {
+fn compare_non_numbers<U: CodeUnit>(a: &[U], ai: &mut usize, b: &[U], bi: &mut usize) -> i64 {
+    if a[*ai].to_u16() == MINUS {
         *ai += 1;
     }
-    if b[*bi] == MINUS {
+    if b[*bi].to_u16() == MINUS {
         *bi += 1;
     }
-    let chunk_end = |s: &[u16], from: usize| {
+    let chunk_end = |s: &[U], from: usize| {
         s[from..]
             .iter()
-            .position(|u| is_digit(*u) || *u == MINUS)
+            .position(|u| {
+                let v = u.to_u16();
+                is_digit(v) || v == MINUS
+            })
             .map(|p| from + p)
     };
     let a_end = chunk_end(a, *ai);
@@ -251,7 +313,7 @@ fn compare_non_numbers(a: &[u16], ai: &mut usize, b: &[u16], bi: &mut usize) -> 
 
 /// `IntegerSorter`'s comparison, `Sorters.h:161-327`, step for step: a negative result means `a`
 /// sorts first.
-fn integer_compare(a: &[u16], b: &[u16]) -> i64 {
+fn integer_compare<U: CodeUnit>(a: &[U], b: &[U]) -> i64 {
     let mut result: i64 = 0;
     let (mut ai, mut bi) = (0usize, 0usize);
     while result == 0 {
@@ -262,7 +324,7 @@ fn integer_compare(a: &[u16], b: &[u16]) -> i64 {
         let (a_is_number, a_sign) = parse_signed_digit(a, ai);
         let (b_is_number, b_sign) = parse_signed_digit(b, bi);
         if a_is_number != b_is_number {
-            result = i64::from(a[ai]) - i64::from(b[bi]);
+            result = i64::from(a[ai].to_u16()) - i64::from(b[bi].to_u16());
             ai += 1;
             bi += 1;
         } else if a_is_number {
@@ -276,15 +338,20 @@ fn integer_compare(a: &[u16], b: &[u16]) -> i64 {
 
 /// `NumericSorter<double>::sort`, `Sorters.h:524-582`: lines whose prepared key is only
 /// whitespace keep their order and go first ascending, last descending.
-fn decimal_order(keys: &[&[u16]], comma: bool, descending: bool) -> Result<Vec<usize>, NotANumber> {
+fn decimal_order<U: CodeUnit>(
+    keys: &[&[U]],
+    comma: bool,
+    descending: bool,
+) -> Result<Vec<usize>, NotANumber> {
     let mut empties = Vec::new();
-    let mut numbers = Vec::new();
+    let mut numbers = Vec::with_capacity(keys.len());
+    let mut scratch = String::with_capacity(64);
     for (index, key) in keys.iter().enumerate() {
-        let prepared = prepare_decimal(key, comma);
-        if prepared.iter().all(|u| is_space(*u)) {
+        prepare_decimal(key, comma, &mut scratch);
+        if scratch.bytes().all(|b| is_space(u16::from(b))) {
             empties.push(index);
         } else {
-            numbers.push((index, wcstod(&prepared).ok_or(NotANumber(index))?));
+            numbers.push((index, wcstod(&scratch).ok_or(NotANumber(index))?));
         }
     }
     merge_sort_by(&mut numbers, |a, b| {
@@ -308,41 +375,46 @@ fn is_space(unit: u16) -> bool {
 }
 
 /// `stringTakeWhileAdmissable` (`Common.cpp:899-911`) over `" \t\r\n0123456789,-"` then `,` to
-/// `.` (comma), or over `" \t\r\n0123456789.-"` (dot).
-fn prepare_decimal(key: &[u16], comma: bool) -> Vec<u16> {
-    let separator = if comma { b',' } else { b'.' };
-    key.iter()
-        .take_while(|u| {
-            is_space(**u) || is_digit(**u) || **u == MINUS || **u == u16::from(separator)
-        })
-        .map(|u| {
-            if *u == u16::from(b',') {
-                u16::from(b'.')
+/// `.` (comma), or over `" \t\r\n0123456789.-"` (dot). Every admissible unit is ASCII.
+fn prepare_decimal<U: CodeUnit>(key: &[U], comma: bool, out: &mut String) {
+    out.clear();
+    let separator = u16::from(if comma { b',' } else { b'.' });
+    for &unit in key {
+        let u = unit.to_u16();
+        if is_space(u) || is_digit(u) || u == MINUS || u == separator {
+            out.push(if u == u16::from(b',') {
+                '.'
             } else {
-                *u
-            }
-        })
-        .collect()
+                u as u8 as char
+            });
+        } else {
+            break;
+        }
+    }
 }
 
-/// `stodLocale` (`Common.cpp:914-932`): `_wcstod_l` in en-US on an admissible string, so the
-/// longest prefix of spaces, an optional `-`, digits and at most one `.` with a digit somewhere.
-/// `None` when nothing parses or `stodLocale` would see `ERANGE` (`Common.cpp:927-928`):
-/// overflow, an underflow to zero from a non-zero mantissa, and a subnormal result, which UCRT
-/// reports as `ERANGE` too. The subnormal boundary is unverified without a Windows run.
-fn wcstod(prepared: &[u16]) -> Option<f64> {
-    let mut i = prepared.iter().take_while(|u| is_space(**u)).count();
+/// `stodLocale` (`Common.cpp:914-932`): `_wcstod_l` in en-US on an admissible ASCII string, so
+/// the longest prefix of spaces, an optional `-`, digits and at most one `.` with a digit
+/// somewhere. `None` when nothing parses or `stodLocale` would see `ERANGE`
+/// (`Common.cpp:927-928`): overflow, an underflow to zero from a non-zero mantissa, and a
+/// subnormal result, which UCRT reports as `ERANGE` too.
+fn wcstod(prepared: &str) -> Option<f64> {
+    let bytes = prepared.as_bytes();
+    let mut i = bytes
+        .iter()
+        .take_while(|&&b| is_space(u16::from(b)))
+        .count();
     let start = i;
-    if prepared.get(i) == Some(&MINUS) {
+    if bytes.get(i) == Some(&b'-') {
         i += 1;
     }
-    let integer = prepared[i..].iter().take_while(|u| is_digit(**u)).count();
+    let integer = bytes[i..].iter().take_while(|b| b.is_ascii_digit()).count();
     i += integer;
     let mut fraction = 0;
-    if prepared.get(i) == Some(&u16::from(b'.')) {
-        fraction = prepared[i + 1..]
+    if bytes.get(i) == Some(&b'.') {
+        fraction = bytes[i + 1..]
             .iter()
-            .take_while(|u| is_digit(**u))
+            .take_while(|b| b.is_ascii_digit())
             .count();
         if integer + fraction > 0 {
             i += 1 + fraction;
@@ -351,7 +423,7 @@ fn wcstod(prepared: &[u16]) -> Option<f64> {
     if integer + fraction == 0 {
         return None;
     }
-    let text = String::from_utf16_lossy(&prepared[start..i]);
+    let text = &prepared[start..i];
     let value: f64 = text.parse().ok()?;
     let nonzero_digit = text.bytes().any(|b| (b'1'..=b'9').contains(&b));
     let underflow = if value == 0.0 {
@@ -657,5 +729,49 @@ mod tests {
         assert_eq!(order(false), ["A", "a", "b", "B", "c"]);
         assert_eq!(order(true), ["c", "b", "B", "A", "a"]);
         assert!(locale_order(0, false, fold).is_empty());
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn sort_ascii_fast_path_matches_utf16(
+            lines in proptest::collection::vec("[a-zA-Z0-9 _.,\\-\x00]{0,20}", 0..24),
+            descending in proptest::bool::ANY,
+            from in 0usize..6,
+            span in 0usize..8,
+        ) {
+            let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+            let columns = Columns { from, to: from + span };
+            let utf16_arena: Vec<u16> = refs.iter().flat_map(|s| s.encode_utf16()).collect();
+            let mut ranges = Vec::with_capacity(refs.len());
+            let mut cur = 0usize;
+            for line in &refs {
+                let len = line.encode_utf16().count();
+                ranges.push(cur..cur + len);
+                cur += len;
+            }
+            let wide_keys: Vec<&[u16]> = ranges
+                .iter()
+                .map(|r| super::sort_key(&utf16_arena[r.clone()], columns))
+                .collect();
+            for kind in [
+                SortKind::Lexicographic,
+                SortKind::LexicographicIgnoreCase,
+                SortKind::Integer,
+                SortKind::DecimalComma,
+                SortKind::DecimalDot,
+                SortKind::Length,
+            ] {
+                let fast = sort_order(&refs, kind, descending, columns);
+                let slow = super::sort_keys(&wide_keys, (0..refs.len()).collect(), kind, descending);
+                proptest::prop_assert_eq!(
+                    fast,
+                    slow,
+                    "{:?} desc={} cols={:?}",
+                    kind,
+                    descending,
+                    columns
+                );
+            }
+        }
     }
 }

@@ -578,10 +578,9 @@ pub(crate) fn find_in_files(
                                     }
                                     crate::find::find_all(editor, &query, &whole, window, cx).map(
                                         |found| {
-                                            let result = found.hits.map(|hits| files::Found {
-                                                lines: HitLines::extract(&found.view, &hits),
-                                                hits,
-                                            });
+                                            let lines = found.lines;
+                                            let result =
+                                                found.hits.map(|hits| files::Found { lines, hits });
                                             (result, crate::results::document_of(editor, cx))
                                         },
                                     )

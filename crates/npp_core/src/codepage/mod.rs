@@ -16,6 +16,7 @@ static TABLES: &[u8] = include_bytes!("tables.bin");
 pub const BLOCK_SIZE: usize = 128 * 1024 + 4;
 
 const NOT_A_LEAD: u16 = u16::MAX;
+const NO_MAPPING: u16 = u16::MAX;
 const MB_OFFSET: usize = 32;
 const LEADS_OFFSET: usize = MB_OFFSET + 512;
 const ROWS_OFFSET: usize = LEADS_OFFSET + 32;
@@ -29,6 +30,26 @@ struct Table {
     /// The DBCS row of each byte, or `NOT_A_LEAD`.
     lead_row: [u16; 256],
     wc: &'static [u8],
+    /// Lazily-built direct BMP encode table (`NO_MAPPING` when unmapped).
+    wc_map: OnceLock<Box<[u16; 65536]>>,
+}
+
+impl Table {
+    fn wc_map(&self) -> &[u16; 65536] {
+        self.wc_map.get_or_init(|| {
+            let mut map: Box<[u16; 65536]> = vec![NO_MAPPING; 65536]
+                .into_boxed_slice()
+                .try_into()
+                .expect("65536 entries");
+            for pair in self.wc.as_chunks::<4>().0 {
+                let unit = u16::from_le_bytes([pair[0], pair[1]]);
+                let encoded = u16::from_le_bytes([pair[2], pair[3]]);
+                debug_assert_ne!(encoded, NO_MAPPING);
+                map[usize::from(unit)] = encoded;
+            }
+            map
+        })
+    }
 }
 
 fn u16_at(bytes: &[u8], offset: usize) -> u16 {
@@ -73,6 +94,7 @@ fn tables() -> &'static [Table] {
                     body,
                     lead_row,
                     wc: &body[wc_offset + 4..wc_offset + 4 + 4 * wc_count],
+                    wc_map: OnceLock::new(),
                 }
             })
             .collect()
@@ -153,109 +175,205 @@ impl CodePage {
     }
 
     /// `WideCharToMultiByte`'s table answer for one unit: a single byte, or `lead << 8 | trail`.
+    #[cfg(test)]
     fn bytes_for_unit(self, unit: u16) -> Option<u16> {
-        let wc = self.0.wc;
-        let (mut low, mut high) = (0, wc.len() / 4);
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let found = u16_at(wc, 4 * middle);
-            if found == unit {
-                return Some(u16_at(wc, 4 * middle + 2));
-            }
-            if found < unit {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        None
+        let mapped = self.0.wc_map()[usize::from(unit)];
+        (mapped != NO_MAPPING).then_some(mapped)
     }
 
-    /// `MultiByteToWideChar`: flags 0 when `strict` is false (an invalid byte becomes the default
-    /// unit and the next byte is read on its own), `MB_ERR_INVALID_CHARS` (None) when true.
-    fn to_units(self, bytes: &[u8], strict: bool) -> Option<Vec<u16>> {
-        let mut units = Vec::with_capacity(bytes.len());
+    /// Number of trailing bytes `decode_chunk` would leave for the next chunk (0 or 1), without
+    /// allocating or converting the chunk.
+    pub(crate) fn chunk_carry(self, bytes: &[u8]) -> usize {
+        if bytes.len() <= 1 {
+            return 0;
+        }
         let mut index = 0;
         while index < bytes.len() {
             let byte = bytes[index];
             if self.is_lead_byte(byte) {
-                if let Some(unit) = bytes.get(index + 1).and_then(|&t| self.pair(byte, t)) {
-                    units.push(unit);
+                if let Some(&trail) = bytes.get(index + 1)
+                    && self.pair(byte, trail).is_some()
+                {
+                    index += 2;
+                    continue;
+                }
+            } else if self.single(byte).is_some() {
+                index += 1;
+                continue;
+            }
+            return usize::from(index == bytes.len() - 1);
+        }
+        0
+    }
+
+    fn decode_chunk_into(
+        self,
+        bytes: &[u8],
+        out: &mut String,
+        check_map: Option<&[u16; 65536]>,
+    ) -> (usize, bool) {
+        let mut had_earlier_invalid = false;
+        let mut lossless = true;
+        let mut pending_high = None;
+        let mut index = 0;
+        let last = bytes.len().saturating_sub(1);
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if self.is_lead_byte(byte) {
+                if let Some(&trail) = bytes.get(index + 1)
+                    && let Some(unit) = self.pair(byte, trail)
+                {
+                    if let Some(map) = check_map
+                        && map[usize::from(unit)] != ((u16::from(byte) << 8) | u16::from(trail))
+                    {
+                        lossless = false;
+                    }
+                    push_utf16_unit(unit, &mut pending_high, out, &mut lossless);
                     index += 2;
                     continue;
                 }
             } else if let Some(unit) = self.single(byte) {
-                units.push(unit);
+                if let Some(map) = check_map
+                    && map[usize::from(unit)] != u16::from(byte)
+                {
+                    lossless = false;
+                }
+                push_utf16_unit(unit, &mut pending_high, out, &mut lossless);
                 index += 1;
                 continue;
             }
-            if strict {
-                return None;
+            if index == last && bytes.len() > 1 && !had_earlier_invalid {
+                if pending_high.is_some() {
+                    out.push(char::REPLACEMENT_CHARACTER);
+                    lossless = false;
+                }
+                return (1, lossless);
             }
-            units.push(self.0.wc_default);
+            had_earlier_invalid = true;
+            lossless = false;
+            push_utf16_unit(self.0.wc_default, &mut pending_high, out, &mut lossless);
             index += 1;
         }
-        Some(units)
+        if pending_high.is_some() {
+            out.push(char::REPLACEMENT_CHARACTER);
+            lossless = false;
+        }
+        (0, lossless)
     }
 
     /// `WcharMbcsConvertor::encode(cp, CP_UTF8, ...)` on one chunk: the converted text and the
     /// number of trailing bytes left for the next chunk (`Common.cpp:426-450`).
     pub fn decode_chunk(self, bytes: &[u8]) -> (String, usize) {
-        let mut not_processed = 0;
-        if self.to_units(bytes, true).is_none()
-            && bytes.len() > 1
-            && self.to_units(&bytes[..bytes.len() - 1], true).is_some()
-        {
-            not_processed = 1;
+        let mut text = String::with_capacity(bytes.len());
+        let (carry, _) = self.decode_chunk_into(bytes, &mut text, None);
+        (text, carry)
+    }
+
+    fn decode_inner(self, bytes: &[u8], check_map: Option<&[u16; 65536]>) -> (String, bool) {
+        let mut text = String::with_capacity(bytes.len());
+        let mut lossless = true;
+        let mut start = 0;
+        while start < bytes.len() {
+            let end = (start + BLOCK_SIZE).min(bytes.len());
+            let (carry, chunk_lossless) =
+                self.decode_chunk_into(&bytes[start..end], &mut text, check_map);
+            lossless &= chunk_lossless;
+            start = end - carry;
+            if end == bytes.len() {
+                if carry > 0 {
+                    let (_, tail_lossless) =
+                        self.decode_chunk_into(&bytes[start..], &mut text, check_map);
+                    lossless &= tail_lossless;
+                }
+                break;
+            }
         }
-        let units = self
-            .to_units(&bytes[..bytes.len() - not_processed], false)
-            .unwrap_or_default();
-        // CP_UTF8 with flags 0 writes a lone surrogate as U+FFFD.
-        let text = char::decode_utf16(units)
-            .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect();
-        (text, not_processed)
+        (text, lossless)
     }
 
     /// Bytes in this code page to text, in `BLOCK_SIZE` chunks with Notepad++'s carry. ENC-EX-1:
     /// bytes left over at the end of the input are converted once, leniently.
     pub fn decode(self, bytes: &[u8]) -> String {
-        let mut text = String::with_capacity(bytes.len());
-        let mut block = Vec::with_capacity(BLOCK_SIZE);
-        let mut offset = 0;
-        while offset < bytes.len() {
-            let read = (BLOCK_SIZE - block.len()).min(bytes.len() - offset);
-            block.extend_from_slice(&bytes[offset..offset + read]);
-            offset += read;
-            let (piece, carry) = self.decode_chunk(&block);
-            text.push_str(&piece);
-            block.drain(..block.len() - carry);
-        }
-        if !block.is_empty() {
-            text.push_str(&self.decode_chunk(&block).0);
-        }
-        text
+        self.decode_inner(bytes, None).0
+    }
+
+    /// [`CodePage::decode`] together with whether encoding the decoded text back reproduces the
+    /// exact input bytes.
+    pub(crate) fn decode_lossless(self, bytes: &[u8]) -> (String, bool) {
+        self.decode_inner(bytes, Some(self.0.wc_map()))
     }
 
     /// Text to bytes in this code page: `WideCharToMultiByte` with flags 0, so a character the code
     /// page lacks takes its best fit, else the default byte; a supplementary character is one
     /// default byte.
     pub fn encode(self, text: &str) -> Vec<u8> {
+        let map = self.0.wc_map();
         let mut bytes = Vec::with_capacity(text.len());
-        for character in text.chars() {
-            let mut units = [0u16; 2];
-            let units = character.encode_utf16(&mut units);
-            match units {
-                [unit] => match self.bytes_for_unit(*unit) {
-                    Some(value) if value > 0xFF => bytes.extend_from_slice(&value.to_be_bytes()),
-                    Some(value) => bytes.push(value as u8),
-                    None => bytes.push(self.0.mb_default),
-                },
-                _ => bytes.push(self.0.mb_default),
+        let raw = text.as_bytes();
+        let mut i = 0;
+        while i < raw.len() {
+            let b = raw[i];
+            if b < 0x80 {
+                let value = map[usize::from(b)];
+                if value == NO_MAPPING {
+                    bytes.push(self.0.mb_default);
+                } else if value > 0xFF {
+                    bytes.extend_from_slice(&value.to_be_bytes());
+                } else {
+                    bytes.push(value as u8);
+                }
+                i += 1;
+                continue;
+            }
+            let Some(character) = text[i..].chars().next() else {
+                break;
+            };
+            i += character.len_utf8();
+            let code = u32::from(character);
+            if code <= 0xFFFF {
+                let value = map[code as usize];
+                if value == NO_MAPPING {
+                    bytes.push(self.0.mb_default);
+                } else if value > 0xFF {
+                    bytes.extend_from_slice(&value.to_be_bytes());
+                } else {
+                    bytes.push(value as u8);
+                }
+            } else {
+                bytes.push(self.0.mb_default);
             }
         }
         bytes
+    }
+}
+
+#[inline]
+fn push_utf16_unit(
+    unit: u16,
+    pending_high: &mut Option<u16>,
+    out: &mut String,
+    lossless: &mut bool,
+) {
+    if !(0xD800..=0xDFFF).contains(&unit) {
+        if pending_high.take().is_some() {
+            out.push(char::REPLACEMENT_CHARACTER);
+            *lossless = false;
+        }
+        if let Some(c) = char::from_u32(u32::from(unit)) {
+            out.push(c);
+        }
+        return;
+    }
+    *lossless = false;
+    if unit <= 0xDBFF {
+        if pending_high.replace(unit).is_some() {
+            out.push(char::REPLACEMENT_CHARACTER);
+        }
+    } else if let Some(high) = pending_high.take() {
+        let code = 0x10000 + ((u32::from(high) - 0xD800) << 10) + (u32::from(unit) - 0xDC00);
+        out.push(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER));
+    } else {
+        out.push(char::REPLACEMENT_CHARACTER);
     }
 }
 

@@ -4249,3 +4249,24 @@ fn the_disallowed_path_characters_are_the_documented_set() {
         assert!(!crate::is_disallowed_path_char(c), "{c:?} is refused");
     }
 }
+
+#[test]
+fn initial_read_capacity_keeps_eof_probe_byte_at_64_mib() {
+    let cap_64m = 64usize << 20;
+    assert_eq!(crate::initial_read_capacity(0, 1024), 1025);
+    assert_eq!(crate::initial_read_capacity(0, 1 << 20), 4096);
+    assert_eq!(crate::initial_read_capacity(128, 1 << 20), 129);
+    assert_eq!(
+        crate::initial_read_capacity(cap_64m as libc::off_t, cap_64m as u64),
+        cap_64m + 1
+    );
+    assert_eq!(
+        crate::initial_read_capacity(cap_64m as libc::off_t, u64::MAX),
+        cap_64m + 1
+    );
+    assert_eq!(
+        crate::initial_read_capacity((cap_64m as libc::off_t) * 2, u64::MAX),
+        cap_64m + 1
+    );
+    assert_eq!(crate::initial_read_capacity(-1, 512), 513);
+}

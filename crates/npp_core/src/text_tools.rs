@@ -6,10 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use npp_regex::{EmptyMatch, FindFlags, SearchDocument};
+use npp_regex::{EditSource, EmptyMatch, FindFlags, SearchDocument};
 use unicode_normalization::UnicodeNormalization as _;
 
-use crate::search::{Error as SearchError, Mode, Options, Searcher};
+use crate::search::{Error as SearchError, Mode, Operation, Options, Searcher};
 
 /// Which gremlin classes [`zap_gremlins`] targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,9 +239,9 @@ fn straighten_quotes(input: &str) -> String {
 fn educate_quotes(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut prev: Option<char> = None;
-    let chars: Vec<char> = input.chars().collect();
-    for (idx, &c) in chars.iter().enumerate() {
-        let next = chars.get(idx + 1).copied();
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
         let opening = prev.is_none_or(|p| {
             p.is_whitespace() || matches!(p, '(' | '[' | '{' | '-' | '\u{2013}' | '\u{2014}')
         });
@@ -374,50 +374,58 @@ fn alternate_case(input: &str) -> String {
     out
 }
 
-fn split_lines_preserving_eols(input: &str) -> Vec<(&str, &str)> {
+fn iter_lines_preserving_eols(input: &str) -> impl Iterator<Item = (&str, &str)> {
     let bytes = input.as_bytes();
-    let mut lines = Vec::new();
-    let mut start = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\r' {
-            let eol_end = if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
-                i + 2
-            } else {
-                i + 1
-            };
-            lines.push((&input[start..i], &input[i..eol_end]));
-            start = eol_end;
-            i = eol_end;
-        } else if bytes[i] == b'\n' {
-            lines.push((&input[start..i], &input[i..i + 1]));
-            start = i + 1;
-            i += 1;
-        } else {
-            i += 1;
+    let mut pos = 0usize;
+    let mut emitted_empty = false;
+    std::iter::from_fn(move || {
+        if input.is_empty() {
+            if emitted_empty {
+                return None;
+            }
+            emitted_empty = true;
+            return Some(("", ""));
         }
-    }
-    if start < input.len() || input.is_empty() {
-        lines.push((&input[start..], ""));
-    }
-    lines
+        if pos >= bytes.len() {
+            return None;
+        }
+        match memchr::memchr2(b'\r', b'\n', &bytes[pos..]) {
+            Some(rel) => {
+                let at = pos + rel;
+                let eol_end = if bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n') {
+                    at + 2
+                } else {
+                    at + 1
+                };
+                let item = (&input[pos..at], &input[at..eol_end]);
+                pos = eol_end;
+                Some(item)
+            }
+            None => {
+                let item = (&input[pos..], "");
+                pos = bytes.len();
+                Some(item)
+            }
+        }
+    })
+}
+
+fn split_lines_preserving_eols(input: &str) -> Vec<(&str, &str)> {
+    iter_lines_preserving_eols(input).collect()
 }
 
 fn detect_eol(input: &str) -> &'static str {
     let bytes = input.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b'\r' {
-            return if bytes.get(i + 1) == Some(&b'\n') {
+    match memchr::memchr2(b'\r', b'\n', bytes) {
+        Some(at) if bytes[at] == b'\r' => {
+            if bytes.get(at + 1) == Some(&b'\n') {
                 "\r\n"
             } else {
                 "\r"
-            };
+            }
         }
-        if b == b'\n' {
-            return "\n";
-        }
+        _ => "\n",
     }
-    "\n"
 }
 
 /// Applies one of the 19 pure text transforms to `input`.
@@ -432,7 +440,7 @@ pub fn transform_text(input: &str, op: TransformOp) -> String {
         TransformOp::AlternateCase => alternate_case(input),
         TransformOp::StripTrailingWhitespace => {
             let mut out = String::with_capacity(input.len());
-            for (body, eol) in split_lines_preserving_eols(input) {
+            for (body, eol) in iter_lines_preserving_eols(input) {
                 out.push_str(body.trim_end_matches([' ', '\t']));
                 out.push_str(eol);
             }
@@ -440,7 +448,7 @@ pub fn transform_text(input: &str, op: TransformOp) -> String {
         }
         TransformOp::RemoveBlankLines => {
             let mut out = String::with_capacity(input.len());
-            for (body, eol) in split_lines_preserving_eols(input) {
+            for (body, eol) in iter_lines_preserving_eols(input) {
                 if !body.trim().is_empty() {
                     out.push_str(body);
                     out.push_str(eol);
@@ -450,8 +458,7 @@ pub fn transform_text(input: &str, op: TransformOp) -> String {
         }
         TransformOp::RemoveLineBreaks => {
             let mut out = String::with_capacity(input.len());
-            let lines = split_lines_preserving_eols(input);
-            for (idx, (body, _)) in lines.iter().enumerate() {
+            for (idx, (body, _)) in iter_lines_preserving_eols(input).enumerate() {
                 if idx > 0 && !out.ends_with(' ') && !body.is_empty() && !body.starts_with(' ') {
                     out.push(' ');
                 }
@@ -469,7 +476,7 @@ pub fn transform_text(input: &str, op: TransformOp) -> String {
         TransformOp::NormalizeLineEndings => {
             let eol = detect_eol(input);
             let mut out = String::with_capacity(input.len());
-            for (body, sep) in split_lines_preserving_eols(input) {
+            for (body, sep) in iter_lines_preserving_eols(input) {
                 out.push_str(body);
                 if !sep.is_empty() {
                     out.push_str(eol);
@@ -656,12 +663,23 @@ pub fn process_lines_containing(
         ..options.clone()
     };
     let mut out = String::with_capacity(input.len());
-    for (body, eol) in split_lines_preserving_eols(input) {
+    // Reuse one `Searcher` across all lines so Boost compiles any regex once and we avoid
+    // per-line FFI allocations; `EditSource::Undo` resets continuation state between lines.
+    let mut searcher = Searcher::new("");
+    let mut prev_len = 0usize;
+    for (body, eol) in iter_lines_preserving_eols(input) {
         if body.is_empty() && eol.is_empty() && input.is_empty() {
             continue;
         }
-        let mut searcher = Searcher::new(body);
-        let matched = !searcher.find_all(query, &opts, 0..0)?.is_empty();
+        let matched = if body.is_empty() {
+            false
+        } else {
+            searcher.edit(0..prev_len, body, EditSource::Undo)?;
+            prev_len = body.len();
+            searcher
+                .find(query, 0, body.len() as isize, &opts, Operation::All)?
+                .is_some_and(|range| range.end <= body.len())
+        };
         if matched == keep_matching {
             out.push_str(body);
             out.push_str(eol);
@@ -683,8 +701,15 @@ pub struct DedupOptions {
     pub key_pattern: Option<String>,
 }
 
-fn extract_regex_key(line: &str, pattern: &str, match_case: bool) -> Result<String, SearchError> {
-    let mut doc = SearchDocument::new(line);
+fn extract_regex_key_reused(
+    doc: &mut SearchDocument,
+    prev_len: &mut usize,
+    line: &str,
+    pattern: &str,
+    match_case: bool,
+) -> Result<String, SearchError> {
+    doc.replace(0..*prev_len, line, EditSource::Undo)?;
+    *prev_len = line.len();
     let flags = FindFlags {
         match_case,
         whole_word: false,
@@ -720,16 +745,21 @@ pub fn process_duplicate_lines(input: &str, opts: &DedupOptions) -> Result<Strin
     let lines = split_lines_preserving_eols(input);
     let mut keys: Vec<Option<String>> = Vec::with_capacity(lines.len());
     let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut regex_doc = opts
+        .key_pattern
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .map(|_| (SearchDocument::new(""), 0usize));
 
     for &(body, _) in &lines {
         if opts.ignore_empty_lines && body.trim().is_empty() {
             keys.push(None);
             continue;
         }
-        let raw = if let Some(ref pat) = opts.key_pattern
-            && !pat.is_empty()
+        let raw = if let Some((doc, prev_len)) = regex_doc.as_mut()
+            && let Some(pat) = opts.key_pattern.as_deref()
         {
-            extract_regex_key(body, pat, opts.case_sensitive)?
+            extract_regex_key_reused(doc, prev_len, body, pat, opts.case_sensitive)?
         } else if opts.ignore_leading_whitespace {
             body.trim_start().to_owned()
         } else {
@@ -785,14 +815,15 @@ pub fn sort_lines_by_regex(
     let eol = detect_eol(input);
     let trailing_eol = input.ends_with('\n') || input.ends_with('\r');
     let mut rows: Vec<(&str, String, Option<f64>)> = Vec::new();
-    for (body, sep) in split_lines_preserving_eols(input) {
+    let mut regex_doc = (!pattern.is_empty()).then(|| (SearchDocument::new(""), 0usize));
+    for (body, sep) in iter_lines_preserving_eols(input) {
         if body.is_empty() && sep.is_empty() && trailing_eol {
             continue;
         }
-        let raw_key = if pattern.is_empty() {
-            body.to_owned()
+        let raw_key = if let Some((doc, prev_len)) = regex_doc.as_mut() {
+            extract_regex_key_reused(doc, prev_len, body, pattern, match_case)?
         } else {
-            extract_regex_key(body, pattern, match_case)?
+            body.to_owned()
         };
         let cmp_key = if match_case {
             raw_key.clone()
@@ -965,7 +996,7 @@ pub struct CanonizeOptions {
 /// Batch search-and-replace driven by a 2-column tab-separated (or `=>`-separated) lookup table.
 /// Blank lines and `#` comment lines in `table` are skipped.
 pub fn canonize(input: &str, table: &str, opts: CanonizeOptions) -> Result<String, SearchError> {
-    let mut current = input.to_owned();
+    let mut searcher = Searcher::new(input);
     let search_opts = Options {
         mode: if opts.use_regex {
             Mode::Regex
@@ -1001,20 +1032,18 @@ pub fn canonize(input: &str, table: &str, opts: CanonizeOptions) -> Result<Strin
         if find.is_empty() {
             continue;
         }
-        let mut searcher = Searcher::new(&current);
         let res = searcher.replace_all(find, replace, &search_opts, 0..0)?;
         if let Some(err) = res.stopped {
             return Err(err);
         }
-        current = searcher.text().to_owned();
     }
-    Ok(current)
+    Ok(searcher.text().to_owned())
 }
 
 /// Adds `prefix` and `suffix` to every line in `input`.
 pub fn prefix_suffix_lines(input: &str, prefix: &str, suffix: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    for (body, eol) in split_lines_preserving_eols(input) {
+    for (body, eol) in iter_lines_preserving_eols(input) {
         if body.is_empty() && eol.is_empty() && !input.is_empty() {
             continue;
         }
@@ -1032,7 +1061,7 @@ pub fn hard_wrap(input: &str, width: usize, preserve_quote_prefix: bool) -> Stri
     let eol = detect_eol(input);
     let trailing_eol = input.ends_with('\n') || input.ends_with('\r');
     let mut out_lines: Vec<String> = Vec::new();
-    for (body, sep) in split_lines_preserving_eols(input) {
+    for (body, sep) in iter_lines_preserving_eols(input) {
         if body.is_empty() && sep.is_empty() && trailing_eol {
             continue;
         }
@@ -1359,6 +1388,17 @@ mod tests {
             process_lines_containing(input, r"^id=\d+", &opts, LineAction::DeleteMatching)
                 .expect("delete");
         assert_eq!(dropped, "plain\n");
+
+        // Matches that extend past EOF via Scintilla's synthetic NUL must be rejected.
+        let ext_opts = Options {
+            mode: Mode::Extended,
+            match_case: true,
+            ..Options::default()
+        };
+        let past_eof =
+            process_lines_containing("ba\n", r"a\0", &ext_opts, LineAction::ExtractMatching)
+                .expect("extended");
+        assert_eq!(past_eof, "");
     }
 
     #[test]
@@ -1409,6 +1449,20 @@ mod tests {
         )
         .expect("canonize");
         assert_eq!(out, "bar #42");
+
+        // Regression: after an earlier rule leaves a gap boundary right after `b`, a plain
+        // exact rule whose rare anchor/guard both fall after index 0 must still verify byte 0.
+        let gap_out = canonize(
+            "x!2",
+            "x\tb\na!2\tZ\n",
+            CanonizeOptions {
+                use_regex: false,
+                match_case: true,
+                whole_word: false,
+            },
+        )
+        .expect("canonize gap");
+        assert_eq!(gap_out, "b!2");
 
         let wrapped = hard_wrap("> one two three four five", 12, true);
         assert_eq!(wrapped, "> one two\n> three four\n> five");

@@ -156,6 +156,27 @@ impl FileRevision {
     }
 }
 
+#[cfg(target_vendor = "apple")]
+fn fd_created_time(_fd: c_int, info: &libc::stat) -> Option<std::time::SystemTime> {
+    FileRevision {
+        seconds: info.st_birthtime,
+        nanoseconds: info.st_birthtime_nsec,
+    }
+    .system_time()
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn fd_created_time(fd: c_int, _info: &libc::stat) -> Option<std::time::SystemTime> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: `fd` is an open file descriptor owned by the caller for the duration of this call;
+    // `ManuallyDrop` ensures we never close it.
+    let borrowed = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+    borrowed
+        .metadata()
+        .ok()
+        .and_then(|meta| meta.created().ok())
+}
+
 /// The file a save is bound to (VIEW-EXT-1's safety addition; hardening K7, K7.1, K7.2, K8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileBinding {
@@ -520,6 +541,13 @@ pub struct FolderEntry {
     /// The folder's identity when the entry is one or is a link that leads to one.
     pub folder: Option<NodeIdentity>,
     pub link: bool,
+    /// True when the entry itself is a regular file (never true for a link).
+    pub regular: bool,
+    /// Byte size from `lstatat` when `regular` is true; 0 otherwise.
+    pub size: u64,
+    /// Non-`ENOENT` `lstatat` failure (such as `EIO`) so callers can report unreadable entries
+    /// instead of silently dropping them.
+    pub stat_error: Option<String>,
     /// `st_flags` (`UF_HIDDEN` and the rest).
     pub flags: u32,
 }
@@ -774,7 +802,21 @@ impl Folder {
             .into_iter()
             .filter_map(|name| {
                 let c_name = sys::c_bytes(name.as_bytes()).ok()?;
-                let info = sys::lstat_at(self.fd.raw(), &c_name).ok()?;
+                let info = match sys::lstat_at(self.fd.raw(), &c_name) {
+                    Ok(info) => info,
+                    Err(libc::ENOENT) => return None,
+                    Err(code) => {
+                        return Some(FolderEntry {
+                            name,
+                            folder: None,
+                            link: false,
+                            regular: false,
+                            size: 0,
+                            stat_error: Some(strerror(code)),
+                            flags: 0,
+                        });
+                    }
+                };
                 let link = info.st_mode & libc::S_IFMT == libc::S_IFLNK;
                 let target = if link && !follow {
                     None
@@ -786,10 +828,19 @@ impl Folder {
                 let folder = target
                     .filter(|found| found.st_mode & libc::S_IFMT == libc::S_IFDIR)
                     .map(|found| NodeIdentity::of(&found));
+                let regular = !link && info.st_mode & libc::S_IFMT == libc::S_IFREG;
+                let size = if regular {
+                    u64::try_from(info.st_size).unwrap_or(0)
+                } else {
+                    0
+                };
                 Some(FolderEntry {
                     name,
                     folder,
                     link,
+                    regular,
+                    size,
+                    stat_error: None,
                     flags: sys::file_flags(&info),
                 })
             })
@@ -897,6 +948,41 @@ impl Folder {
         self.read_with(name, libc::O_NOFOLLOW, limit, &mut Seams::default())
     }
 
+    /// [`Folder::read_at_most`] also returning the opened file's creation timestamp from the same
+    /// descriptor's `fstat` (when the platform exposes `st_birthtime`).
+    pub fn read_at_most_with_created(
+        &self,
+        name: &OsStr,
+        limit: u64,
+    ) -> Result<(Vec<u8>, FileBinding, Option<std::time::SystemTime>), SaveError> {
+        let path = self.path.join(name);
+        let failure = |code| {
+            if code == libc::ELOOP {
+                SaveError::ThroughLink { path: path.clone() }
+            } else {
+                SaveError::NotReadable {
+                    path: path.clone(),
+                    reason: strerror(code),
+                }
+            }
+        };
+        entry_name(name).map_err(|reason| SaveError::NotReadable {
+            path: path.clone(),
+            reason: reason.to_owned(),
+        })?;
+        let (bytes, binding, _fd, created) = read_in(
+            &path,
+            self.fd.raw(),
+            self.identity,
+            name.to_os_string(),
+            libc::O_NOFOLLOW,
+            limit,
+            failure,
+            &mut Seams::default(),
+        )?;
+        Ok((bytes, binding, created))
+    }
+
     /// [`Folder::read_at_most`] for security-relevant policy files: refuses any entry not owned
     /// by this user, hard-linked (`st_nlink != 1`), writable by group or others (`mode & 0o022`),
     /// or carrying a granting ACL, checked on the opened descriptor itself.
@@ -920,10 +1006,11 @@ impl Folder {
             path: path.clone(),
             reason: reason.to_owned(),
         })?;
-        let folder = self.opened(name).map_err(failure)?;
-        let (bytes, binding, fd) = read_in(
+        let (bytes, binding, fd, _created) = read_in(
             &path,
-            folder,
+            self.fd.raw(),
+            self.identity,
+            name.to_os_string(),
             libc::O_NOFOLLOW,
             limit,
             failure,
@@ -1006,9 +1093,17 @@ impl Folder {
             path: path.clone(),
             reason: reason.to_owned(),
         })?;
-        let folder = self.opened(name).map_err(failure)?;
-        read_in(&path, folder, nofollow, limit, failure, seams)
-            .map(|(bytes, binding, _)| (bytes, binding))
+        read_in(
+            &path,
+            self.fd.raw(),
+            self.identity,
+            name.to_os_string(),
+            nofollow,
+            limit,
+            failure,
+            seams,
+        )
+        .map(|(bytes, binding, _, _)| (bytes, binding))
     }
 
     /// [`write_atomically`] of `name` here, through this descriptor. Refused with
@@ -1142,29 +1237,113 @@ fn read_bound_limited(
         reason: strerror(code),
     };
     let folder = open_folder(path, true, &mut Seams::default()).map_err(failure)?;
-    read_in(path, folder, libc::O_NOFOLLOW, limit, failure, seams)
-        .map(|(bytes, binding, _)| (bytes, binding))
+    read_in(
+        path,
+        folder.fd.raw(),
+        folder.identity,
+        folder.name,
+        libc::O_NOFOLLOW,
+        limit,
+        failure,
+        seams,
+    )
+    .map(|(bytes, binding, _, _)| (bytes, binding))
 }
 
-/// Reads the regular file `folder.name` in the opened folder, a link there followed only when
-/// `nofollow` is 0, and binds the bytes to it; a file larger than `limit` bytes is refused. The
-/// file's descriptor comes back still open.
-fn read_in(
+/// Initial buffer capacity for [`read_fd_into_vec`]: reserves one extra probe byte beyond
+/// `st_size` (including at exactly 64 MiB) so an unchanged regular file completes in one `read`
+/// plus one 0-byte EOF `read` without doubling capacity.
+fn initial_read_capacity(st_size: libc::off_t, limit: u64) -> usize {
+    const MAX_INITIAL_CAPACITY: usize = 64 << 20;
+    const MIN_GROW: usize = 4096;
+    let max_total = limit.saturating_add(1);
+    let cap_bound = usize::try_from(max_total)
+        .unwrap_or(MAX_INITIAL_CAPACITY + 1)
+        .min(MAX_INITIAL_CAPACITY + 1);
+    let initial = usize::try_from(st_size)
+        .unwrap_or(MAX_INITIAL_CAPACITY)
+        .min(MAX_INITIAL_CAPACITY);
+    if initial == 0 {
+        MIN_GROW.min(cap_bound)
+    } else {
+        initial.saturating_add(1).min(cap_bound)
+    }
+}
+
+/// Reads at most `limit` bytes directly into a `Vec<u8>` from `fd` without an intermediate
+/// bounce buffer, pre-sizing from `st_size` (capped by `limit` and 64 MiB).
+fn read_fd_into_vec(
+    fd: c_int,
+    st_size: libc::off_t,
     path: &Path,
-    folder: OpenedFolder,
-    nofollow: c_int,
     limit: u64,
     failure: impl Fn(c_int) -> SaveError,
-    seams: &mut Seams<'_>,
-) -> Result<(Vec<u8>, FileBinding, Fd), SaveError> {
+) -> Result<Vec<u8>, SaveError> {
     let too_large = || SaveError::NotReadable {
         path: path.to_path_buf(),
         reason: format!("it is larger than {limit} bytes"),
     };
-    let name = sys::c_bytes(folder.name.as_bytes()).map_err(&failure)?;
+    const MAX_READ_CHUNK: usize = 1 << 20;
+    const MIN_GROW: usize = 4096;
+    let max_total = limit.saturating_add(1);
+    let mut bytes = Vec::with_capacity(initial_read_capacity(st_size, limit));
+    loop {
+        let remaining = max_total.saturating_sub(bytes.len() as u64);
+        let want = usize::try_from(remaining)
+            .unwrap_or(MAX_READ_CHUNK)
+            .clamp(1, MAX_READ_CHUNK);
+        if bytes.len() == bytes.capacity() {
+            let grow = bytes.len().clamp(MIN_GROW, MAX_READ_CHUNK).min(want);
+            bytes.reserve(grow);
+        }
+        let spare = bytes.spare_capacity_mut();
+        let to_read = spare.len().min(want);
+        // SAFETY: `spare` is valid writable memory owned by `bytes` for `spare.len() >= to_read`
+        // bytes; `libc::read` initializes the first `count` bytes on success.
+        let count = unsafe { libc::read(fd, spare.as_mut_ptr().cast(), to_read) };
+        if count < 0 {
+            let code = errno();
+            if code == libc::EINTR {
+                continue;
+            }
+            return Err(failure(code));
+        }
+        if count == 0 {
+            break;
+        }
+        let read = count.unsigned_abs();
+        // SAFETY: `libc::read` initialized `read <= to_read <= spare.len()` bytes starting at
+        // `bytes.len()`.
+        unsafe { bytes.set_len(bytes.len() + read) };
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+            return Err(too_large());
+        }
+    }
+    Ok(bytes)
+}
+
+/// Reads the regular file `folder_name` in `folder_fd`, a link there followed only when
+/// `nofollow` is 0, and binds the bytes to it; a file larger than `limit` bytes is refused. The
+/// file's descriptor comes back still open.
+#[allow(clippy::too_many_arguments)]
+fn read_in(
+    path: &Path,
+    folder_fd: c_int,
+    folder_identity: NodeIdentity,
+    folder_name: OsString,
+    nofollow: c_int,
+    limit: u64,
+    failure: impl Fn(c_int) -> SaveError,
+    seams: &mut Seams<'_>,
+) -> Result<(Vec<u8>, FileBinding, Fd, Option<std::time::SystemTime>), SaveError> {
+    let too_large = || SaveError::NotReadable {
+        path: path.to_path_buf(),
+        reason: format!("it is larger than {limit} bytes"),
+    };
+    let name = sys::c_bytes(folder_name.as_bytes()).map_err(&failure)?;
     // O_NONBLOCK: a FIFO at the path must not hang the caller; it is refused below.
     let file = Fd::open_at(
-        folder.fd.raw(),
+        folder_fd,
         &name,
         libc::O_RDONLY | libc::O_NONBLOCK | nofollow | libc::O_CLOEXEC,
         0,
@@ -1194,41 +1373,20 @@ fn read_in(
         return Err(too_large());
     }
     seams.at(Step::Sized).map_err(&failure)?;
-    const MAX_INITIAL_CAPACITY: usize = 64 << 20;
-    let initial = usize::try_from(info.st_size)
-        .unwrap_or(MAX_INITIAL_CAPACITY)
-        .min(MAX_INITIAL_CAPACITY);
-    let mut bytes = Vec::with_capacity(initial);
-    let mut chunk = vec![0u8; 1 << 20];
-    loop {
-        // SAFETY: `chunk` is writable for its whole length, which is what `read` is told.
-        let count = unsafe { libc::read(file.raw(), chunk.as_mut_ptr().cast(), chunk.len()) };
-        if count < 0 {
-            let code = errno();
-            if code == libc::EINTR {
-                continue;
-            }
-            return Err(failure(code));
-        }
-        if count == 0 {
-            break;
-        }
-        bytes.extend_from_slice(&chunk[..count.unsigned_abs()]);
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
-            return Err(too_large());
-        }
-    }
+    let bytes = read_fd_into_vec(file.raw(), info.st_size, path, limit, &failure)?;
     seams.at(Step::Read).map_err(&failure)?;
+    let created = fd_created_time(file.raw(), &info);
     Ok((
         bytes,
         FileBinding::File {
-            folder: folder.identity,
+            folder: folder_identity,
             file: NodeIdentity::of(&info),
-            name: folder.name,
+            name: folder_name,
             permissions: FilePermissions::of(&info),
             revision: FileRevision::of(&info),
         },
         file,
+        created,
     ))
 }
 
@@ -1362,31 +1520,7 @@ fn read_open_regular(
     if u64::try_from(info.st_size).unwrap_or(0) > limit {
         return Err(too_large());
     }
-    const MAX_INITIAL_CAPACITY: usize = 64 << 20;
-    let initial = usize::try_from(info.st_size)
-        .unwrap_or(MAX_INITIAL_CAPACITY)
-        .min(MAX_INITIAL_CAPACITY);
-    let mut bytes = Vec::with_capacity(initial);
-    let mut chunk = vec![0u8; 1 << 20];
-    loop {
-        // SAFETY: `chunk` is writable for its whole length.
-        let count = unsafe { libc::read(file.raw(), chunk.as_mut_ptr().cast(), chunk.len()) };
-        if count < 0 {
-            let code = errno();
-            if code == libc::EINTR {
-                continue;
-            }
-            return Err(failure(code));
-        }
-        if count == 0 {
-            break;
-        }
-        bytes.extend_from_slice(&chunk[..count.unsigned_abs()]);
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
-            return Err(too_large());
-        }
-    }
-    Ok(bytes)
+    read_fd_into_vec(file.raw(), info.st_size, path, limit, failure)
 }
 
 /// Opens or creates a child directory `name` inside `parent` with `0700`, refusing symlinks.

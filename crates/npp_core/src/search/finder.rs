@@ -83,28 +83,25 @@ impl HitLines {
         starts.dedup();
         let bytes = view.as_bytes();
         let mut lines = Vec::new();
-        let (mut start, mut i, mut number, mut next) = (0, 0, 1, 0);
-        while i < bytes.len() {
-            let end = i;
-            if bytes[i] == b'\r' {
-                i += if bytes.get(i + 1) == Some(&b'\n') {
-                    2
-                } else {
-                    1
-                };
-            } else if bytes[i] == b'\n' {
-                i += 1;
-            } else {
-                i += 1;
+        let (mut start, mut number, mut next) = (0, 1, 0);
+        let mut skip_nl = usize::MAX;
+        for end in memchr::memchr2_iter(b'\r', b'\n', bytes) {
+            if end == skip_nl {
                 continue;
             }
-            if next < starts.len() && starts[next] < i {
+            let after = if bytes[end] == b'\r' && bytes.get(end + 1) == Some(&b'\n') {
+                skip_nl = end + 1;
+                end + 2
+            } else {
+                end + 1
+            };
+            if next < starts.len() && starts[next] < after {
                 lines.push(HitLine::slice(number, start, &bytes[start..end]));
-                while next < starts.len() && starts[next] < i {
+                while next < starts.len() && starts[next] < after {
                     next += 1;
                 }
             }
-            start = i;
+            start = after;
             number += 1;
         }
         if next < starts.len() {

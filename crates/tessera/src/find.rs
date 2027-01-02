@@ -630,9 +630,9 @@ pub(crate) fn count(
     })
 }
 
-/// What Find All found in one document: its view text then, and the hits in it.
+/// What Find All found in one document: its hit-bearing lines, and the hits in it.
 pub(crate) struct FoundAll {
-    pub(crate) view: String,
+    pub(crate) lines: npp_core::search::finder::HitLines,
     /// The search ran on a selection that is not the whole document (`isEntire` false).
     pub(crate) selection: bool,
     pub(crate) hits: Result<Vec<Range<usize>>, Error>,
@@ -657,11 +657,17 @@ pub(crate) fn find_all(
             ..options.clone()
         };
         let hits = engine.searcher.find_all(query, &options, main);
-        let view = engine.view.text().to_owned();
+        let lines = match &hits {
+            Ok(found) => npp_core::search::finder::HitLines::extract(engine.view.text(), found),
+            Err(_) => npp_core::search::finder::HitLines {
+                total_lines: 0,
+                lines: Vec::new(),
+            },
+        };
         (
             None,
             FoundAll {
-                view,
+                lines,
                 selection,
                 hits,
             },
